@@ -607,6 +607,45 @@ curl -s "$WARDEN_GITLAB_API/projects/my-group%2Fmy-project/pipelines/<pipeline-i
 curl -s "$WARDEN_GITLAB_API/projects/my-group%2Fmy-project/jobs/<job-id>/trace"     # the job log
 ```
 
+GitHub works the same way, with a fine-grained personal access token limited to
+the repositories you choose. For reading CI, give it only **Actions: Read-only**
+(Metadata: Read-only is added automatically):
+
+```ini
+[gh-actions]
+upstream = https://api.github.com
+auth     = bearer
+secret   = cbox.warden.gh-actions                   # cbox warden secret set gh-actions
+allow    = GET /repos/my-user/*/actions/*, GET /repos/my-user/*/commits/*/check-runs*
+env      = WARDEN_GITHUB_API={url}
+test     = GET /repos/my-user/my-repo/actions/runs?per_page=1
+```
+
+In the container:
+
+```sh
+curl -s "$WARDEN_GITHUB_API/repos/my-user/my-repo/actions/runs?branch=main&per_page=1" | jq
+curl -s "$WARDEN_GITHUB_API/repos/my-user/my-repo/actions/runs/<run-id>/jobs" | jq
+curl -sL "$WARDEN_GITHUB_API/repos/my-user/my-repo/actions/jobs/<job-id>/logs"   # the job log
+```
+
+To let the agent **re-run failed jobs** as well, set the token's Actions
+permission to **Read and write** and add just the rerun calls to `allow`:
+
+```ini
+allow    = GET /repos/my-user/*/actions/*, GET /repos/my-user/*/commits/*/check-runs*,
+           POST /repos/my-user/*/actions/runs/*/rerun-failed-jobs,
+           POST /repos/my-user/*/actions/jobs/*/rerun
+```
+
+Actions write also lets the token cancel and delete runs, delete logs and
+artifacts, start and disable workflows. GitHub offers nothing narrower, so here
+`allow` is what keeps the agent to reruns. The agent then re-runs with:
+
+```sh
+curl -s -X POST "$WARDEN_GITHUB_API/repos/my-user/my-repo/actions/runs/<run-id>/rerun-failed-jobs"
+```
+
 **A local model server** (llama.cpp's `llama-server`, or any server with an
 OpenAI-compatible API and an API key) works like any other API. `http://` and
 LAN addresses are fine: the request leaves from the host, so the host must reach

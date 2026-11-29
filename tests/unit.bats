@@ -6120,7 +6120,16 @@ PY
       [[ "$output" == *"-e CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-aaa "* ]]
       [[ "$output" != *"-e CLAUDE_CODE_OAUTH_TOKEN "* ]]
     fi
+    [[ "$output" == *"-e CBOX_ACCOUNT=personal "* ]]
   done
+}
+
+@test "account: without saved accounts, the session gets no CBOX_ACCOUNT" {
+  _acct_setup
+  MODE=normal EGRESS="" LOGIN=""
+  run _enter_safe
+  run cat "$BATS_TMPDIR/enter-egress"
+  [[ "$output" != *"CBOX_ACCOUNT"* ]]
 }
 
 @test "account: a token near its year says how to renew it after the session, with your own notes" {

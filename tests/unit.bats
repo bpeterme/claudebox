@@ -1582,6 +1582,43 @@ _share_setup() {
   [[ "$output" == *"GIT_COMMITTER_EMAIL=work@example.com"* ]]
 }
 
+@test "_cbox_git_identity: passes the identity as git config entries after the image's" {
+  local repo="$BATS_TMPDIR/ident-cfg-repo"
+  rm -rf "$repo"; git init -q "$repo"
+  git -C "$repo" config user.name "Repo Name"
+  git -C "$repo" config user.email "repo@example.com"
+  cd "$repo"
+  run _cbox_git_identity
+  [[ "$output" == *"GIT_CONFIG_KEY_3=user.name"* ]]
+  [[ "$output" == *"GIT_CONFIG_VALUE_3=Repo Name"* ]]
+  [[ "$output" == *"GIT_CONFIG_KEY_4=user.email"* ]]
+  [[ "$output" == *"GIT_CONFIG_VALUE_4=repo@example.com"* ]]
+  [[ "$output" == *"GIT_CONFIG_COUNT=5"* ]]
+}
+
+@test "_cbox_git_identity: git config reads the passed identity in a repo without one" {
+  local repo="$BATS_TMPDIR/ident-cfg-src" fresh="$BATS_TMPDIR/ident-cfg-fresh"
+  rm -rf "$repo" "$fresh"; git init -q "$repo"; git init -q "$fresh"
+  git -C "$repo" config user.email "repo@example.com"
+  cd "$repo"
+  local -a vars; local v
+  while IFS= read -r v; do vars+=("$v"); done < <(_cbox_git_identity)
+  # Only the email exists, so it takes the first free entry.
+  [[ " ${vars[*]} " == *" GIT_CONFIG_KEY_3=user.email "* ]]
+  run env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    GIT_CONFIG_KEY_0=a.b GIT_CONFIG_VALUE_0=x GIT_CONFIG_KEY_1=a.c GIT_CONFIG_VALUE_1=x \
+    GIT_CONFIG_KEY_2=a.d GIT_CONFIG_VALUE_2=x "${vars[@]}" git -C "$fresh" config user.email
+  [ "$status" -eq 0 ]
+  [ "$output" = "repo@example.com" ]
+}
+
+@test "_cbox_git_identity: entry numbers start after the dockerfile's GIT_CONFIG_COUNT" {
+  local count
+  count=$(sed -n 's/^ENV GIT_CONFIG_COUNT=\([0-9]*\).*/\1/p' "$BATS_TEST_DIRNAME/../dockerfile")
+  [ -n "$count" ]
+  [ "$count" -eq "$_CBOX_GIT_CONFIG_BASE" ]
+}
+
 @test "_cbox_git_identity: prints nothing when the host has no identity" {
   cd "$BATS_TMPDIR"
   run env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash -c "source '$CBOX_SH'; _cbox_git_identity"

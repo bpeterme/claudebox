@@ -27,6 +27,14 @@ PL
   export HOME="$BATS_TMPDIR/home"
   # CI runners set these to the real home; cbox's defaults must follow $HOME here.
   unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
+  # Inside cbox the session passes the host's git identity and the image's git
+  # config as GIT_* variables; they would override the tests' own git config.
+  # Neither the Mac nor CI sets them.
+  local v
+  for v in GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL \
+      $(compgen -e | grep -E '^GIT_CONFIG_(COUNT|KEY_[0-9]+|VALUE_[0-9]+)$'); do
+    unset "$v"
+  done
   mkdir -p "$HOME/.config/claudebox"
   export CBOX_DATA_DIR="$BATS_TMPDIR/cbox-data"
   export CBOX_CLAUDE_DIR="$BATS_TMPDIR/claude"

@@ -7826,6 +7826,8 @@ _cbox_enter() {
       else
         _exec_args+=(-e "CLAUDE_CODE_OAUTH_TOKEN=$_CBOX_ACCOUNT_TOKEN")
       fi
+      # The account's name (not secret), e.g. for a statusline.
+      _exec_args+=(-e "CBOX_ACCOUNT=$_CBOX_ACCOUNT_ALIAS")
     fi
     [[ "$mode" != "safe" ]] && _cbox_mcp_relay_start "$name"
     _cbox_generate_claude_json "$name" "$mode" "$_warden_mcp"

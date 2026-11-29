@@ -287,6 +287,7 @@ cbox account                 # list; * = default
 ```
 
 - Each session start hands Claude Code its account's token (`CLAUDE_CODE_OAUTH_TOKEN`). A switch applies from the next session start; no container is recreated.
+- The session also gets the account's name as `CBOX_ACCOUNT` (never the token), e.g. for your statusline script: `[ -n "$CBOX_ACCOUNT" ] && printf ' | %s' "$CBOX_ACCOUNT"`.
 - A `claude -p` that the agent starts (e.g. from its Bash tool) uses the same account as the session. Claude Code keeps the token out of its tools' shells, so cbox's `claude` command in the container takes it from the session.
 - Tokens from `claude setup-token` last a year and do not rotate. From about a month before, the end of each session says how to renew one: `claude setup-token` again, then `cbox account add <name>` with the same name. Your own steps (e.g. where you keep tokens) can go into `CBOX_ACCOUNT_RENEW` in `cbox.env`; cbox shows them along.
 - Tokens are saved in `$CBOX_DATA_DIR/accounts/<name>/token`, outside every folder a container mounts. A container only gets the token of the account it uses.
@@ -605,6 +606,45 @@ In the container:
 curl -s "$WARDEN_GITLAB_API/projects/my-group%2Fmy-project/pipelines?ref=dev&per_page=1" | jq
 curl -s "$WARDEN_GITLAB_API/projects/my-group%2Fmy-project/pipelines/<pipeline-id>/jobs" | jq
 curl -s "$WARDEN_GITLAB_API/projects/my-group%2Fmy-project/jobs/<job-id>/trace"     # the job log
+```
+
+GitHub works the same way, with a fine-grained personal access token limited to
+the repositories you choose. For reading CI, give it only **Actions: Read-only**
+(Metadata: Read-only is added automatically):
+
+```ini
+[gh-actions]
+upstream = https://api.github.com
+auth     = bearer
+secret   = cbox.warden.gh-actions                   # cbox warden secret set gh-actions
+allow    = GET /repos/my-user/*/actions/*, GET /repos/my-user/*/commits/*/check-runs*
+env      = WARDEN_GITHUB_API={url}
+test     = GET /repos/my-user/my-repo/actions/runs?per_page=1
+```
+
+In the container:
+
+```sh
+curl -s "$WARDEN_GITHUB_API/repos/my-user/my-repo/actions/runs?branch=main&per_page=1" | jq
+curl -s "$WARDEN_GITHUB_API/repos/my-user/my-repo/actions/runs/<run-id>/jobs" | jq
+curl -sL "$WARDEN_GITHUB_API/repos/my-user/my-repo/actions/jobs/<job-id>/logs"   # the job log
+```
+
+To let the agent **re-run failed jobs** as well, set the token's Actions
+permission to **Read and write** and add just the rerun calls to `allow`:
+
+```ini
+allow    = GET /repos/my-user/*/actions/*, GET /repos/my-user/*/commits/*/check-runs*,
+           POST /repos/my-user/*/actions/runs/*/rerun-failed-jobs,
+           POST /repos/my-user/*/actions/jobs/*/rerun
+```
+
+Actions write also lets the token cancel and delete runs, delete logs and
+artifacts, start and disable workflows. GitHub offers nothing narrower, so here
+`allow` is what keeps the agent to reruns. The agent then re-runs with:
+
+```sh
+curl -s -X POST "$WARDEN_GITHUB_API/repos/my-user/my-repo/actions/runs/<run-id>/rerun-failed-jobs"
 ```
 
 **A local model server** (llama.cpp's `llama-server`, or any server with an

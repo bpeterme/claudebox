@@ -7443,12 +7443,28 @@ _cbox_claude_wrapper_install() {
 
 # The container has no git identity of its own. Commits made in it use the one
 # git on the host would use for this project (global, includeIf and repo rules).
+# The GIT_AUTHOR_*/GIT_COMMITTER_* variables set who commits; git config does not
+# read them, so the identity is also passed as environment config. Then
+# `git config user.name` answers too, and agents that check it before a commit
+# don't ask for a name. Environment config entries are numbered: the image's
+# dockerfile sets the first _CBOX_GIT_CONFIG_BASE of them (git-crypt), and the
+# identity follows. A test keeps the two counts in step.
+_CBOX_GIT_CONFIG_BASE=3
 _cbox_git_identity() {
-  local n e
+  local n e i=$_CBOX_GIT_CONFIG_BASE
   n=$(git -C "$PWD" config user.name 2>/dev/null) || true
   e=$(git -C "$PWD" config user.email 2>/dev/null) || true
-  if [[ -n "$n" ]]; then printf 'GIT_AUTHOR_NAME=%s\nGIT_COMMITTER_NAME=%s\n' "$n" "$n"; fi
-  if [[ -n "$e" ]]; then printf 'GIT_AUTHOR_EMAIL=%s\nGIT_COMMITTER_EMAIL=%s\n' "$e" "$e"; fi
+  if [[ -n "$n" ]]; then
+    printf 'GIT_AUTHOR_NAME=%s\nGIT_COMMITTER_NAME=%s\n' "$n" "$n"
+    printf 'GIT_CONFIG_KEY_%d=user.name\nGIT_CONFIG_VALUE_%d=%s\n' "$i" "$i" "$n"
+    i=$((i + 1))
+  fi
+  if [[ -n "$e" ]]; then
+    printf 'GIT_AUTHOR_EMAIL=%s\nGIT_COMMITTER_EMAIL=%s\n' "$e" "$e"
+    printf 'GIT_CONFIG_KEY_%d=user.email\nGIT_CONFIG_VALUE_%d=%s\n' "$i" "$i" "$e"
+    i=$((i + 1))
+  fi
+  if (( i > _CBOX_GIT_CONFIG_BASE )); then printf 'GIT_CONFIG_COUNT=%d\n' "$i"; fi
   return 0
 }
 

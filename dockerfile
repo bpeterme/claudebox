@@ -37,6 +37,8 @@ RUN apt-get update && apt-get install -y \
 # host and read-only in here, so point git at the container's git-crypt instead.
 # Environment config outranks the repository's own config, whatever host path
 # it names, and only takes effect in repos whose .gitattributes use the filter.
+# cbox appends the host's git identity as the next entries at session start:
+# change the count here and _CBOX_GIT_CONFIG_BASE in cbox.sh must follow.
 ENV GIT_CONFIG_COUNT=3 \
     GIT_CONFIG_KEY_0=filter.git-crypt.smudge \
     GIT_CONFIG_VALUE_0="git-crypt smudge" \

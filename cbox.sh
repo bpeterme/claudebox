@@ -192,6 +192,9 @@ _CBOX_OPENCODE_CONFIG="/home/claude/.cache/cbox/opencode.json"
 # Claude Code settings cbox writes in the container for sessions in a mail
 # group (claude --settings): the hooks of cbox-mail-watch.
 _CBOX_MAIL_HOOKS="/home/claude/.cache/cbox/mail-hooks.json"
+# Claude Code settings for a safe session (claude --settings): WebFetch asks no
+# more, the host's egress question is the gate (see "egress" in the warden python).
+_CBOX_SAFE_SETTINGS="/home/claude/.cache/cbox/safe-settings.json"
 # Claude Code's registry of running sessions, on each container's own disk;
 # the shared folder's sessions entry links here (see _cbox_sessions_link).
 _CBOX_SESSIONS_LOCAL="/home/claude/.local/state/claude-sessions"
@@ -2229,9 +2232,10 @@ _cbox_tunnel_pid() {
 
 # Identifies the code at both ends: a tunnel started by another cbox version is
 # replaced, so host and container always speak the same frames. A changed
-# egress allow list replaces it too.
+# egress allow list, prompt setting or agent replaces it too.
 _cbox_tunnel_id() {
-  { _cbox_warden_py; _cbox_tunnel_py; echo "$1:${CBOX_EGRESS_ALLOW:-}"; } | cksum | cut -d' ' -f1
+  { _cbox_warden_py; _cbox_tunnel_py
+    echo "$1:${CBOX_EGRESS_ALLOW:-}:${CBOX_EGRESS_PROMPT:-on}:${CBOX_AGENT:-claude}"; } | cksum | cut -d' ' -f1
 }
 
 # Installs the container side and starts the host side for the container,
@@ -3931,6 +3935,26 @@ _cbox_mail_hooks_json() {
   printf '"UserPromptSubmit":[{"hooks":[{"type":"command","command":"%s disarm","timeout":10}]}]}}\n' "$cmd"
 }
 
+# Claude Code settings (claude --settings) for a safe session.
+_cbox_safe_settings_json() {
+  printf '{"permissions":{"allow":["WebFetch"]}}\n'
+}
+
+# Once, after the first safe session with the egress question: what changed.
+# At the end of the session, so it does not scroll away (see cbox notices).
+_cbox_egress_notice() {
+  local marker="$CBOX_DATA_DIR/.notice-egress-prompt"
+  [[ -e "$marker" ]] && return 0
+  mkdir -p "$CBOX_DATA_DIR" && : > "$marker"
+  echo "ℹ  Safe mode now has a shorter allow list: github.com, api.github.com and registry.npmjs.org"
+  if [[ "$(/usr/bin/uname)" == "Darwin" && "${CBOX_EGRESS_PROMPT:-on}" != "off" ]]; then
+    echo "   are no longer on it. When a safe container wants a host that isn't, your Mac asks;"
+    echo "   \"Always\" remembers it for that container (in $(_cbox_shown "$CBOX_WARDEN_DIR/egress-allow"))."
+  else
+    echo "   are no longer on it. To allow them again, add them to CBOX_EGRESS_ALLOW in $(_cbox_shown "$_CBOX_ENV_FILE")."
+  fi
+}
+
 # Deletes all mail once no cbox session is left on the host (with the share folder).
 _cbox_mail_clear() {
   [[ -n "$CBOX_WARDEN_DIR" && -d "$CBOX_WARDEN_DIR/mail/groups" ]] || return 0
@@ -5245,15 +5269,16 @@ def say(text):
 # The list lives on the host, so nothing in the container can widen it.
 
 EGRESS_DEFAULT = (
-    # the agents and their sign-in
-    "api.anthropic.com statsig.anthropic.com claude.ai console.anthropic.com platform.claude.com"
-    " opencode.ai models.dev"
-    # packages, and git over https
-    " registry.npmjs.org pypi.org files.pythonhosted.org"
-    " github.com api.github.com codeload.github.com *.githubusercontent.com"
+    # Claude and its sign-in
+    "api.anthropic.com claude.ai console.anthropic.com platform.claude.com"
+    # downloads only
+    " codeload.github.com *.githubusercontent.com pypi.org files.pythonhosted.org"
 )
+EGRESS_OPENCODE = "opencode.ai models.dev"  # when the image's agent is opencode (CBOX_AGENT)
 EGRESS_HEAD_MAX = 64 * 1024
 EGRESS_REASONS = {400: "Bad Request", 403: "Forbidden", 502: "Bad Gateway"}
+EGRESS_ASK_WAITING = 5     # hosts waiting for an answer; more get 403 without a question
+EGRESS_ASK_SECONDS = 60    # the dialog gives up after this: deny
 
 
 class EgressRefused(Exception):
@@ -5285,10 +5310,11 @@ def is_ip(host):
         return False
 
 
-def egress_rules(extra):
+def egress_rules(extra, agent=""):
     """(host or *.domain, port) pairs; port None means 80 and 443."""
     rules = []
-    for entry in f"{EGRESS_DEFAULT} {extra or ''}".split():
+    default = f"{EGRESS_DEFAULT} {EGRESS_OPENCODE}" if agent == "opencode" else EGRESS_DEFAULT
+    for entry in f"{default} {extra or ''}".split():
         try:
             rules.append(split_hostport(entry))
         except ValueError as e:
@@ -5302,6 +5328,133 @@ def egress_allowed(rules, host, port):
                 host == pattern or (pattern.startswith("*.") and host.endswith(pattern[1:]))):
             return True
     return False
+
+
+def egress_allow_file(d, box):
+    """Hosts the user allowed with "Always" for container box, one per line.
+    In the warden folder: never mounted, so no container can add to it."""
+    return os.path.join(d, "egress-allow", box)
+
+
+def egress_shown(host, port):
+    """The allow-list entry for host:port: ports 80 and 443 go without."""
+    return host if port in (80, 443) else f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+# The dialog: a native macOS window, opened by this (host) process, so nothing
+# in the container can raise or answer it. Enter and Escape both deny.
+EGRESS_DIALOG_SCRIPT = """on run argv
+activate
+set r to display dialog ("Container:  " & item 1 of argv & " (safe)" & return & "Host:  " & item 2 of argv & return & return & "Allowing lets every program in this container reach this host, not just Claude.") with title "cbox: safe container wants to connect" buttons {"Deny", "This session", "Always"} default button "Deny" cancel button "Deny" giving up after (item 3 of argv as integer) with icon caution
+if gave up of r then return "Deny"
+return button returned of r
+end run"""
+
+
+def egress_dialog():
+    """How to ask the user: a function (box, host:port) → "deny", "session",
+    "always", or None when nobody could be asked. None: no asking at all."""
+    if os.environ.get("CBOX_EGRESS_PROMPT", "on").lower() in ("off", "0", "no", "false"):
+        return None
+    custom = os.environ.get("CBOX_EGRESS_DIALOG", "")  # tests: a command that prints the answer
+    if custom:
+        cmd = lambda box, shown: [custom, box, shown]
+    elif sys.platform == "darwin":
+        cmd = lambda box, shown: ["osascript", "-e", EGRESS_DIALOG_SCRIPT, box, shown, str(EGRESS_ASK_SECONDS)]
+    else:
+        return None
+
+    def ask(box, shown):
+        try:
+            r = subprocess.run(cmd(box, shown), capture_output=True, text=True,
+                               timeout=EGRESS_ASK_SECONDS + 30)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            say(f"egress: could not ask about {shown} — {e}")
+            return None
+        answer = r.stdout.strip().lower()
+        if r.returncode != 0:
+            if "-128" in r.stderr:  # the cancel button: Deny, or Escape
+                return "deny"
+            say(f"egress: could not ask about {shown} — {r.stderr.strip() or f'exit {r.returncode}'}")
+            return None
+        return {"deny": "deny", "this session": "session", "session": "session",
+                "always": "always"}.get(answer, "deny")
+    return ask
+
+
+class Egress:
+    """Which hosts a safe container may reach: the allow list, this container's
+    "Always" file, and the answers given while its tunnel runs (that is, until
+    its last session closes)."""
+
+    def __init__(self, box, extra, allow_file, ask, agent=""):
+        self.box, self.allow_file, self.ask = box, allow_file, ask
+        self.rules = egress_rules(extra, agent)
+        self.session, self.denied, self.waiting = set(), set(), {}
+        self.lock = threading.Lock()
+        self.one_dialog = threading.Lock()
+
+    def saved(self):
+        try:
+            with open(self.allow_file) as f:
+                lines = [line.split("#", 1)[0].strip() for line in f]
+        except OSError:
+            return []
+        rules = []
+        for entry in filter(None, lines):
+            try:
+                rules.append(split_hostport(entry))
+            except ValueError as e:
+                say(f"egress: {self.allow_file}: entry ignored — {e}")
+        return rules
+
+    def save(self, shown):
+        os.makedirs(os.path.dirname(self.allow_file), mode=0o700, exist_ok=True)
+        with open(self.allow_file, "a") as f:
+            f.write(shown + "\n")
+
+    def check(self, host, port):
+        """None when allowed, else why not: "blocked", "denied" or "busy"."""
+        if egress_allowed(self.rules, host, port) or egress_allowed(self.saved(), host, port):
+            return None
+        shown = egress_shown(host, port)
+        with self.lock:
+            if shown in self.session:
+                return None
+            if shown in self.denied:
+                return "denied"
+            if self.ask is None:
+                return "blocked"
+            done = self.waiting.get(shown)
+            mine = done is None
+            if mine:
+                if len(self.waiting) >= EGRESS_ASK_WAITING:
+                    return "busy"
+                done = self.waiting[shown] = threading.Event()
+        if not mine:  # the same host's question is open: its answer counts
+            done.wait()
+            with self.lock:
+                return None if shown in self.session else "denied" if shown in self.denied else "blocked"
+        answer = None
+        try:
+            with self.one_dialog:
+                say(f"egress: asking about {shown}")
+                answer = self.ask(self.box, f"{host}:{port}" if ":" not in host else f"[{host}]:{port}")
+            if answer == "always":
+                try:
+                    self.save(shown)
+                except OSError as e:
+                    say(f"egress: could not save {shown} — {e}; allowed until the session ends")
+        finally:
+            with self.lock:
+                if answer in ("session", "always"):
+                    self.session.add(shown)
+                elif answer == "deny":
+                    self.denied.add(shown)
+                del self.waiting[shown]
+                done.set()
+        say(f"egress: {shown} — {answer or 'nobody could be asked'}")
+        return None if answer in ("session", "always") else "denied" if answer == "deny" else "blocked"
 
 
 def egress_connect(host, port):
@@ -5355,7 +5508,7 @@ def egress_splice(a, b):
     t.join()
 
 
-def egress_serve(client, rules):
+def egress_serve(client, egress):
     """Serves one proxy connection from the container."""
     up = None
     try:
@@ -5384,9 +5537,17 @@ def egress_serve(client, rules):
                 raise ValueError(f"bad host {host!r}")
         except ValueError as e:
             return egress_answer(client, 400, str(e))
-        if not egress_allowed(rules, host, port):
+        why = egress.check(host, port)
+        if why:
+            shown = egress_shown(host, port)
+            if why == "denied":
+                say(f"egress: denied {host}:{port}")
+                return egress_answer(client, 403, f"{host}:{port} was denied on the host for this session.")
+            if why == "busy":
+                say(f"egress: blocked {host}:{port} — too many hosts waiting for an answer")
+                return egress_answer(client, 403, f"{host}:{port}: too many hosts are waiting for an "
+                                     "answer on the host. Answer those, then try again.")
             say(f"egress: blocked {host}:{port}")
-            shown = host if port in (80, 443) else f"{host}:{port}"
             return egress_answer(client, 403, f"{host}:{port} is not on the allow list. To allow it, add "
                                  f"{shown} to CBOX_EGRESS_ALLOW in cbox.env on the host; it applies "
                                  "from the next cbox session.")
@@ -5467,7 +5628,8 @@ def cmd_tunnel(d, runtime, box, script, pidfile, pulse="", egress=""):
     specs = [f"ssh={TUNNEL_DIR}/ssh-agent.sock", f"pulse={TUNNEL_DIR}/pulse.sock"]
     rules = None
     if egress == "on":
-        rules = egress_rules(os.environ.get("CBOX_EGRESS_ALLOW", ""))
+        rules = Egress(box, os.environ.get("CBOX_EGRESS_ALLOW", ""), egress_allow_file(d, box),
+                       egress_dialog(), os.environ.get("CBOX_AGENT", ""))
         specs.append(f"egress=tcp:127.0.0.1:{EGRESS_PORT}")
     fails = 0
     while True:
@@ -5769,7 +5931,8 @@ _cbox_warden_env() {
     "CBOX_CLAUDE_DIR=$CBOX_CLAUDE_DIR" "CBOX_HOST_CONFIG_DIR=$CBOX_HOST_CONFIG_DIR"
     "CBOX_SHARE_DIR=$CBOX_SHARE_DIR" "CBOX_PLAYWRIGHT_DIR=$CBOX_PLAYWRIGHT_DIR"
     "CBOX_SSH_DIR=${CBOX_SSH_DIR:-}" "CBOX_ZSHRC=${CBOX_ZSHRC:-}"
-    "CBOX_EGRESS_ALLOW=${CBOX_EGRESS_ALLOW:-}" "CBOX_KEYCHAIN=${CBOX_KEYCHAIN:-}"
+    "CBOX_EGRESS_ALLOW=${CBOX_EGRESS_ALLOW:-}" "CBOX_EGRESS_PROMPT=${CBOX_EGRESS_PROMPT:-on}"
+    "CBOX_AGENT=${CBOX_AGENT:-claude}" "CBOX_KEYCHAIN=${CBOX_KEYCHAIN:-}"
     "CBOX_SHARED_CONFIG_PATHS=$(_cbox_shared_config_names | sed "s|^|${XDG_CONFIG_HOME:-$HOME/.config}/|")"
   )
 }
@@ -7831,6 +7994,14 @@ _cbox_enter() {
     fi
     [[ "$mode" != "safe" ]] && _cbox_mcp_relay_start "$name"
     _cbox_generate_claude_json "$name" "$mode" "$_warden_mcp"
+    # Safe sessions: WebFetch without Claude Code's question; a host not on the
+    # allow list is asked about on the host instead. Safe sessions have no mail,
+    # so this is the only --settings then.
+    if [[ "$mode" == "safe" && "$command" == "claude" ]]; then
+      local _safe_settings
+      _safe_settings=$(_cbox_safe_settings_json | base64 | tr -d '\n')
+      _run="mkdir -p ${_CBOX_SAFE_SETTINGS%/*} && print -rn -- '$_safe_settings' | base64 -d >| $_CBOX_SAFE_SETTINGS; $_run --settings $_CBOX_SAFE_SETTINGS"
+    fi
     # Mail wakes the idle agent: hooks of cbox's own settings file, next to
     # (not in) the user's settings.json.
     if [[ -n "$_warden_mail" && "$command" == "claude" ]]; then
@@ -7932,6 +8103,8 @@ _cbox_enter() {
     _cbox_mail_clear
   fi
   _cbox_busy_end
+  [[ "$mode" == "safe" ]] && _cbox_egress_notice
+  return 0
 }
 
 # ---------------------------------------------------------

@@ -35,6 +35,10 @@ PL
       $(compgen -e | grep -E '^GIT_CONFIG_(COUNT|KEY_[0-9]+|VALUE_[0-9]+)$'); do
     unset "$v"
   done
+  # On a Mac the safe-mode proxy would open real dialogs; tests that need the
+  # question turn it on with a stub (CBOX_EGRESS_DIALOG).
+  export CBOX_EGRESS_PROMPT=off
+  unset CBOX_EGRESS_DIALOG
   mkdir -p "$HOME/.config/claudebox"
   export CBOX_DATA_DIR="$BATS_TMPDIR/cbox-data"
   export CBOX_CLAUDE_DIR="$BATS_TMPDIR/claude"
@@ -3536,7 +3540,7 @@ _enter_safe() {
   _cbox_git_guard_check() { :; }
   _cbox_session_start() { :; }
   _cbox_session_end() { return 1; }
-  _cbox_enter ebox zsh no
+  _cbox_enter ebox "${CMD:-zsh}" no
 }
 
 @test "_cbox_enter: safe sessions go out through the tunnel's proxy" {
@@ -3763,6 +3767,182 @@ unlisted True
 other port True
 name to this host True" ] || { echo "$result"; cat "$TT/tunnel.log"; false; }
   grep -q "egress: blocked example.invalid:443" "$TT/tunnel.log"
+}
+
+@test "egress: the default list holds Claude's hosts and download-only hosts; opencode's only for opencode" {
+  run _egress_py '
+for agent in ("claude", "opencode"):
+    rules = egress_rules("", agent)
+    print(agent, " ".join(h for h in ("api.anthropic.com", "claude.ai", "codeload.github.com", "pypi.org",
+        "github.com", "api.github.com", "registry.npmjs.org", "statsig.anthropic.com", "opencode.ai")
+        if egress_allowed(rules, h, 443)))
+'
+  [ "$output" = "claude api.anthropic.com claude.ai codeload.github.com pypi.org
+opencode api.anthropic.com claude.ai codeload.github.com pypi.org opencode.ai" ] || { echo "$output"; false; }
+}
+
+@test "egress: the question — this session, always (saved per container), deny (sticky), nobody to ask" {
+  local f="$BATS_TMPDIR/egress-allow/ebox"; rm -rf "${f%/*}"
+  run _egress_py '
+import sys
+answers = {"a.test:443": "session", "b.test:443": "always", "c.test:443": "deny", "d.test:443": None,
+           "e.test:8443": "session", "e.test:443": "deny"}
+asked = []
+def ask(box, shown):
+    asked.append(shown)
+    return answers[shown]
+e = Egress("ebox", "", sys.argv[1], ask)
+for h, p in [("a.test", 443), ("a.test", 80), ("b.test", 443), ("c.test", 443), ("c.test", 443),
+             ("d.test", 443), ("d.test", 443), ("e.test", 8443), ("e.test", 443), ("pypi.org", 443)]:
+    print(h, p, e.check(h, p))
+print("asked", " ".join(asked))
+print("file", open(sys.argv[1]).read().strip())
+e2 = Egress("ebox", "", sys.argv[1], None)
+print("next session", e2.check("b.test", 443), e2.check("a.test", 443))
+' "$f"
+  output=$(grep -v "^[0-9-]* [0-9:]* egress" <<<"$output")
+  [ "$output" = "a.test 443 None
+a.test 80 None
+b.test 443 None
+c.test 443 denied
+c.test 443 denied
+d.test 443 blocked
+d.test 443 blocked
+e.test 8443 None
+e.test 443 denied
+pypi.org 443 None
+asked a.test:443 b.test:443 c.test:443 d.test:443 d.test:443 e.test:8443 e.test:443
+file b.test
+next session None blocked" ] || { echo "$output"; false; }
+}
+
+@test "egress: one question per host at a time; past the cap, no question" {
+  run _egress_py '
+import threading, time
+asked, gate = [], threading.Event()
+def ask(box, shown):
+    asked.append(shown)
+    gate.wait(5)
+    return "session"
+e = Egress("ebox", "", "/nonexistent/x", ask)
+out = {}
+ts = [threading.Thread(target=lambda i=i: out.__setitem__(i, e.check("same.test", 443))) for i in range(3)]
+ts += [threading.Thread(target=lambda i=i: out.__setitem__(f"h{i}", e.check(f"h{i}.test", 443))) for i in range(4)]
+for t in ts: t.start()
+time.sleep(0.5)
+print("busy", e.check("late.test", 443))
+gate.set()
+for t in ts: t.join()
+print("asked same", asked.count("same.test:443"), "total", len(asked))
+print("results", sorted(set(out.values()), key=str))
+'
+  output=$(grep -v "^[0-9-]* [0-9:]* egress" <<<"$output")
+  [ "$output" = "busy busy
+asked same 1 total 5
+results [None]" ] || { echo "$output"; false; }
+}
+
+@test "egress_dialog: off means no question; the answer command's words map to answers" {
+  printf '#!/bin/sh\ncase "$2" in\n  s.test:443) echo "This session" ;;\n  a.test:443) echo Always ;;\n  x.test:443) echo whatever ;;\n  c.test:443) echo "execution error: User canceled. (-128)" >&2; exit 1 ;;\n  *) echo broken >&2; exit 3 ;;\nesac\n' \
+    > "$BATS_TMPDIR/dialog"; chmod +x "$BATS_TMPDIR/dialog"
+  export CBOX_EGRESS_DIALOG="$BATS_TMPDIR/dialog" CBOX_EGRESS_PROMPT=off
+  run _egress_py 'print(egress_dialog())'
+  [ "$output" = "None" ]
+  export CBOX_EGRESS_PROMPT=on
+  run _egress_py '
+ask = egress_dialog()
+print(*[ask("ebox", h) for h in ("s.test:443", "a.test:443", "x.test:443", "c.test:443", "z.test:443")])'
+  output=$(grep -v "^[0-9-]* [0-9:]* egress" <<<"$output")
+  [ "$output" = "session always deny deny None" ] || { echo "$output"; false; }
+}
+
+@test "egress: through the tunnel, the host's answer opens a host or keeps it closed" {
+  TT="$BATS_TMPDIR/egress-ask"; rm -rf "$TT"; mkdir -p "$TT"
+  mkdir -p "$CBOX_WARDEN_DIR"; rm -rf "$CBOX_WARDEN_DIR/egress-allow"
+  read -r up_port proxy_port < <(python3 -c '
+import socket
+s = [socket.socket() for _ in range(2)]
+[x.bind(("127.0.0.1", 0)) for x in s]
+print(*[x.getsockname()[1] for x in s])')
+  python3 -c '
+import socket, sys, threading
+def one(c):
+    c.recv(4096); c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"); c.close()
+srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", int(sys.argv[1]))); srv.listen(16)
+while True: threading.Thread(target=one, args=(srv.accept()[0],), daemon=True).start()
+' "$up_port" </dev/null >/dev/null 2>&1 &
+  up_pid=$!
+  # The stub answers "This session" for 127.0.0.1, Deny for the rest, and counts.
+  printf '#!/bin/sh\necho "$2" >> "%s/asked"\ncase "$2" in 127.0.0.1:*) echo "This session" ;; *) echo Deny ;; esac\n' "$TT" \
+    > "$TT/dialog"; chmod +x "$TT/dialog"
+  printf '#!/bin/sh\nshift 3\nexec "$@"\n' > "$TT/rt"; chmod +x "$TT/rt"
+  _cbox_tunnel_py > "$TT/cbox-tunnel"; chmod +x "$TT/cbox-tunnel"
+  CBOX_EGRESS_ALLOW="" CBOX_EGRESS_PROMPT=on
+  _cbox_warden_env
+  env "${_CBOX_WARDEN_ENV[@]}" CBOX_TUNNEL_DIR="$TT/sock" CBOX_EGRESS_PORT="$proxy_port" \
+    CBOX_EGRESS_DIALOG="$TT/dialog" python3 /dev/fd/3 tunnel \
+    "$CBOX_WARDEN_DIR" "$TT/rt" ebox "$TT/cbox-tunnel" "$TT/tunnel.pid" "" on </dev/null >"$TT/tunnel.log" 2>&1 \
+    3<<<"$(_cbox_warden_py)" &
+  run python3 -c '
+import socket, sys, time
+proxy, up = int(sys.argv[1]), int(sys.argv[2])
+def ask(req):
+    c = socket.create_connection(("127.0.0.1", proxy), timeout=10)
+    c.sendall(req)
+    got = b""
+    while (b := c.recv(65536)):
+        got += b
+    return got.decode()
+for _ in range(100):
+    try:
+        socket.create_connection(("127.0.0.1", proxy), timeout=1).close(); break
+    except OSError:
+        time.sleep(0.1)
+for i in range(2):
+    r = ask(f"GET http://127.0.0.1:{up}/ HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+    print("approved", r.endswith("ok"))
+for i in range(2):
+    r = ask(b"CONNECT other.invalid:443 HTTP/1.1\r\n\r\n")
+    print("denied", r.startswith("HTTP/1.1 403") and "denied on the host" in r)
+' "$proxy_port" "$up_port"
+  result="$output"
+  kill -TERM -- "-$(cat "$TT/tunnel.pid")" 2>/dev/null || true
+  kill "$up_pid" 2>/dev/null || true
+  [ "$result" = "approved True
+approved True
+denied True
+denied True" ] || { echo "$result"; cat "$TT/tunnel.log"; false; }
+  [ "$(cat "$TT/asked")" = "127.0.0.1:$up_port
+other.invalid:443" ] || { cat "$TT/asked"; false; }
+}
+
+@test "_cbox_enter: safe Claude sessions allow WebFetch through cbox's settings file" {
+  MODE=safe EGRESS=allowlist LOGIN=shared CMD=claude
+  run _enter_safe
+  run cat "$BATS_TMPDIR/enter-egress"
+  [[ "$output" == *"--settings $_CBOX_SAFE_SETTINGS"* ]]
+  local b64
+  b64=$(_cbox_safe_settings_json | base64 | tr -d '\n')
+  [[ "$output" == *"$b64"* ]]
+  _cbox_safe_settings_json | python3 -c 'import json, sys; assert json.load(sys.stdin)["permissions"]["allow"] == ["WebFetch"]'
+  MODE=normal CMD=claude
+  run _enter_safe
+  run cat "$BATS_TMPDIR/enter-egress"
+  [[ "$output" != *"$_CBOX_SAFE_SETTINGS"* ]]
+}
+
+@test "_cbox_enter: the first safe session ends with a note on the shorter allow list, once" {
+  MODE=safe EGRESS=allowlist LOGIN=shared
+  rm -f "$CBOX_DATA_DIR/.notice-egress-prompt"
+  run _enter_safe
+  [[ "$output" == *"shorter allow list"* ]]
+  run _enter_safe
+  [[ "$output" != *"shorter allow list"* ]]
+  rm -f "$CBOX_DATA_DIR/.notice-egress-prompt"
+  MODE=normal
+  run _enter_safe
+  [[ "$output" != *"shorter allow list"* ]]
 }
 
 # ---------------------------------------------------------------------------

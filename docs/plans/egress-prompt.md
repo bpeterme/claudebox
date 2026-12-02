@@ -1,6 +1,6 @@
 # Plan: ask before a safe container reaches a new host
 
-Status: draft, 2026-12-02. Nothing built yet.
+Status: steps 1–5 built on dev, 2026-12-02; step 6 (Mac check) open.
 
 ## Goals
 
@@ -40,10 +40,10 @@ Allowing lets every program in this container reach this host, not just Claude.
 |---|---|---|
 | Deny / timeout | `403` with a note that the user denied it | in memory until the tunnel stops: the same host doesn't ask again this session |
 | This session | allowed | in memory until the tunnel stops |
-| Always | allowed, now and in later sessions of this container | `$CBOX_DATA_DIR/egress-allow/<name>`, one entry per line |
+| Always | allowed, now and in later sessions of this container | `$CBOX_WARDEN_DIR/egress-allow/<name>`, one entry per line |
 
 - **Always is per container, not global.** Approving `registry.npmjs.org` for one project leaves the others as they are. `CBOX_EGRESS_ALLOW` in `cbox.env` stays the global list.
-- **A separate file, not `cbox.env`.** `cbox.env` is a shell file that cbox sources; rewriting it from a background process is fragile. The per-container file is plain text the user can read and edit; `cbox reset` keeps it, and deleting it forgets every "Always".
+- **A separate file, not `cbox.env`.** `cbox.env` is a shell file that cbox sources; rewriting it from a background process is fragile. The per-container file is plain text the user can read and edit; `cbox reset` keeps it, and deleting it forgets every "Always". It lives in the warden folder, which is never mounted, so no container can add to it.
 - **Denies stick for the session.** A loop in the container can't keep a dialog on screen until someone clicks the wrong button.
 
 ### 3. Many requests at once
@@ -67,7 +67,7 @@ Allowing lets every program in this container reach this host, not just Claude.
 | Downloads | `codeload.github.com`, `*.githubusercontent.com`, `pypi.org`, `files.pythonhosted.org` |
 
 - `github.com`, `api.github.com` and `registry.npmjs.org` leave the default list and ask on first use. "Always" brings back the old behavior for a project in one click.
-- `statsig.anthropic.com` goes if a test session shows Claude Code doesn't contact it with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (check the tunnel log).
+- `statsig.anthropic.com` is off the list. If Claude Code still contacts it with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, the Mac asks about it; the Mac check settles whether it goes back.
 - **Upgrade notice:** the first safe session after the update prints, at session end, which hosts now ask and how to allow them for good.
 
 ### 6. WebFetch in safe sessions
@@ -86,4 +86,5 @@ Safe sessions start Claude with `WebFetch` allowed, through the `claude --settin
 ## Open questions
 
 - Does `display dialog` from the detached tunnel process (`setsid`) come to the front on every macOS version cbox supports, or does it need `tell application "System Events"`? Settle in step 6.
-- Does "This session" end when the tunnel restarts after a container restart? The tunnel's lifetime decides; make it match what the user sees as one session.
+
+Settled: "This session" lasts as long as the tunnel, which stops when the container's last session closes.

@@ -151,16 +151,35 @@ A safe container has no network of its own: Docker gives it none, and Apple's ru
 
 Allowed by default:
 
-- the agents and their sign-in: `api.anthropic.com`, `statsig.anthropic.com`, `claude.ai`, `console.anthropic.com`, `platform.claude.com`, `opencode.ai`, `models.dev`
-- packages and git over https: `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `github.com`, `api.github.com`, `codeload.github.com`, `*.githubusercontent.com`
+- Claude and its sign-in: `api.anthropic.com`, `claude.ai`, `console.anthropic.com`, `platform.claude.com`; with `CBOX_AGENT=opencode` also `opencode.ai`, `models.dev`
+- hosts that only serve downloads: `codeload.github.com`, `*.githubusercontent.com`, `pypi.org`, `files.pythonhosted.org`
 
-Add more in `cbox.env`; they apply from the next session:
+When a safe container wants any other host, your Mac asks:
+
+```
+cbox: safe container wants to connect
+
+Container:  myproject (safe)
+Host:       docs.example.com:443
+
+Allowing lets every program in this container reach this host, not just Claude.
+
+        [ Deny ]   [ This session ]   [ Always ]
+```
+
+- **Deny** (also Enter, Escape, or no answer within 60 seconds): the request fails with `403`, and the host isn't asked about again until the container's last session closes.
+- **This session**: allowed until the container's last session closes.
+- **Always**: allowed for this container from now on. cbox keeps the list in `$CBOX_WARDEN_DIR/egress-allow/<container>`, one host per line; edit or delete it to take hosts back.
+
+The question comes from cbox on your Mac, not from the container, so nothing inside can raise or answer it. While it is open, the request waits; other requests for the same host wait for the same answer. In safe sessions Claude Code's own WebFetch question is off, so a fetch asks once, on the Mac. Turn the question off with `CBOX_EGRESS_PROMPT=off`; on Linux there is none, and hosts not on the list are blocked.
+
+To allow hosts in every safe container, add them in `cbox.env`; they apply from the next session:
 
 ```bash
 CBOX_EGRESS_ALLOW="openrouter.ai *.example.com registry.example.com:8443"
 ```
 
-An entry without a port allows ports 443 and 80. `*.example.com` allows every subdomain, but not `example.com` itself. A blocked request gets `403`; for plain http it carries a note naming the host and the setting, while https clients only report it, e.g. curl's `CONNECT tunnel failed, response 403`. Blocked hosts are also logged in `$CBOX_DATA_DIR/.tunnel-<name>.log`.
+An entry without a port allows ports 443 and 80. `*.example.com` allows every subdomain, but not `example.com` itself. A blocked request gets `403`; for plain http it carries a note naming the host and the setting, while https clients only report it, e.g. curl's `CONNECT tunnel failed, response 403`. Blocked hosts and every question with its answer are also logged in `$CBOX_DATA_DIR/.tunnel-<name>.log`.
 
 Limits:
 
@@ -261,6 +280,7 @@ Create `~/.config/claudebox/cbox.env` to override defaults. See [`cbox.env.examp
 | `CBOX_SESSION_ENV` | cmux, iTerm2, Terminal, kitty, WezTerm, tmux variables | Names of terminal variables a session passes to the host MCP servers it calls (see [Host MCP Servers](#host-mcp-servers)); empty passes none |
 | `CBOX_MEMORY` | `4g` | Memory of each container (both modes); a project's `.cbox` can set its own (`[container] memory = 8g`). Applies to newly created containers: `cbox reset` |
 | `CBOX_EGRESS_ALLOW` | *(unset)* | Hosts a safe container may reach besides the defaults, e.g. `"openrouter.ai *.example.com host:8443"` (see [Outbound traffic in safe mode](#outbound-traffic-in-safe-mode)). Applies from the next session |
+| `CBOX_EGRESS_PROMPT` | `on` | `off`: a safe container's request for a host not on the allow list fails right away instead of asking on the Mac. Applies from the next session |
 | `CBOX_MASK` | *(safe mode: secret files)* | Files and folders in the project the container sees empty (see [Hidden secret files](#hidden-secret-files)). Unset: the default list in safe mode, nothing in normal mode; once set, it applies to both modes; `""` = nothing. Applies to newly created containers: `cbox reset` |
 | `CBOX_PROTECT_GIT` | `1` | Mount the project's `.git/config` and `.git/hooks` read-only (see [Git safety](#git-safety-both-modes)); `0` = writable. Applies to newly created containers: `cbox reset` |
 | `CBOX_WARDEN_HOST` | Apple: the default network's gateway (usually `192.168.64.1`) / `docker0` IP (WSL without it: `eth0`) | Host address containers reach the broker on |

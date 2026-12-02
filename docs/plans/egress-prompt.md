@@ -1,6 +1,6 @@
 # Plan: ask before a safe container reaches a new host
 
-Status: steps 1–5 built on dev, 2026-12-02; step 6 (Mac check) open.
+Status: built on dev, 2026-12-02; Mac-checked: dialog in front, Enter denies, denies stick, Always survives a new session. Not yet checked: the 60 s timeout, statsig.
 
 ## Goals
 
@@ -85,6 +85,8 @@ Safe sessions start Claude with `WebFetch` allowed, through the `claude --settin
 
 ## Open questions
 
-- Does `display dialog` from the detached tunnel process (`setsid`) come to the front on every macOS version cbox supports, or does it need `tell application "System Events"`? Settle in step 6.
+None open.
 
-Settled: "This session" lasts as long as the tunnel, which stops when the container's last session closes.
+Settled:
+- "This session" lasts as long as the tunnel, which stops when the container's last session closes.
+- `display dialog` from the detached tunnel process comes to the front with `activate`; no `System Events` needed.

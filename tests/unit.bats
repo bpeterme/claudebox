@@ -6206,6 +6206,62 @@ _pin_setup() {
   [[ "$output" == *"This shell runs without it"* ]]
 }
 
+@test "account --account: this start only, over the pin and the default; the pin record stays" {
+  _pin_setup
+  printf '[container]\n  account = work\n' > .cbox
+  _cbox_account_pin_set pinproj work
+  _CBOX_ACCOUNT_ONCE=personal _cbox_account_start pinproj >"$BATS_TMPDIR/acct-out"
+  [ "$_CBOX_ACCOUNT_TOKEN" = sk-ant-oat01-aaa ]
+  [ "$_CBOX_ACCOUNT_ALIAS" = personal ]
+  run cat "$BATS_TMPDIR/acct-out"
+  [[ "$output" == *"Claude account: personal (--account; pinned: work)"* ]]
+  [ "$(_cbox_account_pin_of pinproj)" = work ]
+  [ "$(_cbox_account_default)" = personal ]
+  # The next plain start is back on the pin.
+  _cbox_account_start pinproj >/dev/null
+  [ "$_CBOX_ACCOUNT_TOKEN" = sk-ant-oat01-bbb ]
+  # Without a pin, it says which default it stands in for.
+  command rm -f .cbox; _cbox_account_pin_set pinproj ""
+  _CBOX_ACCOUNT_ONCE=work _cbox_account_start pinproj >"$BATS_TMPDIR/acct-out"
+  [ "$_CBOX_ACCOUNT_TOKEN" = sk-ant-oat01-bbb ]
+  run cat "$BATS_TMPDIR/acct-out"
+  [[ "$output" == *"Claude account: work (--account; default: personal)"* ]]
+}
+
+@test "account --account: a changed pin does not ask on an override start" {
+  _pin_setup
+  printf '[container]\n  account = work\n' > .cbox
+  _CBOX_ACCOUNT_ONCE=personal run _cbox_account_start pinproj </dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"pins the account"* && "$output" != *"Use 'work' here"* ]]
+  [[ "$output" == *"Claude account: personal (--account; default: personal)"* ]]
+  [ -z "$(_cbox_account_pin_of pinproj)" ]
+}
+
+@test "account --account: cbox refuses a missing or unsaved name before starting anything" {
+  _pin_setup
+  run cbox --account
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Usage: cbox --account <name>"* ]]
+  run cbox --account -v
+  [ "$status" -eq 1 ]
+  run cbox --account nope
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"No saved account 'nope'. Saved: personal, work"* ]]
+  command rm -rf "$CBOX_DATA_DIR/accounts"
+  run cbox --account work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"No saved accounts"* ]]
+}
+
+@test "account --account: completion offers saved names after it and skips the pair" {
+  _pin_setup
+  [ "$(_cbox_complete --account | tr '\n' ' ')" = "personal work " ]
+  [[ "$(_cbox_complete)" == *--account* ]]
+  [ "$(_cbox_complete --account work account use | tr '\n' ' ')" = "personal work " ]
+  [ "$(_cbox_complete -v --account work oc mcp | tr '\n' ' ')" = "list import " ]
+}
+
 # A session start in pinproj, whose recorded pin is $1 (empty: none),
 # answering $2 when asked; prints the token it would hand Claude Code.
 _pin_ask() {

@@ -65,6 +65,16 @@ Each project's `~/.claude.json` caches `oauthAccount` (the account Claude Code s
 - While accounts are saved, `/login` inside a container does not change which account is used.
 - Features that need a claude.ai sign-in (e.g. Claude in Chrome) do not work with these tokens.
 
+### 7. One start on another account (`cbox --account <name>`)
+
+Added 2026-12-03: a pinned project whose account's usage is spent can start once on another saved account without editing `.cbox` twice.
+
+- Applies to that session start only: the pin record, `.default` and `.cbox` stay. A changed pin does not ask on such a start; the next plain `cbox` asks as usual.
+- Typed on the host, like every account choice: code in the container cannot set it.
+- The name must be saved here; cbox stops before starting anything otherwise. Tab completion offers the saved names.
+- A running session cannot switch: Claude Code reads `CLAUDE_CODE_OAUTH_TOKEN` once at start, and nothing outside a process changes its environment. Quit, start with `--account`, `/resume`.
+- Two sessions in one container can run on different accounts. They share the container's cached profile (`oauthAccount`), so `/status` may show the other one's email; billing follows each session's token.
+
 ## Why not shared login files
 
 The first design kept one `.credentials.json` per account, hard-linked as the global login, and mounted a pinned account's file over `~/.claude/.credentials.json`. Two findings ended it (2026-11-28):
@@ -77,5 +87,6 @@ The first design kept one `.credentials.json` per account, hard-linked as the gl
 - `add`: token saved 600 in a 700 folder; the first becomes the default; non-tokens, duplicates and bad names refused; re-add updates.
 - `use`, `list` (default, pins, no token shown), `remove` (pins, terminal only, default cleared).
 - Session start: default's token; pin wins; missing pinned account stops; changed pin asks (yes, no, removed pin, no terminal); oauthAccount dropped on a switch only.
+- `--account`: wins over pin and default for one start, records nothing, does not ask; unknown or missing name refused before starting; completion offers saved names after it.
 - Session: the token reaches `container exec` (Apple: `-e NAME=value`; Docker: `-e NAME` only).
 - No saved accounts: silent, nothing written.

@@ -79,6 +79,8 @@ Options:
   -v, --verbose                       Show full output (updates, sync, MCP relay status)
   --awake, --no-awake                 Keep this computer awake during the session, or not
                                       (default: CBOX_AWAKE in cbox.env)
+  --account <name>                    Use this saved Claude account for this start only
+                                      (over the project's pin and the default)
 
 Container Management:
   cbox list                           List cbox containers
@@ -6671,6 +6673,8 @@ _cbox_account_age_check() {
 # At session start: settles the container's account and sets
 # _CBOX_ACCOUNT_TOKEN to the token to hand Claude Code (empty: its own login)
 # and _CBOX_ACCOUNT_ALIAS to its name.
+# cbox --account <name> (_CBOX_ACCOUNT_ONCE) uses that account for this start
+# only: the pin record and the default stay, and a changed pin asks next time.
 # A pin in .cbox that differs from the recorded one asks in the terminal (the
 # host's: code in the container cannot answer). Fails when the account to use
 # is not saved here, except for a shell ($2 not claude), where claude
@@ -6681,7 +6685,16 @@ _cbox_account_start() {
   have=$(_cbox_account_pin_of "$name")
   want=$(_cbox_project_account 2>/dev/null) || want="$have"
   [[ -z "$have" && -z "$want" && -z "$(_cbox_account_names)" ]] && return 0
-  if [[ "$want" != "$have" ]]; then
+  if [[ -n "${_CBOX_ACCOUNT_ONCE:-}" ]]; then
+    if ! _cbox_account_saved "$_CBOX_ACCOUNT_ONCE"; then
+      echo "✘ No saved account '$_CBOX_ACCOUNT_ONCE'. Saved: $(_cbox_account_list_inline)" >&2
+      return 1
+    fi
+    alias="$_CBOX_ACCOUNT_ONCE"
+    if [[ -n "$have" ]]; then how="--account; pinned: $have"
+    elif [[ -n "$(_cbox_account_default)" ]]; then how="--account; default: $(_cbox_account_default)"
+    else how="--account"; fi
+  elif [[ "$want" != "$have" ]]; then
     if [[ -n "$want" ]] && ! _cbox_account_saved "$want"; then
       _cbox_account_missing "$want"
       [[ -n "$have" ]] && echo "   Keeping '$have' for now." >&2
@@ -6709,7 +6722,9 @@ _cbox_account_start() {
       echo "   Start cbox in a terminal to switch."
     fi
   fi
-  if [[ -n "$have" ]]; then
+  if [[ -n "${_CBOX_ACCOUNT_ONCE:-}" ]]; then
+    :  # alias and how set above
+  elif [[ -n "$have" ]]; then
     if ! _cbox_account_saved "$have"; then
       _cbox_account_missing "$have"
       [[ "$command" == "claude" ]] && return 1
@@ -7926,7 +7941,11 @@ _cbox_enter() {
   _cbox_mask_check "$name" "$mode"
   _cbox_ports_check "$name" "$mode"
   _cbox_memory_check "$name"
-  if [[ "$agent_bin" == "claude" ]]; then _cbox_account_start "$name" "$command" || return 1; fi
+  if [[ "$agent_bin" == "claude" ]]; then
+    _cbox_account_start "$name" "$command" || return 1
+  elif [[ -n "${_CBOX_ACCOUNT_ONCE:-}" ]]; then
+    echo "ℹ  --account applies to Claude Code only; $agent_bin keeps its own login."
+  fi
   # Several agents can share a container: say so before one more would not fit.
   _run="$(_cbox_low_memory_note); $_run"
   local _egress=""
@@ -8341,6 +8360,21 @@ cbox() {
       -v|--verbose) local CBOX_VERBOSE=1; shift ;;
       --awake) local CBOX_AWAKE=1; shift ;;
       --no-awake) local CBOX_AWAKE=0; shift ;;
+      --account)
+        # This start only: the pin and the default stay as they are.
+        if [[ -z "${2:-}" || "$2" == -* ]]; then
+          echo "Usage: cbox --account <name> [safe|shell]  (saved: $(_cbox_account_list_inline))" >&2
+          return 1
+        fi
+        if ! _cbox_account_saved "$2"; then
+          if [[ -n "$(_cbox_account_names)" ]]; then
+            echo "✘ No saved account '$2'. Saved: $(_cbox_account_list_inline)" >&2
+          else
+            echo "✘ No saved accounts. Add one: cbox shell, claude setup-token, then cbox account add <name>" >&2
+          fi
+          return 1
+        fi
+        local _CBOX_ACCOUNT_ONCE="$2"; shift 2 ;;
       -h|--help) _cbox_help; return 0 ;;
       *) echo "Unknown flag: $1"; return 1 ;;
     esac
@@ -8569,10 +8603,19 @@ _cbox_list_names() {
 # drift from the commands, and values come from cbox's own configuration.
 _cbox_complete() {
   local IFS=' '  # "$*" below joins with spaces, also when called with a newline IFS
-  while [[ "${1:-}" =~ ^(-v|--verbose|--awake|--no-awake|oc|opencode)$ ]]; do shift; done
+  while :; do
+    case "${1:-}" in
+      -v|--verbose|--awake|--no-awake|oc|opencode) shift ;;
+      --account)
+        # The word after --account: a saved account's name.
+        if (( $# == 1 )); then _cbox_account_names; return 0; fi
+        shift 2 ;;
+      *) break ;;
+    esac
+  done
   case "$*" in
     "")
-      printf '%s\n' -v --verbose --awake --no-awake safe shell keepalive oc opencode list stop reset \
+      printf '%s\n' -v --verbose --awake --no-awake --account safe shell keepalive oc opencode list stop reset \
         prune rebuild update doctor mcp warden account version help
       ;;
     stop|reset)                     _cbox_system_down || _cbox_list_names ;;

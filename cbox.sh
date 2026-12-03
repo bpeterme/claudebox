@@ -8079,7 +8079,8 @@ _cbox_enter() {
   _cbox_flux_install "$name"
   [[ "$agent_bin" == "claude" ]] && _cbox_claude_wrapper_install "$name"
 
-  echo "Entering container '$name'..."
+  # A spinner only: after the session, Claude's last screen is what stays.
+  _cbox_step "Entering container '$name'..."
 
   if _cbox_old_init "$name"; then
     echo "ℹ  This container never cleans up finished processes and stops once too many"

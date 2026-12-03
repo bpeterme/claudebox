@@ -4092,6 +4092,55 @@ _safe_setup() {
   [ "$output" = "create box normal" ]
 }
 
+@test "_cbox_ensure: other mode, stopped: replaces it only on yes; running: says how" {
+  _CBOX_RUNTIME=docker
+  _cbox_system_start() { :; }
+  _cbox_project_check() { return 0; }
+  _cbox_exists() { return 0; }
+  _cbox_mode() { echo normal; }
+  _cbox_remove() { echo "remove $*"; }
+  _cbox_create() { echo "create $*"; }
+  _cbox_running() { return 1; }
+  _cbox_mode_switch_ask() { echo "ask $*"; return 0; }
+  run _cbox_ensure box safe
+  [ "$status" -eq 0 ]
+  [ "$output" = $'ask normal safe\nremove box\ncreate box safe' ]
+  _cbox_mode_switch_ask() { return 1; }
+  run _cbox_ensure box safe
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"has a normal container; safe mode needs a new one"*"Replace it: cbox reset"* ]]
+  [[ "$output" != *remove* ]]
+  # Running (a session or keepalive): no question.
+  _cbox_running() { return 0; }
+  _cbox_mode_switch_ask() { echo asked; return 0; }
+  run _cbox_ensure box safe
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Close its sessions, then: cbox reset"* && "$output" != *asked* ]]
+  # Another folder's container: refused before any question.
+  _cbox_running() { return 1; }
+  _cbox_project_check() { echo "belongs to another folder"; return 1; }
+  run _cbox_ensure box safe
+  [ "$status" -eq 1 ]
+  [[ "$output" != *asked* && "$output" != *remove* ]]
+}
+
+@test "_cbox_mode_switch_ask: terminal only, default no" {
+  run _cbox_mode_switch_ask normal safe </dev/null
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  cat > "$BATS_TMPDIR/mode-ask.sh" <<SH
+source "$CBOX_SH"
+_cbox_busy_hold() { return 1; }
+_cbox_mode_switch_ask safe normal && echo YES || echo NO
+SH
+  run _in_pty "$BATS_TMPDIR/mode-ask.sh" $'\n'
+  [[ "$output" == *"This project has a safe container (stopped)."* ]]
+  [[ "$output" == *"Replace it with a normal one? Tools installed inside are lost. [y/N]"* ]]
+  [[ "$output" == *NO* ]]
+  run _in_pty "$BATS_TMPDIR/mode-ask.sh" $'y\n'
+  [[ "$output" == *YES* ]]
+}
+
 @test "_cbox_project_dir: label first, else the /Workspace mount (docker and apple)" {
   _CBOX_CMD=fake_rt
   fake_rt() { printf '%s' "$FAKE_JSON"; }

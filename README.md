@@ -144,6 +144,7 @@ cbox oc safe   # opencode in safe mode
 - Claude Code's telemetry and error reports are off (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`)
 - Internet access only to allowed hosts (see below)
 - Secret files in the project read as empty (see below)
+- A project has one container, safe or normal. `cbox safe` with a stopped normal one (or `cbox` with a stopped safe one) asks whether to replace it; the default is no. Project files and conversations stay; tools installed inside the container are lost. A container still in use is never replaced: close its sessions, then `cbox reset`
 
 #### Outbound traffic in safe mode
 

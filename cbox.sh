@@ -7512,14 +7512,23 @@ _cbox_ensure() {
   actual_mode=$(_cbox_mode "$name")
   [[ "$requested_mode" == "existing" ]] && requested_mode="$actual_mode"
 
+  # First: a container of another folder is never replaced from here.
+  _cbox_project_check "$name" || return 1
+
   if [[ "$actual_mode" != "$requested_mode" ]]; then
-    echo "ERROR:"
-    echo "Container '$name' already exists in '$actual_mode' mode."
-    echo "Requested mode: '$requested_mode'"
+    if ! _cbox_running "$name" && _cbox_mode_switch_ask "$actual_mode" "$requested_mode"; then
+      _cbox_remove "$name"
+      _cbox_create "$name" "$requested_mode"
+      return
+    fi
+    echo "✘ This project has a $actual_mode container; $requested_mode mode needs a new one."
+    if _cbox_running "$name"; then
+      echo "   Close its sessions, then: cbox reset"
+    else
+      echo "   Replace it: cbox reset"
+    fi
     return 1
   fi
-
-  _cbox_project_check "$name" || return 1
 
   if ! _cbox_running "$name"; then
     _cbox_step "Starting container '$name'..."
@@ -7778,6 +7787,22 @@ _cbox_reset_ask() {
     return 1
   fi
   printf '   Reset anyway? [y/N] ' > "$out"
+  read -r answer || answer=""
+  _cbox_busy_release
+  [[ "$answer" == [yY]* ]]
+}
+
+# The project's stopped $1 container, started in mode $2: asks (host
+# terminal only, default no) whether to replace it. Only what lives inside the
+# container is lost; project files and conversations are on the host.
+_cbox_mode_switch_ask() {
+  [[ -t 0 ]] || return 1
+  local answer="" out=/dev/stdout
+  _cbox_busy_hold && out=/dev/tty
+  {
+    echo "⚠  This project has a $1 container (stopped)."
+    printf '   Replace it with a %s one? Tools installed inside are lost. [y/N] ' "$2"
+  } > "$out"
   read -r answer || answer=""
   _cbox_busy_release
   [[ "$answer" == [yY]* ]]

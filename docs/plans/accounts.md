@@ -71,7 +71,7 @@ Added 2026-12-03: a pinned project whose account's usage is spent can start once
 
 - Applies to that session start only: the pin record, `.default` and `.cbox` stay. A changed pin does not ask on such a start; the next plain `cbox` asks as usual.
 - Typed on the host, like every account choice: code in the container cannot set it.
-- The name must be saved here; cbox stops before starting anything otherwise. Tab completion offers the saved names.
+- The name must be saved here; cbox stops before starting anything otherwise. Tab completion offers the saved names except the one a plain start uses (pin, else default).
 - A running session cannot switch: Claude Code reads `CLAUDE_CODE_OAUTH_TOKEN` once at start, and nothing outside a process changes its environment. Quit, start with `--account`, `/resume`.
 - Two sessions in one container can run on different accounts. They share the container's cached profile (`oauthAccount`), so `/status` may show the other one's email; billing follows each session's token.
 

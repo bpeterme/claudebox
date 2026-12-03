@@ -3008,13 +3008,19 @@ print(base64.b64encode(s(b"ssh-ed25519") + s(hashlib.sha256(sys.argv[1].encode()
   run _warden_env
   first="$output"
   # Unlocking happens with a terminal: ssh-add -h <host> <key>
-  _ssh_py 'ssh_load(sys.argv[1], ["gh"], load_resources(sys.argv[1]), True)' "$CBOX_WARDEN_DIR" 2>/dev/null
+  _ssh_py 'ssh_load(sys.argv[1], ["gh"], load_resources(sys.argv[1]), True)' "$CBOX_WARDEN_DIR" 2>"$TT/unlock-err"
   run _warden_env
   second="$output"
+  # Routine: said with -v only (ssh-add gets -q).
+  ! grep -q "unlocking" "$TT/unlock-err"
+  : > "$TT/loaded"; rm -f "$CBOX_WARDEN_DIR/ssh/loaded.json"
+  CBOX_VERBOSE=1 _ssh_py 'ssh_load(sys.argv[1], ["gh"], load_resources(sys.argv[1]), True)' "$CBOX_WARDEN_DIR" 2>"$TT/unlock-err"
+  grep -q "unlocking the ssh key of 'gh'" "$TT/unlock-err"
+  [ "$(tail -n 1 "$TT/ssh-add.args")" = "-H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com $TT/keys/one" ]
   _warden_teardown
   [[ "$first" != *SSH_AUTH_SOCK* ]]
   grep -q "not unlocked yet" "$WT/stderr" || [[ "$first" != *SSH_AUTH_SOCK* ]]
-  [ "$(cat "$TT/ssh-add.args")" = "-H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com $TT/keys/one" ]
+  [ "$(head -n 1 "$TT/ssh-add.args")" = "-q -H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com $TT/keys/one" ]
   [[ "$second" == *"SSH_AUTH_SOCK=/tmp/cbox-tunnel/ssh-agent.sock"* ]]
 }
 
@@ -3240,7 +3246,7 @@ INI
   : > "$TT/loaded"
   _ssh_py 'ssh_load(sys.argv[1], ["gh"], load_resources(sys.argv[1], warn=err), True)' "$CBOX_WARDEN_DIR" 2>"$TT/err"
   _warden_teardown
-  [ "$(cat "$TT/ssh-add.args")" = "-H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com -h 203.0.113.5 -h [198.51.100.7]:2200 -h [2001:db8::1]:2222 -h example.org $TT/keys/one" ]
+  [ "$(cat "$TT/ssh-add.args")" = "-q -H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com -h 203.0.113.5 -h [198.51.100.7]:2200 -h [2001:db8::1]:2222 -h example.org $TT/keys/one" ]
   grep -q "'bad': host '10.0.0.1:99999' is not a host name, IP address or host:port" "$TT/err"
 }
 
@@ -3258,11 +3264,11 @@ INI
   trusted=$(cat "$CBOX_WARDEN_DIR/ssh/known_hosts")
   fp=$(python3 -c 'import base64,hashlib,sys; print("SHA256:"+base64.b64encode(hashlib.sha256(base64.b64decode(sys.argv[1])).digest()).decode().rstrip("="))' "$(_fake_host_key vm)")
   _warden_teardown
-  [ "$first" = "-H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com $TT/keys/one" ]
+  [ "$first" = "-q -H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com $TT/keys/one" ]
   grep -q "not trusted" "$TT/err-no"
   grep -q "from $TT/keys/known_hosts" "$TT/err-yes"
   grep -q "$fp" "$TT/err-yes"
-  [ "$second" = "-H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com -h [198.51.100.7]:2200 $TT/keys/one" ]
+  [ "$second" = "-q -H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com -h [198.51.100.7]:2200 $TT/keys/one" ]
   [[ "$trusted" == *"[198.51.100.7]:2200 ssh-ed25519 $(_fake_host_key vm)"* ]]
   [ ! -e "$TT/keyscan.args" ]
 }
@@ -3322,8 +3328,8 @@ g = {hk: n for k in ssh_granted(sys.argv[1], 'wbox').values() for hk, n in k.ite
 hub, lab = (base64.b64decode(x) for x in sys.argv[2:])
 print(sorted(set(g.values())), g.get(hub), lab in g)" "$CBOX_WARDEN_DIR" "$(_fake_host_key github.com)" "$(_fake_host_key gitlab.com)")
   _warden_teardown
-  [ "$once" = "-H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com -h gitlab.com $TT/keys/one" ]
-  [ "$again" = "-H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com -h gitlab.com -h example.org $TT/keys/one" ]
+  [ "$once" = "-q -H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com -h gitlab.com $TT/keys/one" ]
+  [ "$again" = "-q -H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com -h gitlab.com -h example.org $TT/keys/one" ]
   # wbox may sign with the key for github.com's host key (as 'gh'), not gitlab.com's.
   [ "$servers" = "['gh'] gh False" ]
 }
@@ -4101,15 +4107,12 @@ _safe_setup() {
   _cbox_remove() { echo "remove $*"; }
   _cbox_create() { echo "create $*"; }
   _cbox_running() { return 1; }
-  _cbox_mode_switch_ask() { echo "ask $*"; return 0; }
-  run _cbox_ensure box safe
-  [ "$status" -eq 0 ]
-  [ "$output" = $'ask normal safe\nremove box\ncreate box safe' ]
-  _cbox_mode_switch_ask() { return 1; }
-  run _cbox_ensure box safe
+  # No terminal: no question, says how.
+  _cbox_mode_switch_ask() { echo asked; return 0; }
+  run _cbox_ensure box safe </dev/null
   [ "$status" -eq 1 ]
   [[ "$output" == *"has a normal container; safe mode needs a new one"*"Replace it: cbox reset"* ]]
-  [[ "$output" != *remove* ]]
+  [[ "$output" != *asked* && "$output" != *remove* ]]
   # Running (a session or keepalive): no question.
   _cbox_running() { return 0; }
   _cbox_mode_switch_ask() { echo asked; return 0; }
@@ -4122,6 +4125,26 @@ _safe_setup() {
   run _cbox_ensure box safe
   [ "$status" -eq 1 ]
   [[ "$output" != *asked* && "$output" != *remove* ]]
+}
+
+@test "_cbox_ensure: in a terminal, yes replaces; no ends without more words" {
+  cat > "$BATS_TMPDIR/mode-ensure.sh" <<SH
+source "$CBOX_SH"
+_cbox_busy_hold() { return 1; }
+_cbox_system_start() { :; }
+_cbox_project_check() { return 0; }
+_cbox_exists() { return 0; }
+_cbox_mode() { echo normal; }
+_cbox_running() { return 1; }
+_cbox_remove() { echo "remove \$*"; }
+_cbox_create() { echo "create \$*"; }
+_cbox_ensure box safe && echo OK || echo FAILED
+SH
+  run _in_pty "$BATS_TMPDIR/mode-ensure.sh" $'y\n'
+  [[ "$output" == *"remove box"*"create box safe"*OK* ]]
+  run _in_pty "$BATS_TMPDIR/mode-ensure.sh" $'\n'
+  [[ "$output" == *FAILED* ]]
+  [[ "$output" != *"cbox reset"* && "$output" != *remove* ]]
 }
 
 @test "_cbox_mode_switch_ask: terminal only, default no" {
@@ -6305,7 +6328,14 @@ _pin_setup() {
 
 @test "account --account: completion offers saved names after it and skips the pair" {
   _pin_setup
-  [ "$(_cbox_complete --account | tr '\n' ' ')" = "personal work " ]
+  # Leaves out the account a plain start uses: the default here, else the pin.
+  [ "$(_cbox_complete --account | tr '\n' ' ')" = "work " ]
+  _cbox_account_pin_set pinproj work
+  [ "$(_cbox_complete --account | tr '\n' ' ')" = "personal " ]
+  _cbox_account_pin_set pinproj ""
+  printf '[container]\n  account = work\n' > .cbox
+  [ "$(_cbox_complete --account | tr '\n' ' ')" = "personal " ]
+  command rm -f .cbox
   [[ "$(_cbox_complete)" == *--account* ]]
   [ "$(_cbox_complete --account work account use | tr '\n' ' ')" = "personal work " ]
   [ "$(_cbox_complete -v --account work oc mcp | tr '\n' ' ')" = "list import " ]

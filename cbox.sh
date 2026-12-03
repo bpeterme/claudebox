@@ -5101,7 +5101,10 @@ def ssh_load(d, names, resources, interactive):
             err(f"ℹ  ssh key of '{label}' is not unlocked {'yet' if blob not in have else 'for its current hosts'} — start cbox from a terminal once")
             loaded = loaded or blob in have
             continue
-        argv = ["ssh-add"]
+        verbose = os.environ.get("CBOX_VERBOSE") == "1"
+        # Unlocked again at each first session (the agent stops with the last
+        # one): routine, so said with -v only; failures always show.
+        argv = ["ssh-add"] + ([] if verbose else ["-q"])
         if sys.platform == "darwin" and shutil.which("ssh-add") == "/usr/bin/ssh-add":
             argv.append("--apple-use-keychain")  # passphrase from / into the Keychain
         argv += ["-H", ssh_trusted_file(d)]  # only warden's list, not ~/.ssh/known_hosts
@@ -5109,7 +5112,8 @@ def ssh_load(d, names, resources, interactive):
             argv += ["-h", dest]
         argv.append(ssh_key_path(resources[users[0]]))
         shown = ", ".join(h for h in hosts if h not in unknown)
-        err(f"warden: unlocking the ssh key of '{label}' — it will sign only for {shown}")
+        if verbose:
+            err(f"warden: unlocking the ssh key of '{label}' — it will sign only for {shown}")
         if subprocess.run(argv, env=ssh_agent_env(d), stdout=sys.stderr).returncode == 0:
             loaded = True
             state[key] = dests
@@ -5935,6 +5939,7 @@ _cbox_warden_env() {
     "CBOX_SSH_DIR=${CBOX_SSH_DIR:-}" "CBOX_ZSHRC=${CBOX_ZSHRC:-}"
     "CBOX_EGRESS_ALLOW=${CBOX_EGRESS_ALLOW:-}" "CBOX_EGRESS_PROMPT=${CBOX_EGRESS_PROMPT:-on}"
     "CBOX_AGENT=${CBOX_AGENT:-claude}" "CBOX_KEYCHAIN=${CBOX_KEYCHAIN:-}"
+    "CBOX_VERBOSE=${CBOX_VERBOSE:-0}"
     "CBOX_SHARED_CONFIG_PATHS=$(_cbox_shared_config_names | sed "s|^|${XDG_CONFIG_HOME:-$HOME/.config}/|")"
   )
 }
@@ -7516,7 +7521,8 @@ _cbox_ensure() {
   _cbox_project_check "$name" || return 1
 
   if [[ "$actual_mode" != "$requested_mode" ]]; then
-    if ! _cbox_running "$name" && _cbox_mode_switch_ask "$actual_mode" "$requested_mode"; then
+    if ! _cbox_running "$name" && [[ -t 0 ]]; then
+      _cbox_mode_switch_ask "$actual_mode" "$requested_mode" || return 1  # "no" needs no more words
       _cbox_remove "$name"
       _cbox_create "$name" "$requested_mode"
       return
@@ -8633,7 +8639,15 @@ _cbox_complete() {
       -v|--verbose|--awake|--no-awake|oc|opencode) shift ;;
       --account)
         # The word after --account: a saved account's name.
-        if (( $# == 1 )); then _cbox_account_names; return 0; fi
+        # Leaves out the account a plain start uses anyway (pin, else default).
+        if (( $# == 1 )); then
+          local current
+          current=$(_cbox_account_pin_of "$(_cbox_name)")
+          [[ -n "$current" ]] || current=$(_cbox_project_account 2>/dev/null) || current=""
+          [[ -n "$current" ]] || current=$(_cbox_account_default)
+          _cbox_account_names | grep -vxF -- "${current:-/}" || true
+          return 0
+        fi
         shift 2 ;;
       *) break ;;
     esac

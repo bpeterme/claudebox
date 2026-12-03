@@ -309,7 +309,7 @@ cbox account                 # list; * = default
 
 - Each session start hands Claude Code its account's token (`CLAUDE_CODE_OAUTH_TOKEN`). A switch applies from the next session start; no container is recreated.
 - The session also gets the account's name as `CBOX_ACCOUNT` (never the token), e.g. for your statusline script: `[ -n "$CBOX_ACCOUNT" ] && printf ' | %s' "$CBOX_ACCOUNT"`.
-- `cbox --account <name>` uses another saved account for this start only, e.g. when the pinned one's usage is spent. The pin and the default stay; the next plain `cbox` is back on them. Tab completes the name. A running session keeps its account: quit, start with `--account`, then `/resume`.
+- `cbox --account <name>` uses another saved account for this start only, e.g. when the pinned one's usage is spent. The pin and the default stay; the next plain `cbox` is back on them. Tab offers the other saved accounts. A running session keeps its account: quit, start with `--account`, then `/resume`.
 - A `claude -p` that the agent starts (e.g. from its Bash tool) uses the same account as the session. Claude Code keeps the token out of its tools' shells, so cbox's `claude` command in the container takes it from the session.
 - Tokens from `claude setup-token` last a year and do not rotate. From about a month before, the end of each session says how to renew one: `claude setup-token` again, then `cbox account add <name>` with the same name. Your own steps (e.g. where you keep tokens) can go into `CBOX_ACCOUNT_RENEW` in `cbox.env`; cbox shows them along.
 - Tokens are saved in `$CBOX_DATA_DIR/accounts/<name>/token`, outside every folder a container mounts. A container only gets the token of the account it uses.

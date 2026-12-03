@@ -8,6 +8,8 @@ setup() {
   export HOME="$BATS_TMPDIR/home"
   mkdir -p "$HOME/.config/claudebox"
   export CBOX_IMAGE="alpine"
+  # On a Mac the safe-mode proxy would open real dialogs.
+  export CBOX_EGRESS_PROMPT=off
   export CBOX_DATA_DIR="$BATS_TMPDIR/cbox-data"
   export CBOX_CLAUDE_DIR="$BATS_TMPDIR/claude"
   export CBOX_HOST_CONFIG_DIR="$BATS_TMPDIR/config"

@@ -79,6 +79,8 @@ Options:
   -v, --verbose                       Show full output (updates, sync, MCP relay status)
   --awake, --no-awake                 Keep this computer awake during the session, or not
                                       (default: CBOX_AWAKE in cbox.env)
+  --account <name>                    Use this saved Claude account for this start only
+                                      (over the project's pin and the default)
 
 Container Management:
   cbox list                           List cbox containers
@@ -192,6 +194,9 @@ _CBOX_OPENCODE_CONFIG="/home/claude/.cache/cbox/opencode.json"
 # Claude Code settings cbox writes in the container for sessions in a mail
 # group (claude --settings): the hooks of cbox-mail-watch.
 _CBOX_MAIL_HOOKS="/home/claude/.cache/cbox/mail-hooks.json"
+# Claude Code settings for a safe session (claude --settings): WebFetch asks no
+# more, the host's egress question is the gate (see "egress" in the warden python).
+_CBOX_SAFE_SETTINGS="/home/claude/.cache/cbox/safe-settings.json"
 # Claude Code's registry of running sessions, on each container's own disk;
 # the shared folder's sessions entry links here (see _cbox_sessions_link).
 _CBOX_SESSIONS_LOCAL="/home/claude/.local/state/claude-sessions"
@@ -885,7 +890,7 @@ _cbox_audio_start() {
 
   # `pulseaudio --check`, not pactl: pactl would autospawn a daemon itself.
   if ! pulseaudio --check 2>/dev/null; then
-    echo "Starting PulseAudio for voice mode..."
+    _cbox_log "Starting PulseAudio for voice mode..."
     mkdir -p "$dir"
     nohup pulseaudio --daemonize=no > "${TMPDIR:-/tmp}/cbox-pulse.log" 2>&1 &
     disown 2>/dev/null || true
@@ -927,7 +932,7 @@ _cbox_audio_stop() {
   dir="${dir%/*}"
   [[ -f "$dir/started-by-cbox" ]] || return 0
   _cbox_any_session_active && return 0
-  echo "Stopping PulseAudio..."
+  _cbox_log "Stopping PulseAudio..."
   pulseaudio --kill 2>/dev/null || true
   rm -f "$dir/started-by-cbox"
 }
@@ -2229,9 +2234,10 @@ _cbox_tunnel_pid() {
 
 # Identifies the code at both ends: a tunnel started by another cbox version is
 # replaced, so host and container always speak the same frames. A changed
-# egress allow list replaces it too.
+# egress allow list, prompt setting or agent replaces it too.
 _cbox_tunnel_id() {
-  { _cbox_warden_py; _cbox_tunnel_py; echo "$1:${CBOX_EGRESS_ALLOW:-}"; } | cksum | cut -d' ' -f1
+  { _cbox_warden_py; _cbox_tunnel_py
+    echo "$1:${CBOX_EGRESS_ALLOW:-}:${CBOX_EGRESS_PROMPT:-on}:${CBOX_AGENT:-claude}"; } | cksum | cut -d' ' -f1
 }
 
 # Installs the container side and starts the host side for the container,
@@ -3931,6 +3937,26 @@ _cbox_mail_hooks_json() {
   printf '"UserPromptSubmit":[{"hooks":[{"type":"command","command":"%s disarm","timeout":10}]}]}}\n' "$cmd"
 }
 
+# Claude Code settings (claude --settings) for a safe session.
+_cbox_safe_settings_json() {
+  printf '{"permissions":{"allow":["WebFetch"]}}\n'
+}
+
+# Once, after the first safe session with the egress question: what changed.
+# At the end of the session, so it does not scroll away (see cbox notices).
+_cbox_egress_notice() {
+  local marker="$CBOX_DATA_DIR/.notice-egress-prompt"
+  [[ -e "$marker" ]] && return 0
+  mkdir -p "$CBOX_DATA_DIR" && : > "$marker"
+  echo "ℹ  Safe mode now has a shorter allow list: github.com, api.github.com and registry.npmjs.org"
+  if [[ "$(/usr/bin/uname)" == "Darwin" && "${CBOX_EGRESS_PROMPT:-on}" != "off" ]]; then
+    echo "   are no longer on it. When a safe container wants a host that isn't, your Mac asks;"
+    echo "   \"Always\" remembers it for that container (in $(_cbox_shown "$CBOX_WARDEN_DIR/egress-allow"))."
+  else
+    echo "   are no longer on it. To allow them again, add them to CBOX_EGRESS_ALLOW in $(_cbox_shown "$_CBOX_ENV_FILE")."
+  fi
+}
+
 # Deletes all mail once no cbox session is left on the host (with the share folder).
 _cbox_mail_clear() {
   [[ -n "$CBOX_WARDEN_DIR" && -d "$CBOX_WARDEN_DIR/mail/groups" ]] || return 0
@@ -5075,7 +5101,10 @@ def ssh_load(d, names, resources, interactive):
             err(f"ℹ  ssh key of '{label}' is not unlocked {'yet' if blob not in have else 'for its current hosts'} — start cbox from a terminal once")
             loaded = loaded or blob in have
             continue
-        argv = ["ssh-add"]
+        verbose = os.environ.get("CBOX_VERBOSE") == "1"
+        # Unlocked again at each first session (the agent stops with the last
+        # one): routine, so said with -v only; failures always show.
+        argv = ["ssh-add"] + ([] if verbose else ["-q"])
         if sys.platform == "darwin" and shutil.which("ssh-add") == "/usr/bin/ssh-add":
             argv.append("--apple-use-keychain")  # passphrase from / into the Keychain
         argv += ["-H", ssh_trusted_file(d)]  # only warden's list, not ~/.ssh/known_hosts
@@ -5083,7 +5112,8 @@ def ssh_load(d, names, resources, interactive):
             argv += ["-h", dest]
         argv.append(ssh_key_path(resources[users[0]]))
         shown = ", ".join(h for h in hosts if h not in unknown)
-        err(f"warden: unlocking the ssh key of '{label}' — it will sign only for {shown}")
+        if verbose:
+            err(f"warden: unlocking the ssh key of '{label}' — it will sign only for {shown}")
         if subprocess.run(argv, env=ssh_agent_env(d), stdout=sys.stderr).returncode == 0:
             loaded = True
             state[key] = dests
@@ -5245,15 +5275,16 @@ def say(text):
 # The list lives on the host, so nothing in the container can widen it.
 
 EGRESS_DEFAULT = (
-    # the agents and their sign-in
-    "api.anthropic.com statsig.anthropic.com claude.ai console.anthropic.com platform.claude.com"
-    " opencode.ai models.dev"
-    # packages, and git over https
-    " registry.npmjs.org pypi.org files.pythonhosted.org"
-    " github.com api.github.com codeload.github.com *.githubusercontent.com"
+    # Claude and its sign-in
+    "api.anthropic.com claude.ai console.anthropic.com platform.claude.com"
+    # downloads only
+    " codeload.github.com *.githubusercontent.com pypi.org files.pythonhosted.org"
 )
+EGRESS_OPENCODE = "opencode.ai models.dev"  # when the image's agent is opencode (CBOX_AGENT)
 EGRESS_HEAD_MAX = 64 * 1024
 EGRESS_REASONS = {400: "Bad Request", 403: "Forbidden", 502: "Bad Gateway"}
+EGRESS_ASK_WAITING = 5     # hosts waiting for an answer; more get 403 without a question
+EGRESS_ASK_SECONDS = 60    # the dialog gives up after this: deny
 
 
 class EgressRefused(Exception):
@@ -5285,10 +5316,11 @@ def is_ip(host):
         return False
 
 
-def egress_rules(extra):
+def egress_rules(extra, agent=""):
     """(host or *.domain, port) pairs; port None means 80 and 443."""
     rules = []
-    for entry in f"{EGRESS_DEFAULT} {extra or ''}".split():
+    default = f"{EGRESS_DEFAULT} {EGRESS_OPENCODE}" if agent == "opencode" else EGRESS_DEFAULT
+    for entry in f"{default} {extra or ''}".split():
         try:
             rules.append(split_hostport(entry))
         except ValueError as e:
@@ -5302,6 +5334,133 @@ def egress_allowed(rules, host, port):
                 host == pattern or (pattern.startswith("*.") and host.endswith(pattern[1:]))):
             return True
     return False
+
+
+def egress_allow_file(d, box):
+    """Hosts the user allowed with "Always" for container box, one per line.
+    In the warden folder: never mounted, so no container can add to it."""
+    return os.path.join(d, "egress-allow", box)
+
+
+def egress_shown(host, port):
+    """The allow-list entry for host:port: ports 80 and 443 go without."""
+    return host if port in (80, 443) else f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+# The dialog: a native macOS window, opened by this (host) process, so nothing
+# in the container can raise or answer it. Enter and Escape both deny.
+EGRESS_DIALOG_SCRIPT = """on run argv
+activate
+set r to display dialog ("Container:  " & item 1 of argv & " (safe)" & return & "Host:  " & item 2 of argv & return & return & "Allowing lets every program in this container reach this host, not just Claude.") with title "cbox: safe container wants to connect" buttons {"Deny", "This session", "Always"} default button "Deny" cancel button "Deny" giving up after (item 3 of argv as integer) with icon caution
+if gave up of r then return "Deny"
+return button returned of r
+end run"""
+
+
+def egress_dialog():
+    """How to ask the user: a function (box, host:port) → "deny", "session",
+    "always", or None when nobody could be asked. None: no asking at all."""
+    if os.environ.get("CBOX_EGRESS_PROMPT", "on").lower() in ("off", "0", "no", "false"):
+        return None
+    custom = os.environ.get("CBOX_EGRESS_DIALOG", "")  # tests: a command that prints the answer
+    if custom:
+        cmd = lambda box, shown: [custom, box, shown]
+    elif sys.platform == "darwin":
+        cmd = lambda box, shown: ["osascript", "-e", EGRESS_DIALOG_SCRIPT, box, shown, str(EGRESS_ASK_SECONDS)]
+    else:
+        return None
+
+    def ask(box, shown):
+        try:
+            r = subprocess.run(cmd(box, shown), capture_output=True, text=True,
+                               timeout=EGRESS_ASK_SECONDS + 30)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            say(f"egress: could not ask about {shown} — {e}")
+            return None
+        answer = r.stdout.strip().lower()
+        if r.returncode != 0:
+            if "-128" in r.stderr:  # the cancel button: Deny, or Escape
+                return "deny"
+            say(f"egress: could not ask about {shown} — {r.stderr.strip() or f'exit {r.returncode}'}")
+            return None
+        return {"deny": "deny", "this session": "session", "session": "session",
+                "always": "always"}.get(answer, "deny")
+    return ask
+
+
+class Egress:
+    """Which hosts a safe container may reach: the allow list, this container's
+    "Always" file, and the answers given while its tunnel runs (that is, until
+    its last session closes)."""
+
+    def __init__(self, box, extra, allow_file, ask, agent=""):
+        self.box, self.allow_file, self.ask = box, allow_file, ask
+        self.rules = egress_rules(extra, agent)
+        self.session, self.denied, self.waiting = set(), set(), {}
+        self.lock = threading.Lock()
+        self.one_dialog = threading.Lock()
+
+    def saved(self):
+        try:
+            with open(self.allow_file) as f:
+                lines = [line.split("#", 1)[0].strip() for line in f]
+        except OSError:
+            return []
+        rules = []
+        for entry in filter(None, lines):
+            try:
+                rules.append(split_hostport(entry))
+            except ValueError as e:
+                say(f"egress: {self.allow_file}: entry ignored — {e}")
+        return rules
+
+    def save(self, shown):
+        os.makedirs(os.path.dirname(self.allow_file), mode=0o700, exist_ok=True)
+        with open(self.allow_file, "a") as f:
+            f.write(shown + "\n")
+
+    def check(self, host, port):
+        """None when allowed, else why not: "blocked", "denied" or "busy"."""
+        if egress_allowed(self.rules, host, port) or egress_allowed(self.saved(), host, port):
+            return None
+        shown = egress_shown(host, port)
+        with self.lock:
+            if shown in self.session:
+                return None
+            if shown in self.denied:
+                return "denied"
+            if self.ask is None:
+                return "blocked"
+            done = self.waiting.get(shown)
+            mine = done is None
+            if mine:
+                if len(self.waiting) >= EGRESS_ASK_WAITING:
+                    return "busy"
+                done = self.waiting[shown] = threading.Event()
+        if not mine:  # the same host's question is open: its answer counts
+            done.wait()
+            with self.lock:
+                return None if shown in self.session else "denied" if shown in self.denied else "blocked"
+        answer = None
+        try:
+            with self.one_dialog:
+                say(f"egress: asking about {shown}")
+                answer = self.ask(self.box, f"{host}:{port}" if ":" not in host else f"[{host}]:{port}")
+            if answer == "always":
+                try:
+                    self.save(shown)
+                except OSError as e:
+                    say(f"egress: could not save {shown} — {e}; allowed until the session ends")
+        finally:
+            with self.lock:
+                if answer in ("session", "always"):
+                    self.session.add(shown)
+                elif answer == "deny":
+                    self.denied.add(shown)
+                del self.waiting[shown]
+                done.set()
+        say(f"egress: {shown} — {answer or 'nobody could be asked'}")
+        return None if answer in ("session", "always") else "denied" if answer == "deny" else "blocked"
 
 
 def egress_connect(host, port):
@@ -5355,7 +5514,7 @@ def egress_splice(a, b):
     t.join()
 
 
-def egress_serve(client, rules):
+def egress_serve(client, egress):
     """Serves one proxy connection from the container."""
     up = None
     try:
@@ -5384,9 +5543,17 @@ def egress_serve(client, rules):
                 raise ValueError(f"bad host {host!r}")
         except ValueError as e:
             return egress_answer(client, 400, str(e))
-        if not egress_allowed(rules, host, port):
+        why = egress.check(host, port)
+        if why:
+            shown = egress_shown(host, port)
+            if why == "denied":
+                say(f"egress: denied {host}:{port}")
+                return egress_answer(client, 403, f"{host}:{port} was denied on the host for this session.")
+            if why == "busy":
+                say(f"egress: blocked {host}:{port} — too many hosts waiting for an answer")
+                return egress_answer(client, 403, f"{host}:{port}: too many hosts are waiting for an "
+                                     "answer on the host. Answer those, then try again.")
             say(f"egress: blocked {host}:{port}")
-            shown = host if port in (80, 443) else f"{host}:{port}"
             return egress_answer(client, 403, f"{host}:{port} is not on the allow list. To allow it, add "
                                  f"{shown} to CBOX_EGRESS_ALLOW in cbox.env on the host; it applies "
                                  "from the next cbox session.")
@@ -5467,7 +5634,8 @@ def cmd_tunnel(d, runtime, box, script, pidfile, pulse="", egress=""):
     specs = [f"ssh={TUNNEL_DIR}/ssh-agent.sock", f"pulse={TUNNEL_DIR}/pulse.sock"]
     rules = None
     if egress == "on":
-        rules = egress_rules(os.environ.get("CBOX_EGRESS_ALLOW", ""))
+        rules = Egress(box, os.environ.get("CBOX_EGRESS_ALLOW", ""), egress_allow_file(d, box),
+                       egress_dialog(), os.environ.get("CBOX_AGENT", ""))
         specs.append(f"egress=tcp:127.0.0.1:{EGRESS_PORT}")
     fails = 0
     while True:
@@ -5769,7 +5937,9 @@ _cbox_warden_env() {
     "CBOX_CLAUDE_DIR=$CBOX_CLAUDE_DIR" "CBOX_HOST_CONFIG_DIR=$CBOX_HOST_CONFIG_DIR"
     "CBOX_SHARE_DIR=$CBOX_SHARE_DIR" "CBOX_PLAYWRIGHT_DIR=$CBOX_PLAYWRIGHT_DIR"
     "CBOX_SSH_DIR=${CBOX_SSH_DIR:-}" "CBOX_ZSHRC=${CBOX_ZSHRC:-}"
-    "CBOX_EGRESS_ALLOW=${CBOX_EGRESS_ALLOW:-}" "CBOX_KEYCHAIN=${CBOX_KEYCHAIN:-}"
+    "CBOX_EGRESS_ALLOW=${CBOX_EGRESS_ALLOW:-}" "CBOX_EGRESS_PROMPT=${CBOX_EGRESS_PROMPT:-on}"
+    "CBOX_AGENT=${CBOX_AGENT:-claude}" "CBOX_KEYCHAIN=${CBOX_KEYCHAIN:-}"
+    "CBOX_VERBOSE=${CBOX_VERBOSE:-0}"
     "CBOX_SHARED_CONFIG_PATHS=$(_cbox_shared_config_names | sed "s|^|${XDG_CONFIG_HOME:-$HOME/.config}/|")"
   )
 }
@@ -6508,6 +6678,8 @@ _cbox_account_age_check() {
 # At session start: settles the container's account and sets
 # _CBOX_ACCOUNT_TOKEN to the token to hand Claude Code (empty: its own login)
 # and _CBOX_ACCOUNT_ALIAS to its name.
+# cbox --account <name> (_CBOX_ACCOUNT_ONCE) uses that account for this start
+# only: the pin record and the default stay, and a changed pin asks next time.
 # A pin in .cbox that differs from the recorded one asks in the terminal (the
 # host's: code in the container cannot answer). Fails when the account to use
 # is not saved here, except for a shell ($2 not claude), where claude
@@ -6518,7 +6690,16 @@ _cbox_account_start() {
   have=$(_cbox_account_pin_of "$name")
   want=$(_cbox_project_account 2>/dev/null) || want="$have"
   [[ -z "$have" && -z "$want" && -z "$(_cbox_account_names)" ]] && return 0
-  if [[ "$want" != "$have" ]]; then
+  if [[ -n "${_CBOX_ACCOUNT_ONCE:-}" ]]; then
+    if ! _cbox_account_saved "$_CBOX_ACCOUNT_ONCE"; then
+      echo "✘ No saved account '$_CBOX_ACCOUNT_ONCE'. Saved: $(_cbox_account_list_inline)" >&2
+      return 1
+    fi
+    alias="$_CBOX_ACCOUNT_ONCE"
+    if [[ -n "$have" ]]; then how="--account; pinned: $have"
+    elif [[ -n "$(_cbox_account_default)" ]]; then how="--account; default: $(_cbox_account_default)"
+    else how="--account"; fi
+  elif [[ "$want" != "$have" ]]; then
     if [[ -n "$want" ]] && ! _cbox_account_saved "$want"; then
       _cbox_account_missing "$want"
       [[ -n "$have" ]] && echo "   Keeping '$have' for now." >&2
@@ -6546,7 +6727,9 @@ _cbox_account_start() {
       echo "   Start cbox in a terminal to switch."
     fi
   fi
-  if [[ -n "$have" ]]; then
+  if [[ -n "${_CBOX_ACCOUNT_ONCE:-}" ]]; then
+    :  # alias and how set above
+  elif [[ -n "$have" ]]; then
     if ! _cbox_account_saved "$have"; then
       _cbox_account_missing "$have"
       [[ "$command" == "claude" ]] && return 1
@@ -7334,14 +7517,24 @@ _cbox_ensure() {
   actual_mode=$(_cbox_mode "$name")
   [[ "$requested_mode" == "existing" ]] && requested_mode="$actual_mode"
 
+  # First: a container of another folder is never replaced from here.
+  _cbox_project_check "$name" || return 1
+
   if [[ "$actual_mode" != "$requested_mode" ]]; then
-    echo "ERROR:"
-    echo "Container '$name' already exists in '$actual_mode' mode."
-    echo "Requested mode: '$requested_mode'"
+    if ! _cbox_running "$name" && [[ -t 0 ]]; then
+      _cbox_mode_switch_ask "$actual_mode" "$requested_mode" || return 1  # "no" needs no more words
+      _cbox_remove "$name"
+      _cbox_create "$name" "$requested_mode"
+      return
+    fi
+    echo "✘ This project has a $actual_mode container; $requested_mode mode needs a new one."
+    if _cbox_running "$name"; then
+      echo "   Close its sessions, then: cbox reset"
+    else
+      echo "   Replace it: cbox reset"
+    fi
     return 1
   fi
-
-  _cbox_project_check "$name" || return 1
 
   if ! _cbox_running "$name"; then
     _cbox_step "Starting container '$name'..."
@@ -7605,6 +7798,22 @@ _cbox_reset_ask() {
   [[ "$answer" == [yY]* ]]
 }
 
+# The project's stopped $1 container, started in mode $2: asks (host
+# terminal only, default no) whether to replace it. Only what lives inside the
+# container is lost; project files and conversations are on the host.
+_cbox_mode_switch_ask() {
+  [[ -t 0 ]] || return 1
+  local answer="" out=/dev/stdout
+  _cbox_busy_hold && out=/dev/tty
+  {
+    echo "⚠  This project has a $1 container (stopped)."
+    printf '   Replace it with a %s one? Tools installed inside are lost. [y/N] ' "$2"
+  } > "$out"
+  read -r answer || answer=""
+  _cbox_busy_release
+  [[ "$answer" == [yY]* ]]
+}
+
 # Asks on a terminal only; anything else means no.
 _cbox_git_guard_ask() {
   [[ -t 0 ]] || return 1
@@ -7763,7 +7972,11 @@ _cbox_enter() {
   _cbox_mask_check "$name" "$mode"
   _cbox_ports_check "$name" "$mode"
   _cbox_memory_check "$name"
-  if [[ "$agent_bin" == "claude" ]]; then _cbox_account_start "$name" "$command" || return 1; fi
+  if [[ "$agent_bin" == "claude" ]]; then
+    _cbox_account_start "$name" "$command" || return 1
+  elif [[ -n "${_CBOX_ACCOUNT_ONCE:-}" ]]; then
+    echo "ℹ  --account applies to Claude Code only; $agent_bin keeps its own login."
+  fi
   # Several agents can share a container: say so before one more would not fit.
   _run="$(_cbox_low_memory_note); $_run"
   local _egress=""
@@ -7831,6 +8044,14 @@ _cbox_enter() {
     fi
     [[ "$mode" != "safe" ]] && _cbox_mcp_relay_start "$name"
     _cbox_generate_claude_json "$name" "$mode" "$_warden_mcp"
+    # Safe sessions: WebFetch without Claude Code's question; a host not on the
+    # allow list is asked about on the host instead. Safe sessions have no mail,
+    # so this is the only --settings then.
+    if [[ "$mode" == "safe" && "$command" == "claude" ]]; then
+      local _safe_settings
+      _safe_settings=$(_cbox_safe_settings_json | base64 | tr -d '\n')
+      _run="mkdir -p ${_CBOX_SAFE_SETTINGS%/*} && print -rn -- '$_safe_settings' | base64 -d >| $_CBOX_SAFE_SETTINGS; $_run --settings $_CBOX_SAFE_SETTINGS"
+    fi
     # Mail wakes the idle agent: hooks of cbox's own settings file, next to
     # (not in) the user's settings.json.
     if [[ -n "$_warden_mail" && "$command" == "claude" ]]; then
@@ -7858,7 +8079,8 @@ _cbox_enter() {
   _cbox_flux_install "$name"
   [[ "$agent_bin" == "claude" ]] && _cbox_claude_wrapper_install "$name"
 
-  echo "Entering container '$name'..."
+  # A spinner only: after the session, Claude's last screen is what stays.
+  _cbox_step "Entering container '$name'..."
 
   if _cbox_old_init "$name"; then
     echo "ℹ  This container never cleans up finished processes and stops once too many"
@@ -7932,6 +8154,8 @@ _cbox_enter() {
     _cbox_mail_clear
   fi
   _cbox_busy_end
+  [[ "$mode" == "safe" ]] && _cbox_egress_notice
+  return 0
 }
 
 # ---------------------------------------------------------
@@ -8168,6 +8392,21 @@ cbox() {
       -v|--verbose) local CBOX_VERBOSE=1; shift ;;
       --awake) local CBOX_AWAKE=1; shift ;;
       --no-awake) local CBOX_AWAKE=0; shift ;;
+      --account)
+        # This start only: the pin and the default stay as they are.
+        if [[ -z "${2:-}" || "$2" == -* ]]; then
+          echo "Usage: cbox --account <name> [safe|shell]  (saved: $(_cbox_account_list_inline))" >&2
+          return 1
+        fi
+        if ! _cbox_account_saved "$2"; then
+          if [[ -n "$(_cbox_account_names)" ]]; then
+            echo "✘ No saved account '$2'. Saved: $(_cbox_account_list_inline)" >&2
+          else
+            echo "✘ No saved accounts. Add one: cbox shell, claude setup-token, then cbox account add <name>" >&2
+          fi
+          return 1
+        fi
+        local _CBOX_ACCOUNT_ONCE="$2"; shift 2 ;;
       -h|--help) _cbox_help; return 0 ;;
       *) echo "Unknown flag: $1"; return 1 ;;
     esac
@@ -8396,10 +8635,27 @@ _cbox_list_names() {
 # drift from the commands, and values come from cbox's own configuration.
 _cbox_complete() {
   local IFS=' '  # "$*" below joins with spaces, also when called with a newline IFS
-  while [[ "${1:-}" =~ ^(-v|--verbose|--awake|--no-awake|oc|opencode)$ ]]; do shift; done
+  while :; do
+    case "${1:-}" in
+      -v|--verbose|--awake|--no-awake|oc|opencode) shift ;;
+      --account)
+        # The word after --account: a saved account's name.
+        # Leaves out the account a plain start uses anyway (pin, else default).
+        if (( $# == 1 )); then
+          local current
+          current=$(_cbox_account_pin_of "$(_cbox_name)")
+          [[ -n "$current" ]] || current=$(_cbox_project_account 2>/dev/null) || current=""
+          [[ -n "$current" ]] || current=$(_cbox_account_default)
+          _cbox_account_names | grep -vxF -- "${current:-/}" || true
+          return 0
+        fi
+        shift 2 ;;
+      *) break ;;
+    esac
+  done
   case "$*" in
     "")
-      printf '%s\n' -v --verbose --awake --no-awake safe shell keepalive oc opencode list stop reset \
+      printf '%s\n' -v --verbose --awake --no-awake --account safe shell keepalive oc opencode list stop reset \
         prune rebuild update doctor mcp warden account version help
       ;;
     stop|reset)                     _cbox_system_down || _cbox_list_names ;;

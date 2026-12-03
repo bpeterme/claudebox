@@ -35,6 +35,10 @@ PL
       $(compgen -e | grep -E '^GIT_CONFIG_(COUNT|KEY_[0-9]+|VALUE_[0-9]+)$'); do
     unset "$v"
   done
+  # On a Mac the safe-mode proxy would open real dialogs; tests that need the
+  # question turn it on with a stub (CBOX_EGRESS_DIALOG).
+  export CBOX_EGRESS_PROMPT=off
+  unset CBOX_EGRESS_DIALOG
   mkdir -p "$HOME/.config/claudebox"
   export CBOX_DATA_DIR="$BATS_TMPDIR/cbox-data"
   export CBOX_CLAUDE_DIR="$BATS_TMPDIR/claude"
@@ -1338,7 +1342,11 @@ auth = sigv4"
   rm -f "$_CBOX_SESSION_DIR/.cbox-active-other-$$"
   run _cbox_audio_stop
   [[ "$output" == *killed* ]]
+  [[ "$output" != *"Stopping PulseAudio"* ]]  # routine: with -v only
   [ ! -e "$dir/started-by-cbox" ]
+  : > "$dir/started-by-cbox"
+  CBOX_VERBOSE=1 run _cbox_audio_stop
+  [[ "$output" == *"Stopping PulseAudio"* ]]
 }
 
 @test "_cbox_audio_stop: never stops a PulseAudio cbox did not start" {
@@ -3004,13 +3012,19 @@ print(base64.b64encode(s(b"ssh-ed25519") + s(hashlib.sha256(sys.argv[1].encode()
   run _warden_env
   first="$output"
   # Unlocking happens with a terminal: ssh-add -h <host> <key>
-  _ssh_py 'ssh_load(sys.argv[1], ["gh"], load_resources(sys.argv[1]), True)' "$CBOX_WARDEN_DIR" 2>/dev/null
+  _ssh_py 'ssh_load(sys.argv[1], ["gh"], load_resources(sys.argv[1]), True)' "$CBOX_WARDEN_DIR" 2>"$TT/unlock-err"
   run _warden_env
   second="$output"
+  # Routine: said with -v only (ssh-add gets -q).
+  ! grep -q "unlocking" "$TT/unlock-err"
+  : > "$TT/loaded"; rm -f "$CBOX_WARDEN_DIR/ssh/loaded.json"
+  CBOX_VERBOSE=1 _ssh_py 'ssh_load(sys.argv[1], ["gh"], load_resources(sys.argv[1]), True)' "$CBOX_WARDEN_DIR" 2>"$TT/unlock-err"
+  grep -q "unlocking the ssh key of 'gh'" "$TT/unlock-err"
+  [ "$(tail -n 1 "$TT/ssh-add.args")" = "-H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com $TT/keys/one" ]
   _warden_teardown
   [[ "$first" != *SSH_AUTH_SOCK* ]]
   grep -q "not unlocked yet" "$WT/stderr" || [[ "$first" != *SSH_AUTH_SOCK* ]]
-  [ "$(cat "$TT/ssh-add.args")" = "-H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com $TT/keys/one" ]
+  [ "$(head -n 1 "$TT/ssh-add.args")" = "-q -H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com $TT/keys/one" ]
   [[ "$second" == *"SSH_AUTH_SOCK=/tmp/cbox-tunnel/ssh-agent.sock"* ]]
 }
 
@@ -3236,7 +3250,7 @@ INI
   : > "$TT/loaded"
   _ssh_py 'ssh_load(sys.argv[1], ["gh"], load_resources(sys.argv[1], warn=err), True)' "$CBOX_WARDEN_DIR" 2>"$TT/err"
   _warden_teardown
-  [ "$(cat "$TT/ssh-add.args")" = "-H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com -h 203.0.113.5 -h [198.51.100.7]:2200 -h [2001:db8::1]:2222 -h example.org $TT/keys/one" ]
+  [ "$(cat "$TT/ssh-add.args")" = "-q -H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com -h 203.0.113.5 -h [198.51.100.7]:2200 -h [2001:db8::1]:2222 -h example.org $TT/keys/one" ]
   grep -q "'bad': host '10.0.0.1:99999' is not a host name, IP address or host:port" "$TT/err"
 }
 
@@ -3254,11 +3268,11 @@ INI
   trusted=$(cat "$CBOX_WARDEN_DIR/ssh/known_hosts")
   fp=$(python3 -c 'import base64,hashlib,sys; print("SHA256:"+base64.b64encode(hashlib.sha256(base64.b64decode(sys.argv[1])).digest()).decode().rstrip("="))' "$(_fake_host_key vm)")
   _warden_teardown
-  [ "$first" = "-H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com $TT/keys/one" ]
+  [ "$first" = "-q -H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com $TT/keys/one" ]
   grep -q "not trusted" "$TT/err-no"
   grep -q "from $TT/keys/known_hosts" "$TT/err-yes"
   grep -q "$fp" "$TT/err-yes"
-  [ "$second" = "-H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com -h [198.51.100.7]:2200 $TT/keys/one" ]
+  [ "$second" = "-q -H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com -h [198.51.100.7]:2200 $TT/keys/one" ]
   [[ "$trusted" == *"[198.51.100.7]:2200 ssh-ed25519 $(_fake_host_key vm)"* ]]
   [ ! -e "$TT/keyscan.args" ]
 }
@@ -3318,8 +3332,8 @@ g = {hk: n for k in ssh_granted(sys.argv[1], 'wbox').values() for hk, n in k.ite
 hub, lab = (base64.b64decode(x) for x in sys.argv[2:])
 print(sorted(set(g.values())), g.get(hub), lab in g)" "$CBOX_WARDEN_DIR" "$(_fake_host_key github.com)" "$(_fake_host_key gitlab.com)")
   _warden_teardown
-  [ "$once" = "-H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com -h gitlab.com $TT/keys/one" ]
-  [ "$again" = "-H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com -h gitlab.com -h example.org $TT/keys/one" ]
+  [ "$once" = "-q -H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com -h gitlab.com $TT/keys/one" ]
+  [ "$again" = "-q -H $CBOX_WARDEN_DIR/ssh/known_hosts -h github.com -h gitlab.com -h example.org $TT/keys/one" ]
   # wbox may sign with the key for github.com's host key (as 'gh'), not gitlab.com's.
   [ "$servers" = "['gh'] gh False" ]
 }
@@ -3536,7 +3550,7 @@ _enter_safe() {
   _cbox_git_guard_check() { :; }
   _cbox_session_start() { :; }
   _cbox_session_end() { return 1; }
-  _cbox_enter ebox zsh no
+  _cbox_enter ebox "${CMD:-zsh}" no
 }
 
 @test "_cbox_enter: safe sessions go out through the tunnel's proxy" {
@@ -3765,6 +3779,182 @@ name to this host True" ] || { echo "$result"; cat "$TT/tunnel.log"; false; }
   grep -q "egress: blocked example.invalid:443" "$TT/tunnel.log"
 }
 
+@test "egress: the default list holds Claude's hosts and download-only hosts; opencode's only for opencode" {
+  run _egress_py '
+for agent in ("claude", "opencode"):
+    rules = egress_rules("", agent)
+    print(agent, " ".join(h for h in ("api.anthropic.com", "claude.ai", "codeload.github.com", "pypi.org",
+        "github.com", "api.github.com", "registry.npmjs.org", "statsig.anthropic.com", "opencode.ai")
+        if egress_allowed(rules, h, 443)))
+'
+  [ "$output" = "claude api.anthropic.com claude.ai codeload.github.com pypi.org
+opencode api.anthropic.com claude.ai codeload.github.com pypi.org opencode.ai" ] || { echo "$output"; false; }
+}
+
+@test "egress: the question — this session, always (saved per container), deny (sticky), nobody to ask" {
+  local f="$BATS_TMPDIR/egress-allow/ebox"; rm -rf "${f%/*}"
+  run _egress_py '
+import sys
+answers = {"a.test:443": "session", "b.test:443": "always", "c.test:443": "deny", "d.test:443": None,
+           "e.test:8443": "session", "e.test:443": "deny"}
+asked = []
+def ask(box, shown):
+    asked.append(shown)
+    return answers[shown]
+e = Egress("ebox", "", sys.argv[1], ask)
+for h, p in [("a.test", 443), ("a.test", 80), ("b.test", 443), ("c.test", 443), ("c.test", 443),
+             ("d.test", 443), ("d.test", 443), ("e.test", 8443), ("e.test", 443), ("pypi.org", 443)]:
+    print(h, p, e.check(h, p))
+print("asked", " ".join(asked))
+print("file", open(sys.argv[1]).read().strip())
+e2 = Egress("ebox", "", sys.argv[1], None)
+print("next session", e2.check("b.test", 443), e2.check("a.test", 443))
+' "$f"
+  output=$(grep -v "^[0-9-]* [0-9:]* egress" <<<"$output")
+  [ "$output" = "a.test 443 None
+a.test 80 None
+b.test 443 None
+c.test 443 denied
+c.test 443 denied
+d.test 443 blocked
+d.test 443 blocked
+e.test 8443 None
+e.test 443 denied
+pypi.org 443 None
+asked a.test:443 b.test:443 c.test:443 d.test:443 d.test:443 e.test:8443 e.test:443
+file b.test
+next session None blocked" ] || { echo "$output"; false; }
+}
+
+@test "egress: one question per host at a time; past the cap, no question" {
+  run _egress_py '
+import threading, time
+asked, gate = [], threading.Event()
+def ask(box, shown):
+    asked.append(shown)
+    gate.wait(5)
+    return "session"
+e = Egress("ebox", "", "/nonexistent/x", ask)
+out = {}
+ts = [threading.Thread(target=lambda i=i: out.__setitem__(i, e.check("same.test", 443))) for i in range(3)]
+ts += [threading.Thread(target=lambda i=i: out.__setitem__(f"h{i}", e.check(f"h{i}.test", 443))) for i in range(4)]
+for t in ts: t.start()
+time.sleep(0.5)
+print("busy", e.check("late.test", 443))
+gate.set()
+for t in ts: t.join()
+print("asked same", asked.count("same.test:443"), "total", len(asked))
+print("results", sorted(set(out.values()), key=str))
+'
+  output=$(grep -v "^[0-9-]* [0-9:]* egress" <<<"$output")
+  [ "$output" = "busy busy
+asked same 1 total 5
+results [None]" ] || { echo "$output"; false; }
+}
+
+@test "egress_dialog: off means no question; the answer command's words map to answers" {
+  printf '#!/bin/sh\ncase "$2" in\n  s.test:443) echo "This session" ;;\n  a.test:443) echo Always ;;\n  x.test:443) echo whatever ;;\n  c.test:443) echo "execution error: User canceled. (-128)" >&2; exit 1 ;;\n  *) echo broken >&2; exit 3 ;;\nesac\n' \
+    > "$BATS_TMPDIR/dialog"; chmod +x "$BATS_TMPDIR/dialog"
+  export CBOX_EGRESS_DIALOG="$BATS_TMPDIR/dialog" CBOX_EGRESS_PROMPT=off
+  run _egress_py 'print(egress_dialog())'
+  [ "$output" = "None" ]
+  export CBOX_EGRESS_PROMPT=on
+  run _egress_py '
+ask = egress_dialog()
+print(*[ask("ebox", h) for h in ("s.test:443", "a.test:443", "x.test:443", "c.test:443", "z.test:443")])'
+  output=$(grep -v "^[0-9-]* [0-9:]* egress" <<<"$output")
+  [ "$output" = "session always deny deny None" ] || { echo "$output"; false; }
+}
+
+@test "egress: through the tunnel, the host's answer opens a host or keeps it closed" {
+  TT="$BATS_TMPDIR/egress-ask"; rm -rf "$TT"; mkdir -p "$TT"
+  mkdir -p "$CBOX_WARDEN_DIR"; rm -rf "$CBOX_WARDEN_DIR/egress-allow"
+  read -r up_port proxy_port < <(python3 -c '
+import socket
+s = [socket.socket() for _ in range(2)]
+[x.bind(("127.0.0.1", 0)) for x in s]
+print(*[x.getsockname()[1] for x in s])')
+  python3 -c '
+import socket, sys, threading
+def one(c):
+    c.recv(4096); c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"); c.close()
+srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", int(sys.argv[1]))); srv.listen(16)
+while True: threading.Thread(target=one, args=(srv.accept()[0],), daemon=True).start()
+' "$up_port" </dev/null >/dev/null 2>&1 &
+  up_pid=$!
+  # The stub answers "This session" for 127.0.0.1, Deny for the rest, and counts.
+  printf '#!/bin/sh\necho "$2" >> "%s/asked"\ncase "$2" in 127.0.0.1:*) echo "This session" ;; *) echo Deny ;; esac\n' "$TT" \
+    > "$TT/dialog"; chmod +x "$TT/dialog"
+  printf '#!/bin/sh\nshift 3\nexec "$@"\n' > "$TT/rt"; chmod +x "$TT/rt"
+  _cbox_tunnel_py > "$TT/cbox-tunnel"; chmod +x "$TT/cbox-tunnel"
+  CBOX_EGRESS_ALLOW="" CBOX_EGRESS_PROMPT=on
+  _cbox_warden_env
+  env "${_CBOX_WARDEN_ENV[@]}" CBOX_TUNNEL_DIR="$TT/sock" CBOX_EGRESS_PORT="$proxy_port" \
+    CBOX_EGRESS_DIALOG="$TT/dialog" python3 /dev/fd/3 tunnel \
+    "$CBOX_WARDEN_DIR" "$TT/rt" ebox "$TT/cbox-tunnel" "$TT/tunnel.pid" "" on </dev/null >"$TT/tunnel.log" 2>&1 \
+    3<<<"$(_cbox_warden_py)" &
+  run python3 -c '
+import socket, sys, time
+proxy, up = int(sys.argv[1]), int(sys.argv[2])
+def ask(req):
+    c = socket.create_connection(("127.0.0.1", proxy), timeout=10)
+    c.sendall(req)
+    got = b""
+    while (b := c.recv(65536)):
+        got += b
+    return got.decode()
+for _ in range(100):
+    try:
+        socket.create_connection(("127.0.0.1", proxy), timeout=1).close(); break
+    except OSError:
+        time.sleep(0.1)
+for i in range(2):
+    r = ask(f"GET http://127.0.0.1:{up}/ HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+    print("approved", r.endswith("ok"))
+for i in range(2):
+    r = ask(b"CONNECT other.invalid:443 HTTP/1.1\r\n\r\n")
+    print("denied", r.startswith("HTTP/1.1 403") and "denied on the host" in r)
+' "$proxy_port" "$up_port"
+  result="$output"
+  kill -TERM -- "-$(cat "$TT/tunnel.pid")" 2>/dev/null || true
+  kill "$up_pid" 2>/dev/null || true
+  [ "$result" = "approved True
+approved True
+denied True
+denied True" ] || { echo "$result"; cat "$TT/tunnel.log"; false; }
+  [ "$(cat "$TT/asked")" = "127.0.0.1:$up_port
+other.invalid:443" ] || { cat "$TT/asked"; false; }
+}
+
+@test "_cbox_enter: safe Claude sessions allow WebFetch through cbox's settings file" {
+  MODE=safe EGRESS=allowlist LOGIN=shared CMD=claude
+  run _enter_safe
+  run cat "$BATS_TMPDIR/enter-egress"
+  [[ "$output" == *"--settings $_CBOX_SAFE_SETTINGS"* ]]
+  local b64
+  b64=$(_cbox_safe_settings_json | base64 | tr -d '\n')
+  [[ "$output" == *"$b64"* ]]
+  _cbox_safe_settings_json | python3 -c 'import json, sys; assert json.load(sys.stdin)["permissions"]["allow"] == ["WebFetch"]'
+  MODE=normal CMD=claude
+  run _enter_safe
+  run cat "$BATS_TMPDIR/enter-egress"
+  [[ "$output" != *"$_CBOX_SAFE_SETTINGS"* ]]
+}
+
+@test "_cbox_enter: the first safe session ends with a note on the shorter allow list, once" {
+  MODE=safe EGRESS=allowlist LOGIN=shared
+  rm -f "$CBOX_DATA_DIR/.notice-egress-prompt"
+  run _enter_safe
+  [[ "$output" == *"shorter allow list"* ]]
+  run _enter_safe
+  [[ "$output" != *"shorter allow list"* ]]
+  rm -f "$CBOX_DATA_DIR/.notice-egress-prompt"
+  MODE=normal
+  run _enter_safe
+  [[ "$output" != *"shorter allow list"* ]]
+}
+
 # ---------------------------------------------------------------------------
 # safe mode's Claude folder
 # ---------------------------------------------------------------------------
@@ -3910,6 +4100,72 @@ _safe_setup() {
   _cbox_exists() { return 1; }
   run _cbox_ensure box existing
   [ "$output" = "create box normal" ]
+}
+
+@test "_cbox_ensure: other mode, stopped: replaces it only on yes; running: says how" {
+  _CBOX_RUNTIME=docker
+  _cbox_system_start() { :; }
+  _cbox_project_check() { return 0; }
+  _cbox_exists() { return 0; }
+  _cbox_mode() { echo normal; }
+  _cbox_remove() { echo "remove $*"; }
+  _cbox_create() { echo "create $*"; }
+  _cbox_running() { return 1; }
+  # No terminal: no question, says how.
+  _cbox_mode_switch_ask() { echo asked; return 0; }
+  run _cbox_ensure box safe </dev/null
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"has a normal container; safe mode needs a new one"*"Replace it: cbox reset"* ]]
+  [[ "$output" != *asked* && "$output" != *remove* ]]
+  # Running (a session or keepalive): no question.
+  _cbox_running() { return 0; }
+  _cbox_mode_switch_ask() { echo asked; return 0; }
+  run _cbox_ensure box safe
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Close its sessions, then: cbox reset"* && "$output" != *asked* ]]
+  # Another folder's container: refused before any question.
+  _cbox_running() { return 1; }
+  _cbox_project_check() { echo "belongs to another folder"; return 1; }
+  run _cbox_ensure box safe
+  [ "$status" -eq 1 ]
+  [[ "$output" != *asked* && "$output" != *remove* ]]
+}
+
+@test "_cbox_ensure: in a terminal, yes replaces; no ends without more words" {
+  cat > "$BATS_TMPDIR/mode-ensure.sh" <<SH
+source "$CBOX_SH"
+_cbox_busy_hold() { return 1; }
+_cbox_system_start() { :; }
+_cbox_project_check() { return 0; }
+_cbox_exists() { return 0; }
+_cbox_mode() { echo normal; }
+_cbox_running() { return 1; }
+_cbox_remove() { echo "remove \$*"; }
+_cbox_create() { echo "create \$*"; }
+_cbox_ensure box safe && echo OK || echo FAILED
+SH
+  run _in_pty "$BATS_TMPDIR/mode-ensure.sh" $'y\n'
+  [[ "$output" == *"remove box"*"create box safe"*OK* ]]
+  run _in_pty "$BATS_TMPDIR/mode-ensure.sh" $'\n'
+  [[ "$output" == *FAILED* ]]
+  [[ "$output" != *"cbox reset"* && "$output" != *remove* ]]
+}
+
+@test "_cbox_mode_switch_ask: terminal only, default no" {
+  run _cbox_mode_switch_ask normal safe </dev/null
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  cat > "$BATS_TMPDIR/mode-ask.sh" <<SH
+source "$CBOX_SH"
+_cbox_busy_hold() { return 1; }
+_cbox_mode_switch_ask safe normal && echo YES || echo NO
+SH
+  run _in_pty "$BATS_TMPDIR/mode-ask.sh" $'\n'
+  [[ "$output" == *"This project has a safe container (stopped)."* ]]
+  [[ "$output" == *"Replace it with a normal one? Tools installed inside are lost. [y/N]"* ]]
+  [[ "$output" == *NO* ]]
+  run _in_pty "$BATS_TMPDIR/mode-ask.sh" $'y\n'
+  [[ "$output" == *YES* ]]
 }
 
 @test "_cbox_project_dir: label first, else the /Workspace mount (docker and apple)" {
@@ -6024,6 +6280,69 @@ _pin_setup() {
   [ -z "$_CBOX_ACCOUNT_TOKEN" ]
   run cat "$BATS_TMPDIR/acct-err"
   [[ "$output" == *"This shell runs without it"* ]]
+}
+
+@test "account --account: this start only, over the pin and the default; the pin record stays" {
+  _pin_setup
+  printf '[container]\n  account = work\n' > .cbox
+  _cbox_account_pin_set pinproj work
+  _CBOX_ACCOUNT_ONCE=personal _cbox_account_start pinproj >"$BATS_TMPDIR/acct-out"
+  [ "$_CBOX_ACCOUNT_TOKEN" = sk-ant-oat01-aaa ]
+  [ "$_CBOX_ACCOUNT_ALIAS" = personal ]
+  run cat "$BATS_TMPDIR/acct-out"
+  [[ "$output" == *"Claude account: personal (--account; pinned: work)"* ]]
+  [ "$(_cbox_account_pin_of pinproj)" = work ]
+  [ "$(_cbox_account_default)" = personal ]
+  # The next plain start is back on the pin.
+  _cbox_account_start pinproj >/dev/null
+  [ "$_CBOX_ACCOUNT_TOKEN" = sk-ant-oat01-bbb ]
+  # Without a pin, it says which default it stands in for.
+  command rm -f .cbox; _cbox_account_pin_set pinproj ""
+  _CBOX_ACCOUNT_ONCE=work _cbox_account_start pinproj >"$BATS_TMPDIR/acct-out"
+  [ "$_CBOX_ACCOUNT_TOKEN" = sk-ant-oat01-bbb ]
+  run cat "$BATS_TMPDIR/acct-out"
+  [[ "$output" == *"Claude account: work (--account; default: personal)"* ]]
+}
+
+@test "account --account: a changed pin does not ask on an override start" {
+  _pin_setup
+  printf '[container]\n  account = work\n' > .cbox
+  _CBOX_ACCOUNT_ONCE=personal run _cbox_account_start pinproj </dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"pins the account"* && "$output" != *"Use 'work' here"* ]]
+  [[ "$output" == *"Claude account: personal (--account; default: personal)"* ]]
+  [ -z "$(_cbox_account_pin_of pinproj)" ]
+}
+
+@test "account --account: cbox refuses a missing or unsaved name before starting anything" {
+  _pin_setup
+  run cbox --account
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Usage: cbox --account <name>"* ]]
+  run cbox --account -v
+  [ "$status" -eq 1 ]
+  run cbox --account nope
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"No saved account 'nope'. Saved: personal, work"* ]]
+  command rm -rf "$CBOX_DATA_DIR/accounts"
+  run cbox --account work
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"No saved accounts"* ]]
+}
+
+@test "account --account: completion offers saved names after it and skips the pair" {
+  _pin_setup
+  # Leaves out the account a plain start uses: the default here, else the pin.
+  [ "$(_cbox_complete --account | tr '\n' ' ')" = "work " ]
+  _cbox_account_pin_set pinproj work
+  [ "$(_cbox_complete --account | tr '\n' ' ')" = "personal " ]
+  _cbox_account_pin_set pinproj ""
+  printf '[container]\n  account = work\n' > .cbox
+  [ "$(_cbox_complete --account | tr '\n' ' ')" = "personal " ]
+  command rm -f .cbox
+  [[ "$(_cbox_complete)" == *--account* ]]
+  [ "$(_cbox_complete --account work account use | tr '\n' ' ')" = "personal work " ]
+  [ "$(_cbox_complete -v --account work oc mcp | tr '\n' ' ')" = "list import " ]
 }
 
 # A session start in pinproj, whose recorded pin is $1 (empty: none),

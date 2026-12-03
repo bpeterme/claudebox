@@ -890,7 +890,7 @@ _cbox_audio_start() {
 
   # `pulseaudio --check`, not pactl: pactl would autospawn a daemon itself.
   if ! pulseaudio --check 2>/dev/null; then
-    echo "Starting PulseAudio for voice mode..."
+    _cbox_log "Starting PulseAudio for voice mode..."
     mkdir -p "$dir"
     nohup pulseaudio --daemonize=no > "${TMPDIR:-/tmp}/cbox-pulse.log" 2>&1 &
     disown 2>/dev/null || true
@@ -932,7 +932,7 @@ _cbox_audio_stop() {
   dir="${dir%/*}"
   [[ -f "$dir/started-by-cbox" ]] || return 0
   _cbox_any_session_active && return 0
-  echo "Stopping PulseAudio..."
+  _cbox_log "Stopping PulseAudio..."
   pulseaudio --kill 2>/dev/null || true
   rm -f "$dir/started-by-cbox"
 }

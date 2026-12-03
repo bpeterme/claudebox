@@ -1342,7 +1342,11 @@ auth = sigv4"
   rm -f "$_CBOX_SESSION_DIR/.cbox-active-other-$$"
   run _cbox_audio_stop
   [[ "$output" == *killed* ]]
+  [[ "$output" != *"Stopping PulseAudio"* ]]  # routine: with -v only
   [ ! -e "$dir/started-by-cbox" ]
+  : > "$dir/started-by-cbox"
+  CBOX_VERBOSE=1 run _cbox_audio_stop
+  [[ "$output" == *"Stopping PulseAudio"* ]]
 }
 
 @test "_cbox_audio_stop: never stops a PulseAudio cbox did not start" {

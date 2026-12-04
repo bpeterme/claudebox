@@ -8258,6 +8258,16 @@ _cbox_on_start_allowed() {
   printf '%s\t%s\t%s\n' "$folder" "$script" "$sum" >> "$f"
 }
 
+# Forgets what the user allowed for folder $1, except script $2 (if given):
+# a line taken out of .cbox takes its yes with it, so putting it back asks again.
+_cbox_on_start_forget() {
+  local folder="$1" keep="${2:-}" f
+  f=$(_cbox_on_start_file)
+  [[ -f "$f" ]] || return 0
+  awk -F'\t' -v d="$folder" -v k="$keep" '!($1 == d && $2 != k)' "$f" > "$f.tmp" || true
+  mv "$f.tmp" "$f"
+}
+
 # The SHA-256 of file $1 (hex); fails when it is not a file.
 _cbox_sha256() {
   [[ -f "$1" ]] || return 1
@@ -8274,10 +8284,12 @@ _cbox_sha256() {
 _cbox_on_start() {
   local name="$1" script a=() x rc=0
   shift
+  script=$(_cbox_project_on_start)
+  # At every session start, also of a running container.
+  _cbox_on_start_forget "$PWD" "$script"
   # cbox is a function of the user's shell: the flag must not outlive this start.
   [[ "$_CBOX_BOOTED" == "1" ]] || return 0
   _CBOX_BOOTED=0
-  script=$(_cbox_project_on_start)
   [[ -n "$script" ]] || return 0
   if [[ ! -f "$PWD/$script" ]]; then
     echo "⚠  .cbox on-start did not run: $script is missing" >&2

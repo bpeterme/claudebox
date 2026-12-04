@@ -5,6 +5,7 @@ What changed for you in each release. Newest first; releases are named by date.
 ## 2026-12-04
 
 - **On start:** cbox now also asks again when the on-start script changed since you allowed it, so an edited script never runs unseen.
+- **On start:** taking the `on-start` line out of `.cbox` also takes back your yes; nothing else to clean up.
 
 ## 2026-12-04
 

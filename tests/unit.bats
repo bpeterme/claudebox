@@ -3598,6 +3598,30 @@ _on_start_allow() {
   [ ! -e "$capture" ]
 }
 
+@test "_cbox_on_start: a line taken out of .cbox takes its yes with it" {
+  local capture
+  _on_start_fakes
+  _on_start_allow scripts/resume.sh
+  printf 'x\n' > other.sh; _on_start_allow other.sh
+  (mkdir -p "$BATS_TMPDIR/keepme" && cd "$BATS_TMPDIR/keepme" && printf 'y\n' > k.sh && _on_start_allow k.sh)
+  # A session of the running container: the yes for the script .cbox names stays.
+  _CBOX_BOOTED=0
+  _cbox_on_start box -e A=1
+  run cut -f1,2 "$(_cbox_on_start_file)"
+  [ "$output" = "$PWD"$'\t'"scripts/resume.sh"$'\n'"$BATS_TMPDIR/keepme"$'\t'"k.sh" ]
+  # The line is gone: so is its yes; other projects keep theirs.
+  printf '[container]\nmemory = 8g\n' > .cbox
+  _cbox_on_start box -e A=1
+  run cut -f1,2 "$(_cbox_on_start_file)"
+  [ "$output" = "$BATS_TMPDIR/keepme"$'\t'"k.sh" ]
+  # Put back, unchanged: asks again.
+  printf '[container]\non-start = scripts/resume.sh\n' > .cbox
+  _CBOX_BOOTED=1
+  run _cbox_on_start box -e A=1 </dev/null
+  [[ "$output" == *"start cbox in a terminal once to allow it"* ]]
+  [ ! -e "$capture" ]
+}
+
 @test "_cbox_on_start: a missing script says so and asks nothing" {
   local capture
   _on_start_fakes

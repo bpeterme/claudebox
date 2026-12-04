@@ -243,6 +243,30 @@ The format is git's config format, so tools can write it too, e.g. `git config -
 <!-- Compat, remove after 2026-12-31 (with cmd_upgrade_project) -->
 **Older layouts:** projects with a `.warden` file, or a `.cbox` without `[container]`, are offered a one-time update at the next `cbox` start. It moves everything into the new `.cbox` and keeps an existing warden approval; commit the result.
 
+### Folder check (both modes)
+
+cbox shares the folder you start it in with the agent, read and write. Started by accident in a broad folder, that is far more than one project. So before it creates a new container in one of these, cbox asks:
+
+- `/`, your home folder `~`, and every folder that holds it (e.g. `/Users`)
+- `~/Desktop`, `~/Documents`, `~/Downloads`, `~/Library`, `~/Movies`, `~/Music`, `~/Pictures`
+- drives and mounts: `/Volumes/*`, `/mnt/*`
+- the folders in `CBOX_FOLDER_ASK`
+
+```
+⚠  The agent could read and change everything in ~.
+   Start cbox here anyway? [y/N]
+```
+
+Enter means no. Without a terminal cbox does not ask, it refuses. A folder whose container exists is never asked about again.
+
+If your projects live in a few places, name them, and every folder outside them asks too. Folders below them start without a question; the folder itself still asks:
+
+```bash
+# ~/.config/claudebox/cbox.env
+CBOX_FOLDER_ALLOW="~/Workspace ~/Code"   # ~/Workspace/app starts; ~/Workspace and ~/Downloads/x ask
+CBOX_FOLDER_ASK="~/Dropbox"              # asks in addition to the folders above
+```
+
 ### Git safety (both modes)
 
 git on your host runs commands that a repository names: hooks in `.git/hooks`, and settings in `.git/config` such as `core.fsmonitor`, filters or `core.sshCommand`. Such a command runs with your Keychain (or keyring) and SSH keys, so code in the container must not be able to plant one.
@@ -283,6 +307,8 @@ Create `~/.config/claudebox/cbox.env` to override defaults. See [`cbox.env.examp
 | `CBOX_EGRESS_ALLOW` | *(unset)* | Hosts a safe container may reach besides the defaults, e.g. `"openrouter.ai *.example.com host:8443"` (see [Outbound traffic in safe mode](#outbound-traffic-in-safe-mode)). Applies from the next session |
 | `CBOX_EGRESS_PROMPT` | `on` | `off`: a safe container's request for a host not on the allow list fails right away instead of asking on the Mac. Applies from the next session |
 | `CBOX_MASK` | *(safe mode: secret files)* | Files and folders in the project the container sees empty (see [Hidden secret files](#hidden-secret-files)). Unset: the default list in safe mode, nothing in normal mode; once set, it applies to both modes; `""` = nothing. Applies to newly created containers: `cbox reset` |
+| `CBOX_FOLDER_ASK` | *(unset)* | Folders cbox asks about before it creates a container in them, besides `/`, `~`, its parents, `~/Documents` and the others in [Folder check](#folder-check-both-modes). Space-separated; `~` and `*` work |
+| `CBOX_FOLDER_ALLOW` | *(unset: no limit)* | Folders your projects live in. When set, a new container in a folder not below one of them asks first (see [Folder check](#folder-check-both-modes)) |
 | `CBOX_PROTECT_GIT` | `1` | Mount the project's `.git/config` and `.git/hooks` read-only (see [Git safety](#git-safety-both-modes)); `0` = writable. Applies to newly created containers: `cbox reset` |
 | `CBOX_WARDEN_HOST` | Apple: the default network's gateway (usually `192.168.64.1`) / `docker0` IP (WSL without it: `eth0`) | Host address containers reach the broker on |
 | `CBOX_KEYCHAIN` | *(unset: the default keychain)* | macOS keychain for warden's secrets, a name in `~/Library/Keychains` or a path. `cbox warden secret set` writes there; warden looks there first, then in the keychain search list, so items stored elsewhere are still found |

@@ -222,6 +222,13 @@ CBOX_PROTECT_GIT="${CBOX_PROTECT_GIT:-1}"
 # Applies when a container is created.
 # CBOX_MASK
 _CBOX_MASK_DEFAULT=".env .env.* !.env.example !.env.sample !.env.template *.pem *.key id_rsa* id_ecdsa* id_ed25519* !*.pub"
+# Folders a new container asks about before it shares them (see
+# _cbox_folder_check): the default list below plus CBOX_FOLDER_ASK. / and every
+# folder that holds the home folder (e.g. /Users) always ask.
+# CBOX_FOLDER_ASK
+_CBOX_FOLDER_ASK_DEFAULT="~ ~/Desktop ~/Documents ~/Downloads ~/Library ~/Movies ~/Music ~/Pictures /Volumes/* /mnt/*"
+# CBOX_FOLDER_ALLOW — folders the projects live in; unset = no limit. When set,
+# a new container in a folder not below one of them asks too.
 # CBOX_SSH_DIR  — path to SSH dir to mount; unset = no SSH mount
 # CBOX_SHARE_CONFIG — folders of ~/.config to share read-only, e.g. "opencode nvim"
 # CBOX_ZSHRC    — path to a .zshrc to source inside container; unset = none
@@ -7509,6 +7516,8 @@ _cbox_ensure() {
   # "existing": whatever mode the container has; a new one is normal.
   if ! _cbox_exists "$name"; then
     [[ "$requested_mode" == "existing" ]] && requested_mode="normal"
+    # Only a new container asks: an existing one was confirmed when created.
+    _cbox_folder_check "$PWD" || return 1  # "no" needs no more words
     _cbox_create "$name" "$requested_mode"
     return
   fi
@@ -7793,6 +7802,68 @@ _cbox_reset_ask() {
     return 1
   fi
   printf '   Reset anyway? [y/N] ' > "$out"
+  read -r answer || answer=""
+  _cbox_busy_release
+  [[ "$answer" == [yY]* ]]
+}
+
+# The real paths of the folders in the space-separated list $1, one per line:
+# ~ expanded, globs matched on the disk; missing folders drop out.
+_cbox_folder_list() {
+  local w m
+  while IFS= read -r w; do
+    [[ -n "$w" ]] || continue
+    # shellcheck disable=SC2088  # a literal ~ from the list, expanded here
+    [[ "$w" == "~" || "$w" == "~/"* ]] && w="$HOME${w#\~}"
+    [[ "$w" == / ]] || w="${w%/}"
+    while IFS= read -r m; do
+      [[ -d "$m" ]] && (cd "$m" 2>/dev/null && pwd -P)
+    done < <(compgen -G "$w" || true)
+  done < <(tr -s ' \t' '\n' <<<"$1")
+  return 0
+}
+
+# Why a new container should not share folder $1 without asking, or nothing:
+# "broad" (/, a folder that holds the home folder, or on the ask list) or
+# "outside" (CBOX_FOLDER_ALLOW is set and $1 is not below any of its folders).
+_cbox_folder_reason() {
+  local dir home f
+  dir=$(cd "$1" 2>/dev/null && pwd -P) || dir="$1"
+  home=$(cd "$HOME" 2>/dev/null && pwd -P) || home="$HOME"
+  if [[ "$dir" == / || "$home" == "$dir/"* ]]; then
+    echo broad; return 0
+  fi
+  while IFS= read -r f; do
+    [[ "$dir" == "$f" ]] && { echo broad; return 0; }
+  done < <(_cbox_folder_list "$_CBOX_FOLDER_ASK_DEFAULT ${CBOX_FOLDER_ASK:-}")
+  [[ -n "${CBOX_FOLDER_ALLOW:-}" ]] || return 0
+  while IFS= read -r f; do
+    [[ "$f" == / || "$dir" == "$f/"* ]] && return 0
+  done < <(_cbox_folder_list "$CBOX_FOLDER_ALLOW")
+  echo outside
+}
+
+# Before a new container shares folder $1: asks (host terminal only, default
+# no) when _cbox_folder_reason has a reason; without a terminal, refuses.
+_cbox_folder_check() {
+  local reason shown line answer="" out=/dev/stdout
+  reason=$(_cbox_folder_reason "$1")
+  [[ -n "$reason" ]] || return 0
+  if [[ "$1" == "$HOME" ]]; then shown="~"; else shown=$(_cbox_shown "$1"); fi
+  if [[ "$reason" == outside ]]; then
+    line="$shown is not in your project folders (CBOX_FOLDER_ALLOW)."
+  else
+    line="The agent could read and change everything in $shown."
+  fi
+  if [[ ! -t 0 ]]; then
+    echo "✘ $line Start cbox in a terminal to confirm." >&2
+    return 1
+  fi
+  _cbox_busy_hold && out=/dev/tty
+  {
+    echo "⚠  $line"
+    printf '   Start cbox here anyway? [y/N] '
+  } > "$out"
   read -r answer || answer=""
   _cbox_busy_release
   [[ "$answer" == [yY]* ]]

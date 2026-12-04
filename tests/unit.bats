@@ -51,6 +51,8 @@ PL
   # Masking scans the project; tests that create containers in $BATS_TMPDIR
   # must not pick up other tests' files. The masking tests unset it.
   export CBOX_MASK=""
+  # The folder check reads these; a developer's own settings must not leak in.
+  unset CBOX_FOLDER_ASK CBOX_FOLDER_ALLOW
   # shellcheck source=/dev/null
   source "$CBOX_SH"
 }
@@ -4149,6 +4151,103 @@ SH
   run _in_pty "$BATS_TMPDIR/mode-ensure.sh" $'\n'
   [[ "$output" == *FAILED* ]]
   [[ "$output" != *"cbox reset"* && "$output" != *remove* ]]
+}
+
+@test "_cbox_folder_reason: /, home, its parents and the default list are broad" {
+  mkdir -p "$HOME/Documents" "$HOME/proj/sub"
+  [ "$(_cbox_folder_reason /)" = broad ]
+  [ "$(_cbox_folder_reason "$HOME")" = broad ]
+  [ "$(_cbox_folder_reason "$HOME/")" = broad ]
+  [ "$(_cbox_folder_reason "$BATS_TMPDIR")" = broad ]
+  [ "$(_cbox_folder_reason "$HOME/Documents")" = broad ]
+  # Below them: a project, no question.
+  [ -z "$(_cbox_folder_reason "$HOME/proj")" ]
+  [ -z "$(_cbox_folder_reason "$HOME/Documents/../proj/sub")" ]
+  # Through a symlink: the real folder counts.
+  ln -sfn "$HOME" "$BATS_TMPDIR/home-link"
+  [ "$(_cbox_folder_reason "$BATS_TMPDIR/home-link")" = broad ]
+  rm -f "$BATS_TMPDIR/home-link"
+}
+
+@test "_cbox_folder_reason: CBOX_FOLDER_ASK adds folders, ~ and * included" {
+  mkdir -p "$HOME/Dropbox" "$BATS_TMPDIR/drives/a/proj" "$HOME/proj"
+  CBOX_FOLDER_ASK="~/Dropbox  $BATS_TMPDIR/drives/* ~/missing/"
+  [ "$(_cbox_folder_reason "$HOME/Dropbox")" = broad ]
+  [ "$(_cbox_folder_reason "$BATS_TMPDIR/drives/a")" = broad ]
+  # * matches one folder level, not what is below it.
+  [ -z "$(_cbox_folder_reason "$BATS_TMPDIR/drives/a/proj")" ]
+  [ -z "$(_cbox_folder_reason "$HOME/proj")" ]
+  # The defaults stay.
+  mkdir -p "$HOME/Downloads"
+  [ "$(_cbox_folder_reason "$HOME/Downloads")" = broad ]
+}
+
+@test "_cbox_folder_reason: CBOX_FOLDER_ALLOW: below starts, the folder itself and outside ask" {
+  mkdir -p "$HOME/Workspace/app/sub" "$HOME/Code/x" "$HOME/Downloads/repo" "$HOME/other"
+  [ -z "$(_cbox_folder_reason "$HOME/other")" ]
+  CBOX_FOLDER_ALLOW="~/Workspace ~/Code/"
+  [ -z "$(_cbox_folder_reason "$HOME/Workspace/app")" ]
+  [ -z "$(_cbox_folder_reason "$HOME/Workspace/app/sub")" ]
+  [ -z "$(_cbox_folder_reason "$HOME/Code/x")" ]
+  [ "$(_cbox_folder_reason "$HOME/Workspace")" = outside ]
+  [ "$(_cbox_folder_reason "$HOME/other")" = outside ]
+  # The ask list wins over the allow list.
+  [ "$(_cbox_folder_reason "$HOME/Downloads")" = broad ]
+  CBOX_FOLDER_ASK="~/Workspace/app"
+  [ "$(_cbox_folder_reason "$HOME/Workspace/app")" = broad ]
+  [ -z "$(_cbox_folder_reason "$HOME/Workspace/app/sub")" ]
+}
+
+@test "_cbox_folder_check: no reason passes; no terminal refuses and says why" {
+  mkdir -p "$HOME/proj"
+  run _cbox_folder_check "$HOME/proj" </dev/null
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run _cbox_folder_check "$HOME" </dev/null
+  [ "$status" -eq 1 ]
+  [[ "$output" == "✘ The agent could read and change everything in ~. Start cbox in a terminal to confirm." ]]
+  CBOX_FOLDER_ALLOW="~/Workspace"
+  run _cbox_folder_check "$HOME/proj" </dev/null
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"~/proj is not in your project folders (CBOX_FOLDER_ALLOW)."* ]]
+}
+
+@test "_cbox_folder_check: in a terminal, asks; default no" {
+  cat > "$BATS_TMPDIR/folder-ask.sh" <<SH
+export HOME="$HOME"
+source "$CBOX_SH"
+_cbox_busy_hold() { return 1; }
+_cbox_folder_check "\$HOME" && echo YES || echo NO
+SH
+  run _in_pty "$BATS_TMPDIR/folder-ask.sh" $'\n'
+  [[ "$output" == *"The agent could read and change everything in ~."* ]]
+  [[ "$output" == *"Start cbox here anyway? [y/N]"* ]]
+  [[ "$output" == *NO* ]]
+  run _in_pty "$BATS_TMPDIR/folder-ask.sh" $'y\n'
+  [[ "$output" == *YES* ]]
+}
+
+@test "_cbox_ensure: folder check for a new container only" {
+  _CBOX_RUNTIME=docker
+  _cbox_system_start() { :; }
+  _cbox_project_check() { return 0; }
+  _cbox_create() { echo "create $*"; }
+  _cbox_running() { return 0; }
+  _cbox_mode() { echo normal; }
+  cd "$HOME"
+  _cbox_exists() { return 1; }
+  run _cbox_ensure box normal </dev/null
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"everything in ~"* && "$output" != *create* ]]
+  # Its container exists: confirmed when created, no question.
+  _cbox_exists() { return 0; }
+  run _cbox_ensure box normal </dev/null
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  mkdir -p "$HOME/proj"; cd "$HOME/proj"
+  _cbox_exists() { return 1; }
+  run _cbox_ensure box safe </dev/null
+  [ "$output" = "create box safe" ]
 }
 
 @test "_cbox_mode_switch_ask: terminal only, default no" {

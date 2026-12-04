@@ -2,6 +2,10 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## Unreleased
+
+- **Warden:** when an API can't be reached, warden tries the connection once more before giving up, and its error now says why (e.g. the exact TLS error), in the reply and in warden's log.
+
 ## 2026-12-04
 
 - **Accounts:** a `claude -p` that runs detached from the session (e.g. started with `setsid` or by a daemon) no longer falls back to another subscription's login: with an account in use, it stops and says how to pass the account on.

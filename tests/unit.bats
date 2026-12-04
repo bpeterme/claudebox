@@ -4023,7 +4023,7 @@ _update() {
   run _enter_safe
   [[ "$output" != *"created by an older cbox"* ]]
   run cat "$BATS_TMPDIR/enter-egress"
-  [[ "$output" == *"zsh -ic print \$\$ >| /tmp/cbox-session-"*".pid; mkdir -p -m 700 $_CBOX_SESSIONS_LOCAL; "* ]]
+  [[ "$output" == *"zsh -ic print \$\$ >| /tmp/cbox-session-"*".pid; "*"mkdir -p -m 700 $_CBOX_SESSIONS_LOCAL; "* ]]
   [ "$(readlink "$CBOX_CLAUDE_DIR/sessions")" = "$_CBOX_SESSIONS_LOCAL" ]
 }
 

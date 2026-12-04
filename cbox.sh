@@ -7208,6 +7208,12 @@ _cbox_memory_check() {
   echo "   Memory is set when a container is created: cbox reset"
 }
 
+# How much sooner than the container's own processes the kernel kills a
+# session, and everything it starts, when memory runs out (oom_score_adj,
+# -1000 to 1000). Raising it needs no privilege; a runaway job then ends
+# instead of the container. Sessions and the on-start script get it.
+_CBOX_OOM_ADJ=500
+
 # Below this many MB free, a session start warns (a Claude session needs ~400).
 _CBOX_LOW_MEMORY_MB=600
 
@@ -8256,7 +8262,8 @@ _cbox_on_start() {
       echo "$(date -u +%FT%TZ) not run: $1 is missing or not executable (chmod +x $1)" >> "$2"; exit 3
     fi
     echo "$(date -u +%FT%TZ) start $1" >> "$2"
-    nohup setsid "./$1" >> "$2" 2>&1 < /dev/null &' sh "$script" "$_CBOX_ON_START_LOG" >/dev/null 2>&1 || rc=$?
+    echo "$3" > /proc/self/oom_score_adj 2>/dev/null
+    nohup setsid "./$1" >> "$2" 2>&1 < /dev/null &' sh "$script" "$_CBOX_ON_START_LOG" "$_CBOX_OOM_ADJ" >/dev/null 2>&1 || rc=$?
   if (( rc == 3 )); then
     echo "⚠  .cbox on-start did not run: $script is missing or not executable (chmod +x $script)" >&2
   elif (( rc != 0 )); then
@@ -8334,6 +8341,7 @@ _cbox_enter() {
   fi
   # Several agents can share a container: say so before one more would not fit.
   _run="$(_cbox_low_memory_note); $_run"
+  _run="print $_CBOX_OOM_ADJ >| /proc/self/oom_score_adj 2>/dev/null; $_run"
   local _egress=""
   if [[ "$mode" == "safe" ]]; then
     # The container's only way out: the tunnel's proxy, which lets through

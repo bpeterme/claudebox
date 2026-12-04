@@ -71,6 +71,12 @@ The format is git's config format, so tools can write it too, e.g. `git config -
 
 **Memory** (`[container] memory`): more memory than `CBOX_MEMORY` for this project's container (both modes), e.g. for several agents in one container; each Claude session needs about 400 MB. 1g to 64g, or `m` for megabytes. Like ports, it is set when the container is created: after a change, cbox says so at the next start; apply it with `cbox reset`. A session start also warns when the container has less than 600 MB free.
 
+**Sizing for many agents:** count about 400 MB per Claude session or headless `claude -p` agent, plus what their jobs use (a numpy or build job can take several GB). Leave about 1 GB for the rest. Example: 10 agents with small jobs fit in `memory = 8g`; 20 agents that each start numpy jobs need more, or fewer at a time.
+
+- **Start agents by free memory**, not by a fixed number: read `CBOX_MEMORY_MB` (below) and `MemAvailable` in `/proc/meminfo` before starting the next one.
+- **Cap each job:** `ulimit -v` in the job's shell (not for Node programs such as Claude Code itself), or Python's `resource.setrlimit`, ends a job that grows too big with an error, instead of filling the container.
+- **When memory runs out anyway**, the kernel ends a session or one of its jobs first (cbox marks them so, `oom_score_adj` 500), not the container's own processes. The memory log below shows what happened.
+
 **Inside the container**, projects that start many agents or jobs can size themselves by two variables, since `/proc/meminfo` and `nproc` may show the whole VM rather than the container's limits:
 
 - `CBOX_MEMORY_MB`: the container's memory in MB (e.g. `8192`)

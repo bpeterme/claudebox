@@ -3566,7 +3566,7 @@ _on_start_fakes() {
   _cbox_on_start box -it -w /Workspace/box -e A=1 </dev/null
   run cat "$capture"
   [[ "$output" == $'exec\n-w\n/Workspace/box\n-e\nA=1\nbox\nsh\n-c\n'* ]]
-  [[ "$output" == *$'\nsh\nscripts/resume.sh\n'"$_CBOX_ON_START_LOG" ]]
+  [[ "$output" == *$'\nsh\nscripts/resume.sh\n'"$_CBOX_ON_START_LOG"$'\n500' ]]
   [[ "$output" != *-it* ]]
   # The start is used up: the next session in the running container runs nothing.
   [ "$_CBOX_BOOTED" = 0 ]
@@ -6390,6 +6390,15 @@ print(json.load(open('$CBOX_WARDEN_DIR/approvals.json'))['$PWD'] == project_requ
     run _enter_safe
     run cat "$BATS_TMPDIR/enter-egress"
     [[ "$output" == *"MemAvailable"*"Only \$_f MB of memory free"*"memory = 8g in .cbox"* ]]
+  done
+}
+
+@test "_cbox_enter: the kernel kills sessions before the container's own processes" {
+  for MODE in normal safe; do
+    EGRESS=allowlist LOGIN=shared
+    run _enter_safe
+    run cat "$BATS_TMPDIR/enter-egress"
+    [[ "$output" == *"print 500 >| /proc/self/oom_score_adj 2>/dev/null; "* ]]
   done
 }
 

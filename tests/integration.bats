@@ -91,7 +91,7 @@ _mounts_rw() {
 @test "on-start: the allowed script runs detached in the container and outlives the exec" {
   _cbox_create "$TEST_NAME" "normal"
   mkdir -p scripts
-  printf '#!/bin/sh\necho "hello $A"\nsleep 2\necho done > scripts/ran\n' > scripts/resume.sh
+  printf '#!/bin/sh\necho "hello $A adj=$(cat /proc/self/oom_score_adj)"\nsleep 2\necho done > scripts/ran\n' > scripts/resume.sh
   chmod +x scripts/resume.sh
   printf '[container]\non-start = scripts/resume.sh\n' > .cbox
   printf '%s\t%s\n' "$PWD" scripts/resume.sh > "$(_cbox_on_start_file)"
@@ -103,7 +103,7 @@ _mounts_rw() {
   for i in 1 2 3 4 5 6; do [[ -f scripts/ran ]] && break; sleep 1; done
   [ "$(cat scripts/ran)" = "done" ]
   run docker exec "$TEST_NAME" cat "$_CBOX_ON_START_LOG"
-  [[ "$output" == *"Z start scripts/resume.sh"*"hello world"* ]]
+  [[ "$output" == *"Z start scripts/resume.sh"*"hello world adj=500"* ]]
   rm -rf scripts .cbox
 }
 

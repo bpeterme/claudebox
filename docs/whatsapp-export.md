@@ -5,7 +5,7 @@ files, for the project's own code. It runs inside a claudebox container during
 a `cbox` session and reaches the host through the same relay as Claude's
 WhatsApp tools — with the same limits: only the chats of the resource the
 project asks for in its `.cbox`, read-only, no phone numbers or WhatsApp IDs.
-Setup: [WhatsApp chats](../README.md#whatsapp-chats).
+Setup: [WhatsApp chats](warden.md#whatsapp-chats).
 
 ```sh
 cbox-whatsapp export --out data/raw/whatsapp/                      # everything

@@ -74,6 +74,39 @@ _mounts_rw() {
   (( SECONDS - t0 < 5 ))
 }
 
+@test "the container knows its size and logs its memory from the start" {
+  _cbox_create "$TEST_NAME" "normal"
+  run docker exec "$TEST_NAME" sh -c 'echo "$CBOX_MEMORY_MB $CBOX_CPUS"'
+  [[ "$output" =~ ^[0-9]+\ [0-9]+$ ]]
+  local i
+  for i in 1 2 3 4 5; do
+    docker exec "$TEST_NAME" grep -q ' top=' /home/claude/.local/state/cbox/memory.log 2>/dev/null && break
+    sleep 1
+  done
+  run docker exec "$TEST_NAME" cat /home/claude/.local/state/cbox/memory.log
+  [[ "${lines[0]}" == *"Z container started" ]]
+  [[ "${lines[1]}" =~ Z\ free=[0-9]+M\ swap=[0-9]+M\ used=[0-9]+M/.*\ oom_kills=[0-9?]+\ top=.*tail ]]
+}
+
+@test "on-start: the allowed script runs detached in the container and outlives the exec" {
+  _cbox_create "$TEST_NAME" "normal"
+  mkdir -p scripts
+  printf '#!/bin/sh\necho "hello $A adj=$(cat /proc/self/oom_score_adj)"\nsleep 2\necho done > scripts/ran\n' > scripts/resume.sh
+  chmod +x scripts/resume.sh
+  printf '[container]\non-start = scripts/resume.sh\n' > .cbox
+  printf '%s\t%s\n' "$PWD" scripts/resume.sh > "$(_cbox_on_start_file)"
+  _CBOX_BOOTED=1
+  local t0=$SECONDS
+  _cbox_on_start "$TEST_NAME" -it -w "/Workspace/$TEST_NAME" -e A=world
+  (( SECONDS - t0 < 2 ))
+  local i
+  for i in 1 2 3 4 5 6; do [[ -f scripts/ran ]] && break; sleep 1; done
+  [ "$(cat scripts/ran)" = "done" ]
+  run docker exec "$TEST_NAME" cat "$_CBOX_ON_START_LOG"
+  [[ "$output" == *"Z start scripts/resume.sh"*"hello world adj=500"* ]]
+  rm -rf scripts .cbox
+}
+
 # ---------------------------------------------------------------------------
 # mounts — normal mode
 # ---------------------------------------------------------------------------
@@ -228,6 +261,32 @@ except Exception as e:
   run _fetch "https://example.com/" -e "HTTPS_PROXY=$proxy"
   [[ "$output" == *"403"* ]]
   grep -q "egress: blocked example.com:443" "$CBOX_DATA_DIR/.tunnel-$TEST_NAME.log"
+}
+
+@test "safe container: other projects' transcripts and prompts hidden, its own memory read-only" {
+  local key="-Workspace-$TEST_NAME" S=/home/claude/.cbox-claude
+  mkdir -p "$CBOX_CLAUDE_DIR/projects/-Workspace-other-proj" "$CBOX_CLAUDE_DIR/projects/$key/memory"
+  echo '{"secret": 1}' > "$CBOX_CLAUDE_DIR/projects/-Workspace-other-proj/s.jsonl"
+  echo 'own notes' > "$CBOX_CLAUDE_DIR/projects/$key/memory/MEMORY.md"
+  echo '{"display": "a prompt"}' > "$CBOX_CLAUDE_DIR/history.jsonl"
+  echo '{}' > "$CBOX_CLAUDE_DIR/settings.json"
+  _cbox_create "$TEST_NAME" "safe"
+  run docker exec "$TEST_NAME" cat "$S/projects/-Workspace-other-proj/s.jsonl"
+  [ "$status" -ne 0 ]
+  run docker exec "$TEST_NAME" ls -A "$S/projects"
+  [ -z "$output" ]
+  run docker exec "$TEST_NAME" cat "$S/history.jsonl"
+  [ -z "$output" ]
+  # Its own memory, through ~/.claude as Claude Code reads it; not writable.
+  run docker exec "$TEST_NAME" cat "/home/claude/.claude/projects/$key/memory/MEMORY.md"
+  [ "$output" = "own notes" ]
+  run docker exec "$TEST_NAME" sh -c "echo x > /home/claude/.cbox-memory/MEMORY.md"
+  [ "$status" -ne 0 ]
+  # Config is still shared.
+  run docker exec "$TEST_NAME" cat /home/claude/.claude/settings.json
+  [ "$output" = "{}" ]
+  rm -rf "$CBOX_CLAUDE_DIR/projects/-Workspace-other-proj" "$CBOX_CLAUDE_DIR/projects/$key" \
+    "$CBOX_CLAUDE_DIR/history.jsonl"
 }
 
 # ---------------------------------------------------------------------------

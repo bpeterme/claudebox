@@ -57,80 +57,93 @@ fi
 # help
 # ---------------------------------------------------------
 
+# cbox help: the main page; cbox help <topic>: one area's commands.
 _cbox_help() {
-    clear 2>/dev/null || true  # no terminal (scripts, CI): nothing to clear
-    cat <<EOF
-cbox - AI Coding Agent Container Runtime
+  case "${1:-}" in
+    "")
+      cat <<'EOF'
+cbox — Claude Code in a container that sees only this project
 
-Usage:
-  cbox [-v]                           Start or enter normal container (Claude Code)
-  cbox safe                           Start or enter safe container
-  cbox shell                          Open a zsh shell in the container (safe or normal)
-  cbox keepalive                      Keep container alive for 10 minutes after exit
-  cbox oc [...]                       Same as above but use opencode instead of Claude Code
+Start a session                (combine the words in any order)
+  cbox                         Claude Code in this project's container
+  cbox safe                    sandboxed: allowed hosts only, secret files hidden
+  cbox shell                   a zsh shell instead of the agent
+  cbox oc                      opencode instead of Claude Code
+  cbox safe shell              example: a zsh shell in a safe container
 
-Agent:
-  CBOX_AGENT=opencode                 Use opencode instead of Claude Code (set in cbox.env)
-  cbox oc                             Shorthand: one-off opencode session
-  cbox oc safe                        opencode in safe mode
-  cbox oc shell                       zsh shell (opencode-mode container)
+Options for a start
+  -v, --verbose                show all output
+  --keep                       keep the container running 10 min after you leave
+  --account <name>             use another saved Claude account
+  --awake                      keep this computer awake during the session
 
-Options:
-  -v, --verbose                       Show full output (updates, sync, MCP relay status)
-  --awake, --no-awake                 Keep this computer awake during the session, or not
-                                      (default: CBOX_AWAKE in cbox.env)
-  --account <name>                    Use this saved Claude account for this start only
-                                      (over the project's pin and the default)
+Containers
+  cbox list                    all cbox containers
+  cbox stop                    stop this project's container
+  cbox reset                   remove it; the next start creates a new one
+  cbox prune                   remove stopped containers, free disk space
+  cbox rebuild                 rebuild the image
 
-Container Management:
-  cbox list                           List cbox containers
-  cbox stop [name]                    Stop current (or named) container
-  cbox reset                          Remove current project container
-  cbox prune                          Remove stopped cbox containers, reclaim disk space
-  cbox rebuild                        Rebuild container image
+Setup and checks
+  cbox warden                  credentials the container may use
+  cbox account                 saved Claude accounts
+  cbox mcp                     MCP servers from your Mac's apps
+  cbox doctor                  check the setup
+  cbox update                  update the agent now
+  cbox version                 show the version
 
-Project file .cbox:
-  [container]
-    ports = 47821 3000                Reach servers in the container at http://localhost:<port>
-    memory = 8g                       Container memory (default CBOX_MEMORY), e.g. for several agents
-    account = work                    Always use this saved Claude account (cbox account)
-  [warden "<resource>"]               Ask warden for a resource (you approve it once)
-
-MCP servers on the host ($(_cbox_shown "$CBOX_MCP_CONFIG")):
-  cbox mcp                            Show configured host MCP servers and relay status
-  cbox mcp import                     Import servers from Claude Desktop / Claude Code
-
-Claude accounts (several subscriptions):
-  cbox account                        List saved accounts (* = default)
-  cbox account add <name>             Save a token from claude setup-token as <name>
-  cbox account use <name>             Make <name> the default for all projects
-  cbox account remove <name>          Delete a saved account
-
-Credentials without exposing them (warden):
-  cbox warden                         List resources and what this project gets
-  cbox warden edit                    Define resources (APIs, storage, ssh keys, MCP servers)
-  cbox warden secret set <resource>   Store a secret in the Keychain (Linux: keyring)
-  cbox warden approve                 Approve what this project's .cbox asks warden for
-  cbox warden test <resource>         Check a resource from the host
-  cbox warden whatsapp pick <name>    Choose WhatsApp chats Claude may read
-  cbox warden mail                    Messages agents sent each other (show <thread>, -f to follow,
-                                      resume <thread> after a pause)
-  cbox warden log                     Show recent broker requests
-
-Maintenance:
-  cbox update                         Force agent update (Claude Code or opencode)
-  cbox doctor                         Run environment diagnostics
-  cbox version                        Show version
-
-Companion tools:
-  cdot help                           claudedot — Config + history sync across machines
-  flux help                           Large-file routing for your projects (git + R2 storage)
-
-Help:
-  cbox help
-  cbox --help
-  cbox -h
+More: cbox help warden | account | mcp
+Works with: flux, cdot
+Docs: https://github.com/bpeterme/claudebox/tree/main/docs
 EOF
+      ;;
+    warden)
+      cat <<'EOF'
+warden — the container uses credentials without ever holding them
+
+  cbox warden                         resources, and what this project gets
+  cbox warden edit                    define resources (APIs, storage, ssh keys, MCP servers)
+  cbox warden secret set <resource>   store a secret in the Keychain (Linux: keyring)
+  cbox warden approve                 approve what this project's .cbox asks for
+  cbox warden test <resource>         check a resource from the host
+  cbox warden whatsapp pick <name>    choose the WhatsApp chats Claude may read
+  cbox warden mail                    messages agents sent each other
+  cbox warden mail show <thread>      one thread; -f follows new messages
+  cbox warden mail resume <thread>    let a paused thread go on
+  cbox warden log                     recent broker requests
+
+Docs: https://github.com/bpeterme/claudebox/blob/main/docs/warden.md
+EOF
+      ;;
+    account)
+      cat <<'EOF'
+account — several Claude subscriptions
+
+  cbox account                        saved accounts (* = default)
+  cbox account add <name>             save a token from claude setup-token as <name>
+  cbox account use <name>             make <name> the default for all projects
+  cbox account remove <name>          delete a saved account
+  cbox --account <name>               use <name> for one start
+
+Docs: https://github.com/bpeterme/claudebox/blob/main/docs/accounts.md
+EOF
+      ;;
+    mcp)
+      cat <<EOF
+mcp — MCP servers that run on this computer, used from the container
+Their list: $(_cbox_shown "$CBOX_MCP_CONFIG")
+
+  cbox mcp                            the servers, and whether the relay runs
+  cbox mcp import                     copy servers from Claude Desktop / Claude Code
+
+Docs: https://github.com/bpeterme/claudebox/blob/main/docs/mcp.md
+EOF
+      ;;
+    *)
+      echo "✘ No help for '$1'. Topics: warden, account, mcp" >&2
+      return 1
+      ;;
+  esac
 }
 
 # ---------------------------------------------------------
@@ -188,6 +201,11 @@ _CBOX_SAFE_SHARED="/home/claude/.cbox-claude"
 _CBOX_SAFE_LOCAL=(projects file-history shell-snapshots session-env paste-cache
   todos plans debug statsig backups jobs cache state daemon
   history.jsonl stats-cache.json .last-cleanup)
+# In the shared folder a safe container sees them all hidden, with sessions and
+# .git (see _cbox_safe_hide_args): other projects' transcripts and your prompts
+# are not its business.
+# Where a safe container sees its own project's memory, read-only.
+_CBOX_SAFE_MEMORY="/home/claude/.cbox-memory"
 # Extra opencode config cbox writes in the container (OPENCODE_CONFIG): host MCP
 # servers and warden routes, merged over the user's own opencode.json.
 _CBOX_OPENCODE_CONFIG="/home/claude/.cache/cbox/opencode.json"
@@ -222,6 +240,13 @@ CBOX_PROTECT_GIT="${CBOX_PROTECT_GIT:-1}"
 # Applies when a container is created.
 # CBOX_MASK
 _CBOX_MASK_DEFAULT=".env .env.* !.env.example !.env.sample !.env.template *.pem *.key id_rsa* id_ecdsa* id_ed25519* !*.pub"
+# Folders a new container asks about before it shares them (see
+# _cbox_folder_check): the default list below plus CBOX_FOLDER_ASK. / and every
+# folder that holds the home folder (e.g. /Users) always ask.
+# CBOX_FOLDER_ASK
+_CBOX_FOLDER_ASK_DEFAULT="~ ~/Desktop ~/Documents ~/Downloads ~/Library ~/Movies ~/Music ~/Pictures /Volumes/* /mnt/*"
+# CBOX_FOLDER_ALLOW — folders the projects live in; unset = no limit. When set,
+# a new container in a folder not below one of them asks too.
 # CBOX_SSH_DIR  — path to SSH dir to mount; unset = no SSH mount
 # CBOX_SHARE_CONFIG — folders of ~/.config to share read-only, e.g. "opencode nvim"
 # CBOX_ZSHRC    — path to a .zshrc to source inside container; unset = none
@@ -6361,14 +6386,27 @@ _cbox_sessions_link() {
 # when it refreshes the login, so a refresh in any container reaches all of
 # them; a symlink would not do, Claude Code refuses to open one there.
 # Runs at create and at every session start, so it follows the shared folder.
-# A safe container's projects/<key>/memory links to the shared one, which it
-# can read but not change: a session that was talked into something cannot
-# leave notes for normal sessions. <key> is how Claude Code names a project
-# folder (every character but letters and digits becomes "-"): the container's
-# own project always, and every other project with memory.
+# A safe container's projects/<key>/memory links to its project's shared memory,
+# which it can read but not change: a session that was talked into something
+# cannot leave notes for normal sessions. <key> is how Claude Code names a
+# project folder (every character but letters and digits becomes "-"). The
+# memory is its own mount (_CBOX_SAFE_MEMORY), since the shared projects folder
+# is hidden. $4 = old: a container made before that, which reaches every
+# project's memory through the shared folder.
 _cbox_safe_memory_links() {
-  local name="$1" src="$2" dir="$3" key want m
+  local name="$1" src="$2" dir="$3" old="${4:-}" key want m
   local keys=("$(printf '%s' "/Workspace/$name" | tr -c 'A-Za-z0-9' '-')")
+  if [[ -z "$old" ]]; then
+    for m in "$dir"/projects/*/memory; do
+      [[ "$(readlink "$m" 2>/dev/null)" == "$_CBOX_SAFE_SHARED/"* ]] && rm -f "$m"
+    done
+    mkdir -p "$dir/projects/${keys[0]}"
+    m="$dir/projects/${keys[0]}/memory"
+    [[ "$(readlink "$m" 2>/dev/null)" == "$_CBOX_SAFE_MEMORY" ]] && return 0
+    rm -rf "${m:?}"
+    ln -s "$_CBOX_SAFE_MEMORY" "$m"
+    return 0
+  fi
   for m in "$src"/projects/*/memory; do
     [[ -d "$m" ]] || continue
     m="${m%/memory}"
@@ -6383,6 +6421,7 @@ _cbox_safe_memory_links() {
   done
 }
 
+# $2 = old: a container made before the shared folder's records were hidden.
 _cbox_safe_claude_dir() {
   local name="$1" src="$CBOX_CLAUDE_DIR" dir="$CBOX_DATA_DIR/safe-claude/$1" e base want
   mkdir -p "$dir"
@@ -6411,7 +6450,7 @@ _cbox_safe_claude_dir() {
   for base in "${_CBOX_SAFE_LOCAL[@]}"; do
     [[ "$(readlink "$dir/$base" 2>/dev/null)" == "$_CBOX_SAFE_SHARED/"* ]] && rm -f "$dir/$base"
   done
-  _cbox_safe_memory_links "$name" "$src" "$dir"
+  _cbox_safe_memory_links "$name" "$src" "$dir" "${2:-}"
 
   local s="$src/.credentials.json" l="$dir/.credentials.json"
   [[ -L "$s" || -L "$l" ]] && return 0  # Claude Code would not open it anyway
@@ -6431,6 +6470,43 @@ _cbox_safe_claude_dir() {
   return 0
 }
 
+
+# Prints the runtime arguments for safe container $1 that hide Claude Code's
+# records in the shared folder (other projects' transcripts, prompt and file
+# history, the session registry, the sync repo's .git) and mount its own
+# project's memory read-only. Missing records are created first: a mount needs
+# its target. Fails when the runtime cannot hide paths.
+_cbox_safe_hide_args() {
+  local name="$1" src="$CBOX_CLAUDE_DIR" base p key
+  if ! _cbox_mask_supported; then
+    echo "✘ This Apple container cannot hide your other projects' transcripts from safe mode (--masked-path, container 1.2.1 or newer)." >&2
+    echo "  Update it: https://github.com/apple/container/releases" >&2
+    return 1
+  fi
+  for base in "${_CBOX_SAFE_LOCAL[@]}" sessions .git; do
+    p="$src/$base"
+    if [[ ! -e "$p" && ! -L "$p" ]]; then
+      # An empty prompt history is valid. Claude Code's other two files are
+      # not made up (a usage cache and a date: little to hide if they appear
+      # later), nor a .git.
+      case "$base" in
+        history.jsonl) : > "$p" ;;
+        .git|stats-cache.json|.last-cleanup) continue ;;
+        *) mkdir -p "$p" ;;
+      esac
+    fi
+    if [[ "$_CBOX_RUNTIME" == "apple" ]]; then
+      printf '%s\n' --masked-path "$_CBOX_SAFE_SHARED/$base"
+    elif [[ -d "$p" ]]; then
+      printf '%s\n' --tmpfs "$_CBOX_SAFE_SHARED/$base:ro"
+    else
+      printf '%s\n' -v "/dev/null:$_CBOX_SAFE_SHARED/$base:ro"
+    fi
+  done
+  key=$(printf '%s' "/Workspace/$name" | tr -c 'A-Za-z0-9' '-')
+  mkdir -p "$src/projects/$key/memory"
+  printf '%s\n' -v "$src/projects/$key/memory:$_CBOX_SAFE_MEMORY:ro"
+}
 
 # ---------------------------------------------------------
 # accounts: several Claude subscriptions (cbox account)
@@ -6950,6 +7026,10 @@ _cbox_mask_check() {
 #                              CBOX_MEMORY; for several agents in one container
 #   	account = work         the saved Claude account (cbox account) this
 #                              project always uses, whatever cbox account use says
+#   	on-start = scripts/resume.sh
+#                              a script in the project the container runs in the
+#                              background whenever cbox starts it (after you
+#                              allowed it once; see _cbox_on_start)
 #
 #   [warden "storage"]         a resource the project asks warden for; read and
 #   	prefix = my-project    approved by warden (see project_request)
@@ -6965,7 +7045,7 @@ _cbox_project_file() { echo "$PWD/.cbox"; }
 # lowercase (e.g. 8g), "account" with the pinned account. Nothing without a .cbox. [warden "…"] sections are
 # warden's. Fails, saying why on stderr, for a line or value it cannot use.
 _cbox_project_settings() {
-  local file shown line key value p section="" ports=() list=() memory="" account=""
+  local file shown line key value p section="" ports=() list=() memory="" account="" on_start=""
   file=$(_cbox_project_file)
   [[ -f "$file" ]] || return 0
   shown=$(_cbox_shown "$file")
@@ -7018,7 +7098,15 @@ _cbox_project_settings() {
           return 1
         fi
         account="$value" ;;
-      *) echo "⚠  $shown: unknown setting '$key' in [container] ignored (known: ports, memory, account)" >&2 ;;
+      on-start)
+        value="${value#"${value%%[![:space:]]*}"}"; value="${value%"${value##*[![:space:]]}"}"
+        value="${value#./}"
+        if [[ ! "$value" =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]*$ || "/$value/" == */../* ]]; then
+          echo "✖ $shown: on-start = '$value' is not a script in the project — use a path inside it, e.g. scripts/resume.sh" >&2
+          return 1
+        fi
+        on_start="$value" ;;
+      *) echo "⚠  $shown: unknown setting '$key' in [container] ignored (known: ports, memory, account, on-start)" >&2 ;;
     esac
   done <"$file"
   if [[ ${#ports[@]} -gt 0 ]]; then
@@ -7026,6 +7114,7 @@ _cbox_project_settings() {
   fi
   [[ -z "$memory" ]] || echo "memory $memory"
   [[ -z "$account" ]] || echo "account $account"
+  [[ -z "$on_start" ]] || echo "on-start $on_start"
 }
 
 # Prints the account the project's .cbox pins; nothing without one.
@@ -7033,6 +7122,14 @@ _cbox_project_account() {
   local out
   out=$(_cbox_project_settings 2>/dev/null) || return 1
   awk '$1 == "account" { print $2 }' <<<"$out"
+}
+
+# Prints the script the project's .cbox runs at container start (on-start),
+# relative to the project; nothing without one.
+_cbox_project_on_start() {
+  local out
+  out=$(_cbox_project_settings 2>/dev/null) || return 0
+  awk '$1 == "on-start" { print $2 }' <<<"$out"
 }
 
 # Whether $1 is a container memory size cbox accepts: 1g to 64g, or the same
@@ -7111,6 +7208,12 @@ _cbox_memory_check() {
   echo "   Memory is set when a container is created: cbox reset"
 }
 
+# How much sooner than the container's own processes the kernel kills a
+# session, and everything it starts, when memory runs out (oom_score_adj,
+# -1000 to 1000). Raising it needs no privilege; a runaway job then ends
+# instead of the container. Sessions and the on-start script get it.
+_CBOX_OOM_ADJ=500
+
 # Below this many MB free, a session start warns (a Claude session needs ~400).
 _CBOX_LOW_MEMORY_MB=600
 
@@ -7119,6 +7222,64 @@ _CBOX_LOW_MEMORY_MB=600
 _cbox_low_memory_note() {
   printf '%s' "_f=\$(awk '/MemAvailable/ { print int(\$2 / 1024) }' /proc/meminfo 2>/dev/null); (( _f > 0 && _f < $_CBOX_LOW_MEMORY_MB )) && print -r -- \"⚠  Only \$_f MB of memory free in this container; a Claude session needs about 400 MB. Close a session, or give the project more: [container] memory = 8g in .cbox, then cbox reset\"; unset _f"
 }
+
+# A memory size cbox accepts (_cbox_memory_ok) in megabytes; nothing otherwise.
+_cbox_memory_mb() {
+  [[ "$1" =~ ^([0-9]{1,6})([gGmM])$ ]] || return 0
+  local n=$((10#${BASH_REMATCH[1]}))
+  case "${BASH_REMATCH[2]}" in
+    g|G) echo $((n * 1024)) ;;
+    *)   echo "$n" ;;
+  esac
+}
+
+# The CPUs a new container of mode $1 gets: safe 2, Apple's runtime its default
+# 4, Docker all of its VM's. Nothing when Docker doesn't say.
+_cbox_container_cpus() {
+  if [[ "$1" == "safe" ]]; then echo 2; return 0; fi
+  if [[ "$_CBOX_RUNTIME" == "apple" ]]; then echo 4; return 0; fi
+  local n
+  n=$($_CBOX_CMD info --format '{{.NCPU}}' 2>/dev/null) || return 0
+  [[ "$n" =~ ^[0-9]+$ ]] && echo "$n"
+  return 0
+}
+
+# Where the memory log lives in the container: on its own disk, so it outlasts
+# a crash of the container's VM (not a cbox reset).
+_CBOX_MEMLOG="/home/claude/.local/state/cbox/memory.log"
+
+# sh code that runs next to the container's PID 1 command from its start: one
+# line a minute with free memory, the container's use and limit, swap in use,
+# the kernel's out-of-memory kills so far, and the 5 programs using the most
+# memory (summed per name, with their count). A line "OOM: …" when the kernel
+# killed a process since the last one. At 2.5 MB the log moves to memory.log.1
+# (at most 5 MB, about three weeks). Each line is flushed to disk: after a
+# crash the last minute is there. The CBOX_MEMLOG_* variables are for tests.
+# shellcheck disable=SC2016  # expanded in the container
+_CBOX_MEMLOG_SH='f="${CBOX_MEMLOG_FILE:-'"$_CBOX_MEMLOG"'}"; p="${CBOX_MEMLOG_PROC:-/proc}"
+c="${CBOX_MEMLOG_CGROUP:-/sys/fs/cgroup}"; last=""; i=0
+mkdir -p "${f%/*}" || exit 0
+echo "$(date -u +%FT%TZ) container started" >> "$f"
+while :; do
+  if [ "$(wc -c < "$f" 2>/dev/null || echo 0)" -gt 2500000 ]; then mv -f "$f" "$f.1"; fi
+  t=$(date -u +%FT%TZ)
+  k=$(awk '"'"'$1 == "oom_kill" { print $2 }'"'"' "$c/memory.events" 2>/dev/null)
+  if [ -n "$last" ] && [ -n "$k" ] && [ "$k" -gt "$last" ]; then
+    echo "$t OOM: memory full, the kernel killed $((k - last)) process(es)" >> "$f"
+  fi
+  last="$k"
+  m=$(awk '"'"'/^MemAvailable:/ { a = $2 } /^SwapTotal:/ { st = $2 } /^SwapFree:/ { sf = $2 }
+    END { printf "free=%dM swap=%dM", a / 1024, (st - sf) / 1024 }'"'"' "$p/meminfo" 2>/dev/null)
+  u=$(cat "$c/memory.current" 2>/dev/null); x=$(cat "$c/memory.max" 2>/dev/null)
+  [ -n "$u" ] && u="$((u / 1048576))M"
+  case "$x" in ""|max) ;; *) x="$((x / 1048576))M" ;; esac
+  top=$(cat "$p"/[0-9]*/status 2>/dev/null | awk '"'"'/^Name:/ { n = $2 } /^VmRSS:/ { s[n] += $2; c[n]++ }
+    END { for (n in s) printf "%d %s(%d):%dM\n", s[n], n, c[n], s[n] / 1024 }'"'"' | sort -rn | head -n 5 | cut -d" " -f2 | paste -s -d, -)
+  echo "$t $m used=${u:-?}/${x:-?} oom_kills=${k:-?} top=$top" >> "$f"
+  sync "$f" 2>/dev/null
+  i=$((i + 1)); [ "$i" = "${CBOX_MEMLOG_LINES:-0}" ] && break
+  sleep "${CBOX_MEMLOG_INTERVAL:-60}"
+done'
 
 # The dockerfile in CBOX_BUILD_DIR, if that one starts with `FROM claudebox`:
 # it holds only the user's own additions to claudebox's image.
@@ -7249,6 +7410,13 @@ _cbox_create() {
     --memory="$_memory"
     --label "cbox.memory=$_memory"
   )
+  # The container's size, for projects that start many agents or jobs: inside,
+  # /proc and nproc may show the VM, not the limits.
+  local _mb _cpus
+  _mb=$(_cbox_memory_mb "$_memory")
+  _cpus=$(_cbox_container_cpus "$mode")
+  [[ -n "$_mb" ]] && args+=(-e "CBOX_MEMORY_MB=$_mb")
+  [[ -n "$_cpus" ]] && args+=(-e "CBOX_CPUS=$_cpus")
   # The pin is the container's from now on: .cbox is writable from inside,
   # a change there takes effect only through cbox reset (as ports do).
 
@@ -7345,14 +7513,19 @@ _cbox_create() {
     local _net
     _net=$(_cbox_safe_network) || return 1
     _cbox_safe_claude_dir "$name"
+    local _hide _h
+    _hide=$(_cbox_safe_hide_args "$name") || return 1
+    while IFS= read -r _h; do args+=("$_h"); done <<<"$_hide"
     args+=(
       --network "$_net"
       --label "cbox.egress=allowlist"
       --label "cbox.safe-login=shared"
+      --label "cbox.safe-records=hidden"
       --cap-drop=ALL
       --cpus=2
-      # The shared Claude folder read-only; the container's own ~/.claude
-      # links into it and shares only the login (see _cbox_safe_claude_dir).
+      # The shared Claude folder read-only, its records hidden; the container's
+      # own ~/.claude links into it and shares only the login (see
+      # _cbox_safe_claude_dir, _cbox_safe_hide_args).
       -v "$CBOX_CLAUDE_DIR:$_CBOX_SAFE_SHARED:ro"
       -v "$CBOX_DATA_DIR/safe-claude/$name:/home/claude/.claude"
       # Read-only for the same reason .claude is: safe mode must not be able to
@@ -7436,12 +7609,13 @@ _cbox_create() {
   # PID 1 is the runtime's own init (--init; Docker: tini): it collects every
   # finished process whose parent is gone, and passes `stop` on. Without one,
   # finished processes piled up until the process limit stopped the container.
-  # The command itself only has to keep the container running.
+  # The command itself only has to keep the container running; next to it runs
+  # the memory log (_CBOX_MEMLOG_SH), from every start of the container.
   args+=(
     --init
     --label "cbox.init=runtime"
     "$CBOX_IMAGE"
-    tail -f /dev/null
+    sh -c "($_CBOX_MEMLOG_SH) >/dev/null 2>&1 & exec tail -f /dev/null"
   )
 
   # The runtime's progress steps and the container id it prints are noise
@@ -7498,6 +7672,7 @@ _cbox_clean_running() {
 _cbox_ensure() {
   local name="$1"
   local requested_mode="$2"
+  _CBOX_BOOTED=0
 
   _cbox_system_start
   # Compat, remove after 2026-12-31 (with cmd_upgrade_project): older layouts.
@@ -7509,8 +7684,11 @@ _cbox_ensure() {
   # "existing": whatever mode the container has; a new one is normal.
   if ! _cbox_exists "$name"; then
     [[ "$requested_mode" == "existing" ]] && requested_mode="normal"
-    _cbox_create "$name" "$requested_mode"
-    return
+    # Only a new container asks: an existing one was confirmed when created.
+    _cbox_folder_check "$PWD" || return 1  # "no" needs no more words
+    _cbox_create "$name" "$requested_mode" || return 1
+    _CBOX_BOOTED=1
+    return 0
   fi
 
   local actual_mode
@@ -7524,8 +7702,9 @@ _cbox_ensure() {
     if ! _cbox_running "$name" && [[ -t 0 ]]; then
       _cbox_mode_switch_ask "$actual_mode" "$requested_mode" || return 1  # "no" needs no more words
       _cbox_remove "$name"
-      _cbox_create "$name" "$requested_mode"
-      return
+      _cbox_create "$name" "$requested_mode" || return 1
+      _CBOX_BOOTED=1
+      return 0
     fi
     echo "✘ This project has a $actual_mode container; $requested_mode mode needs a new one."
     if _cbox_running "$name"; then
@@ -7543,6 +7722,7 @@ _cbox_ensure() {
     else
       $_CBOX_CMD start "$name" >/dev/null
     fi
+    _CBOX_BOOTED=1
   fi
 }
 
@@ -7632,6 +7812,51 @@ _cbox_claude_wrapper_install() {
   else
     echo "⚠  Could not install cbox's claude command in the container: a claude -p started there may use the saved login's account."
   fi
+}
+
+# claudebox's docs in the container, so the agent can answer questions about
+# cbox: README.md, CHANGELOG.md and docs/*.md (not docs/plans) go to
+# /usr/share/doc/claudebox, and a note in Claude Code's managed instructions
+# (/etc/claude-code/CLAUDE.md) says where they are. A CLAUDE.md there that cbox did not write stays. Copied
+# whenever they changed (a new cbox), like flux above; no image rebuild.
+# shellcheck disable=SC2016  # backticks are Markdown, not commands
+_CBOX_DOCS_NOTE='<!-- cbox: written by claudebox at every session start -->
+# claudebox
+
+This session runs in a claudebox container: the user starts it with `cbox` on
+their computer, the host. Its documentation is in /usr/share/doc/claudebox
+(README.md, then docs/; CHANGELOG.md says what changed). When the user asks
+about cbox (normal and safe mode, cbox.env and .cbox settings, warden
+credentials, MCP servers, accounts, the image, what is new), read it and
+answer from it. `cbox` commands run in a terminal on the
+host, not in this container: tell the user what to run there.'
+_cbox_docs_install() {
+  local name="$1" src="$_CBOX_OWN_BUILD_DIR" sum stamp tmp f
+  [[ -f "$src/README.md" && -d "$src/docs" ]] || return 0
+  sum=$({ printf '%s\n' "$_CBOX_DOCS_NOTE"; cat "$src/README.md" "$src"/docs/*.md "$src/CHANGELOG.md" 2>/dev/null; } | cksum | cut -d' ' -f1)
+  stamp="$CBOX_DATA_DIR/.docs-installed-$name"
+  [[ "$(cat "$stamp" 2>/dev/null)" == "$sum" ]] && return 0
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/cbox-docs.XXXXXX") || return 0
+  mkdir -p "$tmp/docs"
+  command cp "$src/README.md" "$tmp/"
+  [[ -f "$src/CHANGELOG.md" ]] && command cp "$src/CHANGELOG.md" "$tmp/"
+  for f in "$src"/docs/*.md; do command cp "$f" "$tmp/docs/"; done
+  printf '%s\n' "$_CBOX_DOCS_NOTE" > "$tmp/.claude-note.md"
+  # shellcheck disable=SC2016  # expanded in the container
+  if tar -c -C "$tmp" . 2>/dev/null | $_CBOX_CMD exec -i --user root "$name" sh -c '
+      set -e
+      d=/usr/share/doc/claudebox
+      rm -rf "$d.new"; mkdir -p "$d.new"; tar -x -C "$d.new"
+      rm -rf "$d"; mv "$d.new" "$d"
+      mkdir -p /etc/claude-code; f=/etc/claude-code/CLAUDE.md
+      if [ ! -e "$f" ] || head -n 1 "$f" | grep -q "^<!-- cbox"; then cp "$d/.claude-note.md" "$f"; fi' \
+      >/dev/null 2>&1; then
+    printf '%s\n' "$sum" > "$stamp"
+  else
+    _cbox_log "⚠  Could not copy claudebox's docs into the container"
+  fi
+  rm -rf "$tmp"
+  return 0
 }
 
 # The container has no git identity of its own. Commits made in it use the one
@@ -7798,6 +8023,73 @@ _cbox_reset_ask() {
   [[ "$answer" == [yY]* ]]
 }
 
+# The real paths of the folders in the space-separated list $1, one per line:
+# ~ expanded, globs matched on the disk; missing folders drop out.
+_cbox_folder_list() {
+  local w m
+  while IFS= read -r w; do
+    [[ -n "$w" ]] || continue
+    # shellcheck disable=SC2088  # a literal ~ from the list, expanded here
+    [[ "$w" == "~" || "$w" == "~/"* ]] && w="$HOME${w#\~}"
+    [[ "$w" == / ]] || w="${w%/}"
+    while IFS= read -r m; do
+      [[ -d "$m" ]] && (cd "$m" 2>/dev/null && pwd -P)
+    done < <(compgen -G "$w" || true)
+  done < <(tr -s ' \t' '\n' <<<"$1")
+  return 0
+}
+
+# Why a new container should not share folder $1 without asking, or nothing:
+# "broad" (/, a folder that holds the home folder, or on the ask list) or
+# "outside" (CBOX_FOLDER_ALLOW is set and $1 is not below any of its folders).
+_cbox_folder_reason() {
+  local dir home f list
+  dir=$(cd "$1" 2>/dev/null && pwd -P) || dir="$1"
+  home=$(cd "$HOME" 2>/dev/null && pwd -P) || home="$HOME"
+  if [[ "$dir" == / || "$home" == "$dir/"* ]]; then
+    echo broad; return 0
+  fi
+  # The whole list first: leaving a `< <(…)` loop early cuts off its writer,
+  # which then prints "Broken pipe".
+  list=$(_cbox_folder_list "$_CBOX_FOLDER_ASK_DEFAULT ${CBOX_FOLDER_ASK:-}")
+  while IFS= read -r f; do
+    [[ -n "$f" && "$dir" == "$f" ]] && { echo broad; return 0; }
+  done <<<"$list"
+  [[ -n "${CBOX_FOLDER_ALLOW:-}" ]] || return 0
+  list=$(_cbox_folder_list "$CBOX_FOLDER_ALLOW")
+  while IFS= read -r f; do
+    [[ -n "$f" ]] || continue
+    [[ "$f" == / || "$dir" == "$f/"* ]] && return 0
+  done <<<"$list"
+  echo outside
+}
+
+# Before a new container shares folder $1: asks (host terminal only, default
+# no) when _cbox_folder_reason has a reason; without a terminal, refuses.
+_cbox_folder_check() {
+  local reason shown line answer="" out=/dev/stdout
+  reason=$(_cbox_folder_reason "$1")
+  [[ -n "$reason" ]] || return 0
+  if [[ "$1" == "$HOME" ]]; then shown="~"; else shown=$(_cbox_shown "$1"); fi
+  if [[ "$reason" == outside ]]; then
+    line="$shown is not in your project folders (CBOX_FOLDER_ALLOW)."
+  else
+    line="The agent could read and change everything in $shown."
+  fi
+  if [[ ! -t 0 ]]; then
+    echo "✘ $line Start cbox in a terminal to confirm." >&2
+    return 1
+  fi
+  _cbox_busy_hold && out=/dev/tty
+  {
+    echo "⚠  $line"
+    printf '   Start cbox here anyway? [y/N] '
+  } > "$out"
+  read -r answer || answer=""
+  _cbox_busy_release
+  [[ "$answer" == [yY]* ]]
+}
+
 # The project's stopped $1 container, started in mode $2: asks (host
 # terminal only, default no) whether to replace it. Only what lives inside the
 # container is lost; project files and conversations are on the host.
@@ -7911,6 +8203,76 @@ _cbox_cdot_push() {
 
 
 # ---------------------------------------------------------
+# on-start script
+# ---------------------------------------------------------
+
+# Set by _cbox_ensure when it created or started the container: the session
+# then runs the project's on-start script.
+_CBOX_BOOTED=0
+
+# Where the on-start script's output goes in the container (its own disk).
+_CBOX_ON_START_LOG="/home/claude/.local/state/cbox/on-start.log"
+
+# Folder and script pairs the user allowed, one "<folder><TAB><script>" a line.
+# .cbox is writable from inside the container (and comes with a cloned repo):
+# a script runs only after a yes on the host's terminal, again after the
+# setting changes.
+_cbox_on_start_file() {
+  echo "$CBOX_DATA_DIR/on-start-allowed"
+}
+
+# Whether script $2 may run at the start of folder $1's container; asks once
+# (host terminal, default no) and remembers a yes.
+_cbox_on_start_allowed() {
+  local folder="$1" script="$2" answer="" out=/dev/stdout f
+  f=$(_cbox_on_start_file)
+  grep -qxF "$folder"$'\t'"$script" "$f" 2>/dev/null && return 0
+  if [[ ! -t 0 ]]; then
+    echo "⚠  .cbox on-start ($script) did not run: start cbox in a terminal once to allow it" >&2
+    return 1
+  fi
+  _cbox_busy_hold && out=/dev/tty
+  {
+    echo "ℹ  .cbox asks to run $script in the container whenever it starts."
+    printf '   Allow it for this project? [y/N] '
+  } > "$out"
+  read -r answer || answer=""
+  _cbox_busy_release
+  [[ "$answer" == [yY]* ]] || return 1
+  printf '%s\t%s\n' "$folder" "$script" >> "$f"
+}
+
+# Runs the project's on-start script in container $1, detached, with the
+# session's environment (exec arguments $2…, without -it); its output goes to
+# _CBOX_ON_START_LOG. Only after the container was created or started.
+_cbox_on_start() {
+  local name="$1" script a=() x rc=0
+  shift
+  # cbox is a function of the user's shell: the flag must not outlive this start.
+  [[ "$_CBOX_BOOTED" == "1" ]] || return 0
+  _CBOX_BOOTED=0
+  script=$(_cbox_project_on_start)
+  [[ -n "$script" ]] || return 0
+  _cbox_on_start_allowed "$PWD" "$script" || return 0
+  for x in "$@"; do [[ "$x" == "-it" ]] || a+=("$x"); done
+  # shellcheck disable=SC2016  # expanded in the container
+  CLAUDE_CODE_OAUTH_TOKEN="${_CBOX_ACCOUNT_TOKEN:-}" $_CBOX_CMD exec "${a[@]}" "$name" sh -c '
+    mkdir -p "${2%/*}"
+    if [ ! -x "$1" ]; then
+      echo "$(date -u +%FT%TZ) not run: $1 is missing or not executable (chmod +x $1)" >> "$2"; exit 3
+    fi
+    echo "$(date -u +%FT%TZ) start $1" >> "$2"
+    echo "$3" > /proc/self/oom_score_adj 2>/dev/null
+    nohup setsid "./$1" >> "$2" 2>&1 < /dev/null &' sh "$script" "$_CBOX_ON_START_LOG" "$_CBOX_OOM_ADJ" >/dev/null 2>&1 || rc=$?
+  if (( rc == 3 )); then
+    echo "⚠  .cbox on-start did not run: $script is missing or not executable (chmod +x $script)" >&2
+  elif (( rc != 0 )); then
+    echo "⚠  .cbox on-start did not run ($script)" >&2
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------
 # enter container
 # ---------------------------------------------------------
 
@@ -7979,6 +8341,7 @@ _cbox_enter() {
   fi
   # Several agents can share a container: say so before one more would not fit.
   _run="$(_cbox_low_memory_note); $_run"
+  _run="print $_CBOX_OOM_ADJ >| /proc/self/oom_score_adj 2>/dev/null; $_run"
   local _egress=""
   if [[ "$mode" == "safe" ]]; then
     # The container's only way out: the tunnel's proxy, which lets through
@@ -7988,13 +8351,19 @@ _cbox_enter() {
     while IFS= read -r _p; do _exec_args+=("$_p"); done < <(_cbox_proxy_args)
     # Telemetry and error reports would only be blocked by the proxy.
     _exec_args+=(-e "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
-    _cbox_safe_claude_dir "$name"
     # Containers made by an older cbox lack what their labels name.
-    if [[ "$(_cbox_rt_label "$name" cbox.safe-login)" != "shared" ]]; then
+    local _login _records
+    _login=$(_cbox_rt_label "$name" cbox.safe-login)
+    _records=$(_cbox_rt_label "$name" cbox.safe-records)
+    _cbox_safe_claude_dir "$name" "$([[ "$_records" == "hidden" ]] || echo old)"
+    if [[ "$_login" != "shared" || "$_records" != "hidden" ]]; then
       echo "⚠  This safe container was created by an older cbox:"
       [[ "$(_cbox_rt_label "$name" cbox.egress)" == "allowlist" ]] ||
         echo "   - it can still reach the whole internet"
-      echo "   - it cannot keep your login fresh, so Claude asks you to log in again"
+      [[ "$_login" == "shared" ]] ||
+        echo "   - it cannot keep your login fresh, so Claude asks you to log in again"
+      [[ "$_records" == "hidden" ]] ||
+        echo "   - it can read your other projects' transcripts"
       echo "   Recreate it: cbox reset"
     fi
   else
@@ -8077,6 +8446,7 @@ _cbox_enter() {
   fi
 
   _cbox_flux_install "$name"
+  _cbox_docs_install "$name"
   [[ "$agent_bin" == "claude" ]] && _cbox_claude_wrapper_install "$name"
 
   # A spinner only: after the session, Claude's last screen is what stays.
@@ -8089,6 +8459,7 @@ _cbox_enter() {
 
   _cbox_git_guard_start "$name" || true
   _cbox_awake_start
+  _cbox_on_start "$name" "${_exec_args[@]}"
   _cbox_session_start "$name"
   _cbox_busy_end
 
@@ -8387,15 +8758,22 @@ _cbox_doctor() {
 # ---------------------------------------------------------
 
 cbox() {
-  while [[ "${1:-}" == -* ]]; do
+  # A session start combines the words safe, shell and oc with the start
+  # options, in any order: cbox safe shell, cbox shell --keep safe. oc (and
+  # the options) may also come before another command: cbox oc update.
+  # keepalive is the old word for --keep and still works.
+  local _safe="" _shell="" _keep="" _start=""
+  while (( $# )); do
     case "$1" in
-      -v|--verbose) local CBOX_VERBOSE=1; shift ;;
-      --awake) local CBOX_AWAKE=1; shift ;;
-      --no-awake) local CBOX_AWAKE=0; shift ;;
+      -v|--verbose) local CBOX_VERBOSE=1 ;;
+      --awake) local CBOX_AWAKE=1 ;;
+      --no-awake) local CBOX_AWAKE=0 ;;
+      --keep) _keep=1 ;;
+      keepalive) _keep=1 _start=1 ;;
       --account)
         # This start only: the pin and the default stay as they are.
         if [[ -z "${2:-}" || "$2" == -* ]]; then
-          echo "Usage: cbox --account <name> [safe|shell]  (saved: $(_cbox_account_list_inline))" >&2
+          echo "Usage: cbox --account <name> [safe] [shell]  (saved: $(_cbox_account_list_inline))" >&2
           return 1
         fi
         if ! _cbox_account_saved "$2"; then
@@ -8406,11 +8784,25 @@ cbox() {
           fi
           return 1
         fi
-        local _CBOX_ACCOUNT_ONCE="$2"; shift 2 ;;
+        local _CBOX_ACCOUNT_ONCE="$2"; shift ;;
       -h|--help) _cbox_help; return 0 ;;
-      *) echo "Unknown flag: $1"; return 1 ;;
+      safe) _safe=1 _start=1 ;;
+      shell) _shell=1 _start=1 ;;
+      oc|opencode) local CBOX_AGENT=opencode ;;
+      -*) echo "✘ Unknown option: $1  (see cbox help)" >&2; return 1 ;;
+      *)
+        if [[ -n "$_start" ]]; then
+          echo "✘ Unknown word '$1'. A session start combines: safe, shell, oc  (see cbox help)" >&2
+          return 1
+        fi
+        break ;;
     esac
+    shift
   done
+  if [[ -n "$_keep" && -n "${1:-}" ]]; then
+    echo "✘ --keep is for starting a session, not for cbox $1." >&2
+    return 1
+  fi
 
   local subcommand="${1:-}"
 
@@ -8418,38 +8810,11 @@ cbox() {
   name=$(_cbox_name)
 
   case "$subcommand" in
-    ""|oc|opencode|safe|shell|keepalive|stop|reset|rebuild|update|list|prune)
+    ""|stop|reset|rebuild|update|list|prune)
       _cbox_require_runtime || return 1 ;;
   esac
 
   case "$subcommand" in
-
-    oc|opencode)
-      local CBOX_AGENT=opencode
-      shift
-      cbox "$@"
-      return
-      ;;
-
-    safe)
-      _cbox_busy_begin "starting container..."
-      _cbox_ensure "$name" "safe" || return 1
-      _cbox_enter "$name" "$(_cbox_agent_bin)"
-      ;;
-
-    shell)
-      # Joins a safe container too, with its limits (no new normal one).
-      _cbox_busy_begin "starting container..."
-      _cbox_ensure "$name" "existing" || return 1
-      _cbox_enter "$name" "zsh"
-      ;;
-
-    keepalive)
-      _cbox_busy_begin "starting container..."
-      _cbox_ensure "$name" "normal" || return 1
-      _cbox_enter "$name" "$(_cbox_agent_bin)" "no"
-      _cbox_keepalive "$name"
-      ;;
 
     stop)
       local stop_target="${2:-$name}"
@@ -8568,23 +8933,35 @@ cbox() {
       ;;
 
     "")
-
+      # A plain shell joins the project's container in the mode it has, a
+      # safe one too, with its limits (a new one is normal).
+      local _mode=normal _run
+      [[ -n "$_shell" ]] && _mode=existing
+      [[ -n "$_safe" ]] && _mode=safe
+      _run=$(_cbox_agent_bin)
+      [[ -n "$_shell" ]] && _run=zsh
       _cbox_busy_begin "starting container..."
-      _cbox_ensure "$name" "normal" || return 1
-      _cbox_enter "$name" "$(_cbox_agent_bin)"
+      _cbox_ensure "$name" "$_mode" || return 1
+      if [[ -n "$_keep" ]]; then
+        _cbox_enter "$name" "$_run" "no"
+        _cbox_keepalive "$name"
+      else
+        _cbox_enter "$name" "$_run"
+      fi
       ;;
 
     version)
       echo "cbox $_CBOX_VERSION"
-      # Show which script is actually executing. The Homebrew install is a
-      # frozen snapshot of cbox.sh, so this disambiguates it from a repo
-      # checkout when debugging — resolving brew's bin shim to the versioned
-      # Cellar path.
-      echo "path: $(_cbox_resolve_path "${BASH_SOURCE[0]}")"
+      # With -v: which script is actually executing. The Homebrew install is
+      # a frozen snapshot of cbox.sh, so this tells it from a repo checkout
+      # when debugging — resolving brew's bin shim to the versioned Cellar path.
+      if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
+        echo "path: $(_cbox_resolve_path "${BASH_SOURCE[0]}")"
+      fi
       ;;
 
-    help|--help|-h)
-      _cbox_help
+    help)
+      _cbox_help "${2:-}"
       ;;
 
     cdot)
@@ -8607,15 +8984,8 @@ cbox() {
       ;;
 
     *)
-
-      echo "Unknown command: $subcommand"
-
-      echo
-
-      _cbox_help
-
+      echo "✘ Unknown command: $subcommand  (see cbox help)" >&2
       return 1
-
       ;;
   esac
 }
@@ -8635,9 +9005,12 @@ _cbox_list_names() {
 # drift from the commands, and values come from cbox's own configuration.
 _cbox_complete() {
   local IFS=' '  # "$*" below joins with spaces, also when called with a newline IFS
+  local used=""  # skipped words a start may not repeat
   while :; do
     case "${1:-}" in
-      -v|--verbose|--awake|--no-awake|oc|opencode) shift ;;
+      -v|--verbose|--awake|--no-awake) shift ;;
+      --keep) used="$used --keep"; shift ;;
+      oc|opencode) used="$used oc"; shift ;;
       --account)
         # The word after --account: a saved account's name.
         # Leaves out the account a plain start uses anyway (pin, else default).
@@ -8653,11 +9026,21 @@ _cbox_complete() {
       *) break ;;
     esac
   done
+  # After start words: the ones not used yet (any order).
+  local w only_start=1
+  for w in "$@"; do
+    case "$w" in safe|shell|keepalive) ;; *) only_start=0 ;; esac
+  done
+  if (( $# > 0 && only_start )); then
+    for w in safe shell oc --keep; do [[ " $* $used " == *" $w "* ]] || echo "$w"; done
+    return 0
+  fi
   case "$*" in
     "")
-      printf '%s\n' -v --verbose --awake --no-awake --account safe shell keepalive oc opencode list stop reset \
+      printf '%s\n' -v --verbose --awake --no-awake --account --keep safe shell oc opencode list stop reset \
         prune rebuild update doctor mcp warden account version help
       ;;
+    help)                           printf '%s\n' warden account mcp ;;
     stop|reset)                     _cbox_system_down || _cbox_list_names ;;
     mcp)                            printf '%s\n' list import ;;
     account)                        printf '%s\n' list add use remove ;;

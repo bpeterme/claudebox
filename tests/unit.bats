@@ -51,8 +51,13 @@ PL
   # Masking scans the project; tests that create containers in $BATS_TMPDIR
   # must not pick up other tests' files. The masking tests unset it.
   export CBOX_MASK=""
+  # The folder check reads these; a developer's own settings must not leak in.
+  unset CBOX_FOLDER_ASK CBOX_FOLDER_ALLOW
   # shellcheck source=/dev/null
   source "$CBOX_SH"
+  # The tests fake the runtime; on a Mac without Apple's `container` the real
+  # check would refuse every safe container. Tests of the refusal override it.
+  _cbox_mask_supported() { return 0; }
 }
 
 # Runs even when a test failed before its own inline cleanup. A server left
@@ -121,8 +126,8 @@ _runtime_bin() {
     # shellcheck disable=SC2086
     run bash "$CBOX_SH" $args
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Usage"* || "$output" == *"usage"* ]]
-    [[ "$output" != *"Unknown flag"* ]]
+    [[ "$output" == *"Start a session"*"Works with: flux, cdot"*"Docs: https://github.com/"* ]]
+    [[ "$output" != *"Unknown"* ]]
   done
 }
 
@@ -144,6 +149,15 @@ _runtime_bin() {
   run bash -c "$show" _ "$bin/cbox-relative"
   [ "$status" -eq 0 ]
   [ "$output" = "$expected" ]
+}
+
+@test "cbox version: one line; -v adds the script's path" {
+  run bash "$CBOX_SH" version
+  [ "$status" -eq 0 ]
+  [[ "$output" == "cbox "* && "$output" != *$'\n'* ]]
+  run bash "$CBOX_SH" -v version
+  [ "$status" -eq 0 ]
+  [[ "$output" == "cbox "*$'\n'"path: "*cbox.sh ]]
 }
 
 @test "_cbox_resolve_path: returns path unchanged for a regular file" {
@@ -1715,6 +1729,62 @@ _flux_install_setup() {
   _cbox_flux_install box1
   [ "$(grep -c . "$BATS_TMPDIR/runtime-calls")" -eq 2 ]
   grep -q "flux v2" "$INSTALLED"
+}
+
+_docs_install_setup() {
+  DOCSRC="$BATS_TMPDIR/docs-src"
+  rm -rf "$DOCSRC"; mkdir -p "$DOCSRC/docs/plans"
+  echo "# readme" > "$DOCSRC/README.md"
+  echo "# modes" > "$DOCSRC/docs/modes.md"
+  echo "# a plan" > "$DOCSRC/docs/plans/x.md"
+  echo "# Changelog" > "$DOCSRC/CHANGELOG.md"
+  _CBOX_OWN_BUILD_DIR="$DOCSRC"
+  rm -f "$CBOX_DATA_DIR"/.docs-installed-*
+  TARBALL="$BATS_TMPDIR/docs.tar"; rm -f "$TARBALL" "$BATS_TMPDIR/runtime-calls"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { echo "$*" >> "$BATS_TMPDIR/runtime-calls"; cat > "$TARBALL"; }
+}
+
+@test "_cbox_docs_install: README, docs and the note for Claude go in as root; plans stay out" {
+  _docs_install_setup
+  run _cbox_docs_install box1
+  [ "$status" -eq 0 ]
+  [[ "$(cat "$BATS_TMPDIR/runtime-calls")" == "exec -i --user root box1 sh -c "* ]]
+  run tar -tf "$TARBALL"
+  [[ "$output" == *"./README.md"* && "$output" == *"./docs/modes.md"* && "$output" == *"./.claude-note.md"* ]]
+  [[ "$output" == *"./CHANGELOG.md"* ]]
+  [[ "$output" != *plans* ]]
+  run tar -xOf "$TARBALL" ./.claude-note.md
+  [[ "$output" == "<!-- cbox"*"/usr/share/doc/claudebox"* ]]
+}
+
+@test "_cbox_docs_install: skips when unchanged, copies again after a change; no docs, nothing" {
+  _docs_install_setup
+  _cbox_docs_install box1
+  _cbox_docs_install box1
+  [ "$(grep -c '^exec ' "$BATS_TMPDIR/runtime-calls")" -eq 1 ]
+  echo "# modes, new" > "$DOCSRC/docs/modes.md"
+  _cbox_docs_install box1
+  [ "$(grep -c '^exec ' "$BATS_TMPDIR/runtime-calls")" -eq 2 ]
+  rm -rf "$DOCSRC/docs"
+  rm -f "$CBOX_DATA_DIR"/.docs-installed-*
+  _cbox_docs_install box1
+  [ "$(grep -c '^exec ' "$BATS_TMPDIR/runtime-calls")" -eq 2 ]
+}
+
+@test "_cbox_docs_install: the container keeps a CLAUDE.md cbox did not write" {
+  _docs_install_setup
+  # Run the container side for real, with its paths moved into a temp root.
+  local root="$BATS_TMPDIR/docs-root"; rm -rf "$root"; mkdir -p "$root/etc/claude-code"
+  echo "company rules" > "$root/etc/claude-code/CLAUDE.md"
+  _fake_runtime() { shift 6; [ "$1" = "-c" ]; sh -c "$(printf '%s' "$2" | sed "s#/usr/share#$root/usr/share#g; s#/etc/#$root/etc/#g")"; }
+  _cbox_docs_install box1
+  [ "$(cat "$root/etc/claude-code/CLAUDE.md")" = "company rules" ]
+  [ "$(cat "$root/usr/share/doc/claudebox/docs/modes.md")" = "# modes" ]
+  rm "$root/etc/claude-code/CLAUDE.md"; rm -f "$CBOX_DATA_DIR"/.docs-installed-*
+  _cbox_docs_install box1
+  grep -q "^<!-- cbox" "$root/etc/claude-code/CLAUDE.md"
+  rm -rf "$root"
 }
 
 @test "_cbox_flux_install: a failed copy is reported and retried next time" {
@@ -3354,8 +3424,216 @@ print(sorted(set(g.values())), g.get(hub), lab in g)" "$CBOX_WARDEN_DIR" "$(_fak
     run cat "$capture"
     [[ "$output" == *$'\n--init\n'* ]]
     [[ "$output" == *$'\n--label\ncbox.init=runtime\n'* ]]
-    [[ "$output" == *$'\n'"$CBOX_IMAGE"$'\ntail\n-f\n/dev/null' ]]
+    [[ "$output" == *$'\n'"$CBOX_IMAGE"$'\nsh\n-c\n('* ]]
+    [[ "$output" == *$') >/dev/null 2>&1 & exec tail -f /dev/null' ]]
   done
+}
+
+# ---------------------------------------------------------------------------
+# container size and memory log
+# ---------------------------------------------------------------------------
+
+@test "_cbox_memory_mb: sizes in megabytes; nothing for others" {
+  [ "$(_cbox_memory_mb 8g)" = "8192" ]
+  [ "$(_cbox_memory_mb 4G)" = "4096" ]
+  [ "$(_cbox_memory_mb 1536m)" = "1536" ]
+  [ -z "$(_cbox_memory_mb 8gb)" ]
+  [ -z "$(_cbox_memory_mb abc)" ]
+}
+
+@test "_cbox_create: tells the container its memory and CPUs (CBOX_MEMORY_MB, CBOX_CPUS)" {
+  local capture="$BATS_TMPDIR/create-size-args"
+  mkdir -p "$BATS_TMPDIR/size" && cd "$BATS_TMPDIR/size"
+  printf '[container]\nmemory = 8g\n' > .cbox
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() {
+    [[ "$1" == "info" ]] && { echo 12; return 0; }
+    printf '%s\n' "$@" >> "$capture"
+  }
+  local runtime mode want
+  for runtime in docker apple; do
+    for mode in normal safe; do
+      _CBOX_RUNTIME=$runtime
+      rm -f "$capture"; _cbox_create "cbox-unit-size" "$mode"
+      run cat "$capture"
+      [[ "$output" == *$'\n-e\nCBOX_MEMORY_MB=8192\n'* ]]
+      want=2
+      [[ "$mode" == "normal" && "$runtime" == "docker" ]] && want=12
+      [[ "$mode" == "normal" && "$runtime" == "apple" ]] && want=4
+      [[ "$output" == *$'\n-e\nCBOX_CPUS='"$want"$'\n'* ]]
+    done
+  done
+  # Docker that doesn't answer: no CBOX_CPUS rather than a wrong one.
+  _CBOX_RUNTIME=docker
+  _fake_runtime() { [[ "$1" == "info" ]] && return 1; printf '%s\n' "$@" >> "$capture"; }
+  rm -f "$capture"; _cbox_create "cbox-unit-size" normal
+  run cat "$capture"
+  [[ "$output" != *CBOX_CPUS* ]]
+}
+
+# A fake /proc and cgroup for _CBOX_MEMLOG_SH; prints the folder.
+_memlog_fakes() {
+  local t="$BATS_TMPDIR/memlog"
+  rm -rf "$t"; mkdir -p "$t/proc/1" "$t/proc/2" "$t/proc/3" "$t/proc/4" "$t/cg" "$t/bin"
+  printf 'MemTotal: 4000000 kB\nMemAvailable: 819200 kB\nSwapTotal: 1048576 kB\nSwapFree: 524288 kB\n' > "$t/proc/meminfo"
+  printf 'Name:\tclaude\nVmRSS:\t409600 kB\n' > "$t/proc/1/status"
+  printf 'Name:\tclaude\nVmRSS:\t204800 kB\n' > "$t/proc/2/status"
+  printf 'Name:\tpython3\nVmRSS:\t102400 kB\n' > "$t/proc/3/status"
+  printf 'Name:\tkthreadd\n' > "$t/proc/4/status"
+  echo 3221225472 > "$t/cg/memory.current"
+  echo 4294967296 > "$t/cg/memory.max"
+  printf 'oom 1\noom_kill 1\n' > "$t/cg/memory.events"
+  echo "$t"
+}
+
+_memlog_run() {
+  local t="$1" lines="$2"
+  PATH="$t/bin:$PATH" CBOX_MEMLOG_FILE="$t/log/memory.log" CBOX_MEMLOG_PROC="$t/proc" \
+    CBOX_MEMLOG_CGROUP="$t/cg" CBOX_MEMLOG_LINES="$lines" sh -c "$_CBOX_MEMLOG_SH"
+}
+
+@test "memory log: one line a minute with memory, limit, swap, OOM kills and top programs" {
+  local t; t=$(_memlog_fakes)
+  _memlog_run "$t" 1
+  run cat "$t/log/memory.log"
+  [ "${#lines[@]}" -eq 2 ]
+  [[ "${lines[0]}" =~ ^20[0-9-]+T[0-9:]+Z\ container\ started$ ]]
+  [[ "${lines[1]}" == *"Z free=800M swap=512M used=3072M/4096M oom_kills=1 top=claude(2):600M,python3(1):100M" ]]
+}
+
+@test "memory log: an OOM line when the kernel killed since the last line" {
+  local t; t=$(_memlog_fakes)
+  # The minute's wait is where the kernel strikes.
+  printf '#!/bin/sh\nprintf "oom 3\\noom_kill 3\\n" > "%s/cg/memory.events"\n' "$t" > "$t/bin/sleep"
+  chmod +x "$t/bin/sleep"
+  _memlog_run "$t" 2
+  run cat "$t/log/memory.log"
+  [ "${#lines[@]}" -eq 4 ]
+  [[ "${lines[2]}" == *"Z OOM: memory full, the kernel killed 2 process(es)" ]]
+  [[ "${lines[3]}" == *" oom_kills=3 "* ]]
+}
+
+@test "memory log: moves the log aside at 2.5 MB, keeps one old log" {
+  local t; t=$(_memlog_fakes)
+  mkdir -p "$t/log"
+  head -c 2600000 /dev/zero > "$t/log/memory.log"
+  echo old > "$t/log/memory.log.1"
+  _memlog_run "$t" 1
+  [ "$(wc -c < "$t/log/memory.log.1")" -ge 2600000 ]
+  [ "$(wc -l < "$t/log/memory.log")" -eq 1 ]
+}
+
+@test "_cbox_project_on_start: a script inside the project; others refused" {
+  mkdir -p "$BATS_TMPDIR/onstart-parse" && cd "$BATS_TMPDIR/onstart-parse"
+  printf '[container]\n\ton-start = ./scripts/resume.sh \n' > .cbox
+  [ "$(_cbox_project_on_start)" = "scripts/resume.sh" ]
+  local bad
+  for bad in /etc/rc ../up.sh a/../../b -x "a b" '$(id)'; do
+    printf '[container]\non-start = %s\n' "$bad" > .cbox
+    run _cbox_project_settings
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"is not a script in the project"* ]]
+  done
+  rm .cbox
+  [ -z "$(_cbox_project_on_start)" ]
+}
+
+# Container $1's on-start in folder onstart-run, exec calls logged to $capture.
+_on_start_fakes() {
+  capture="$BATS_TMPDIR/onstart-calls"
+  rm -f "$capture" "$(_cbox_on_start_file)"
+  mkdir -p "$BATS_TMPDIR/onstart-run" && cd "$BATS_TMPDIR/onstart-run"
+  printf '[container]\non-start = scripts/resume.sh\n' > .cbox
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; return "${FAKE_RC:-0}"; }
+}
+
+@test "_cbox_on_start: only after the container started, and only once allowed" {
+  local capture
+  _on_start_fakes
+  # Container was already running: nothing.
+  _CBOX_BOOTED=0
+  _cbox_on_start box -it -w /Workspace/box -e A=1
+  [ ! -e "$capture" ]
+  # Started, but never allowed, and no terminal to ask on: a note, nothing runs.
+  _CBOX_BOOTED=1
+  run _cbox_on_start box -it -e A=1 </dev/null
+  [[ "$output" == *"on-start (scripts/resume.sh) did not run: start cbox in a terminal once to allow it"* ]]
+  [ ! -e "$capture" ]
+  # Allowed: runs with the session's environment, without a terminal.
+  printf '%s\t%s\n' "$PWD" scripts/resume.sh > "$(_cbox_on_start_file)"
+  _CBOX_BOOTED=1
+  _cbox_on_start box -it -w /Workspace/box -e A=1 </dev/null
+  run cat "$capture"
+  [[ "$output" == $'exec\n-w\n/Workspace/box\n-e\nA=1\nbox\nsh\n-c\n'* ]]
+  [[ "$output" == *$'\nsh\nscripts/resume.sh\n'"$_CBOX_ON_START_LOG"$'\n500' ]]
+  [[ "$output" != *-it* ]]
+  # The start is used up: the next session in the running container runs nothing.
+  [ "$_CBOX_BOOTED" = 0 ]
+  # Allowed for another folder or script only: asks again.
+  printf '%s\t%s\n' "$PWD" other.sh > "$(_cbox_on_start_file)"
+  rm -f "$capture"; _CBOX_BOOTED=1
+  run _cbox_on_start box -e A=1 </dev/null
+  [[ "$output" == *"did not run"* ]]
+  [ ! -e "$capture" ]
+}
+
+@test "_cbox_on_start: says when the script is missing or not executable" {
+  local capture
+  _on_start_fakes
+  printf '%s\t%s\n' "$PWD" scripts/resume.sh > "$(_cbox_on_start_file)"
+  _CBOX_BOOTED=1
+  FAKE_RC=3 run _cbox_on_start box -e A=1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"scripts/resume.sh is missing or not executable (chmod +x scripts/resume.sh)"* ]]
+}
+
+@test "_cbox_on_start: in a terminal, asks once; default no; a yes is remembered" {
+  mkdir -p "$BATS_TMPDIR/onstart-ask" && cd "$BATS_TMPDIR/onstart-ask"
+  rm -f "$CBOX_DATA_DIR/on-start-allowed"
+  cat > "$BATS_TMPDIR/onstart-ask.sh" <<SH
+export HOME="$HOME" CBOX_DATA_DIR="$CBOX_DATA_DIR"
+source "$CBOX_SH"
+_cbox_busy_hold() { return 1; }
+cd "$BATS_TMPDIR/onstart-ask"
+_cbox_on_start_allowed "\$PWD" scripts/resume.sh && echo YES || echo NO
+SH
+  run _in_pty "$BATS_TMPDIR/onstart-ask.sh" $'\n'
+  [[ "$output" == *".cbox asks to run scripts/resume.sh in the container whenever it starts."* ]]
+  [[ "$output" == *"Allow it for this project? [y/N]"* ]]
+  [[ "$output" == *NO* ]]
+  [ ! -s "$CBOX_DATA_DIR/on-start-allowed" ]
+  run _in_pty "$BATS_TMPDIR/onstart-ask.sh" $'y\n'
+  [[ "$output" == *YES* ]]
+  run _cbox_on_start_allowed "$BATS_TMPDIR/onstart-ask" scripts/resume.sh </dev/null
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "_cbox_ensure: marks a created or started container for on-start, not a running one" {
+  _cbox_system_start() { :; }
+  _cbox_project_check() { return 0; }
+  _cbox_folder_check() { return 0; }
+  _cbox_create() { :; }
+  _cbox_mode() { echo normal; }
+  _CBOX_CMD=true
+  cd "$BATS_TMPDIR"
+  _cbox_exists() { return 1; }
+  _CBOX_BOOTED=0; _cbox_ensure box normal; [ "$_CBOX_BOOTED" = 1 ]
+  _cbox_exists() { return 0; }
+  _cbox_running() { return 1; }
+  _CBOX_BOOTED=0; _cbox_ensure box normal; [ "$_CBOX_BOOTED" = 1 ]
+  _cbox_running() { return 0; }
+  _CBOX_BOOTED=1; _cbox_ensure box normal; [ "$_CBOX_BOOTED" = 0 ]
+}
+
+@test "memory log: missing cgroup files give ? rather than errors" {
+  local t; t=$(_memlog_fakes)
+  rm -f "$t/cg/"*
+  run _memlog_run "$t" 1
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [[ "$(tail -n 1 "$t/log/memory.log")" == *" used=?/? oom_kills=? top="* ]]
 }
 
 @test "_cbox_create: labels its folder without replacing the cbox label (prune, list)" {
@@ -3535,6 +3813,7 @@ _enter_safe() {
   }
   _cbox_mode() { echo "$MODE"; }
   _cbox_rt_label() { case "$2" in cbox.egress) echo "$EGRESS" ;; cbox.safe-login) echo "$LOGIN" ;;
+                                  cbox.safe-records) echo "${RECORDS-hidden}" ;;
                                   cbox.sessions) echo "${SESSIONS-local}" ;; esac; }
   _cbox_safe_claude_dir() { echo "safe-claude $*" >> "$capture"; }
   _cbox_tunnel_start() { echo "tunnel $*" >> "$capture"; }
@@ -3622,7 +3901,20 @@ _update() {
   MODE=safe EGRESS=allowlist LOGIN=""
   run _enter_safe
   [[ "$output" == *"log in again"* ]]
-  [[ "$output" != *"whole internet"* ]]
+  [[ "$output" != *"whole internet"* && "$output" != *"transcripts"* ]]
+  # Made before the shared folder's records were hidden: says so, and the
+  # Claude folder keeps the links that container can follow.
+  MODE=safe EGRESS=allowlist LOGIN=shared RECORDS=""
+  run _enter_safe
+  [[ "$output" == *"created by an older cbox"*"can read your other projects' transcripts"*"cbox reset"* ]]
+  [[ "$output" != *"log in again"* ]]
+  run cat "$BATS_TMPDIR/enter-egress"
+  [[ "$output" == *"safe-claude ebox old"* ]]
+  unset RECORDS
+  run _enter_safe
+  [[ "$output" != *"older cbox"* ]]
+  run cat "$BATS_TMPDIR/enter-egress"
+  [[ "$output" == *"safe-claude ebox "$'\n'* ]]
 }
 
 @test "_cbox_enter: safe sessions refresh their Claude folder and send no telemetry" {
@@ -3980,7 +4272,7 @@ _safe_setup() {
   [ "$(cat "$CBOX_CLAUDE_DIR/.credentials.json")" = "refreshed" ]
 }
 
-@test "_cbox_safe_claude_dir: Claude Code's records are the container's own, memory stays shared" {
+@test "_cbox_safe_claude_dir: Claude Code's records are the container's own; memory: its project's, read-only" {
   _safe_setup
   mkdir -p "$CBOX_CLAUDE_DIR/projects/-Workspace-other/memory" "$CBOX_CLAUDE_DIR/file-history"
   touch "$CBOX_CLAUDE_DIR/history.jsonl" "$CBOX_CLAUDE_DIR/.last-cleanup"
@@ -3994,17 +4286,71 @@ _safe_setup() {
   [ ! -L "$SD/history.jsonl" ]
   # Its own cleanup date, so old transcripts expire here too.
   [ ! -L "$SD/.last-cleanup" ]
-  # Memory: the container's project (even before it has any) and others with memory.
-  [ "$(readlink "$SD/projects/-Workspace-sbox/memory")" = "/home/claude/.cbox-claude/projects/-Workspace-sbox/memory" ]
-  [ "$(readlink "$SD/projects/-Workspace-other/memory")" = "/home/claude/.cbox-claude/projects/-Workspace-other/memory" ]
+  # Memory: the container's project only (even before it has any), on its own
+  # mount; other projects' memory is hidden with the shared projects folder.
+  [ "$(readlink "$SD/projects/-Workspace-sbox/memory")" = "/home/claude/.cbox-memory" ]
+  [ ! -e "$SD/projects/-Workspace-other/memory" ] && [ ! -L "$SD/projects/-Workspace-other/memory" ]
   # Transcripts written since are kept; planted memory goes back to the link.
   echo '{}' > "$SD/projects/-Workspace-sbox/session.jsonl"
   rm "$SD/projects/-Workspace-sbox/memory"; mkdir "$SD/projects/-Workspace-sbox/memory"
   _cbox_safe_claude_dir sbox
   [ -f "$SD/projects/-Workspace-sbox/session.jsonl" ]
-  [ "$(readlink "$SD/projects/-Workspace-sbox/memory")" = "/home/claude/.cbox-claude/projects/-Workspace-sbox/memory" ]
+  [ "$(readlink "$SD/projects/-Workspace-sbox/memory")" = "/home/claude/.cbox-memory" ]
   # Config still links to the read-only shared folder.
   [ "$(readlink "$SD/settings.json")" = "/home/claude/.cbox-claude/settings.json" ]
+}
+
+@test "_cbox_safe_claude_dir old: a container made before hiding keeps every project's shared memory" {
+  _safe_setup
+  mkdir -p "$CBOX_CLAUDE_DIR/projects/-Workspace-other/memory"
+  _cbox_safe_claude_dir sbox old
+  [ "$(readlink "$SD/projects/-Workspace-sbox/memory")" = "/home/claude/.cbox-claude/projects/-Workspace-sbox/memory" ]
+  [ "$(readlink "$SD/projects/-Workspace-other/memory")" = "/home/claude/.cbox-claude/projects/-Workspace-other/memory" ]
+  # Recreated (cbox reset): the old links go.
+  _cbox_safe_claude_dir sbox
+  [ "$(readlink "$SD/projects/-Workspace-sbox/memory")" = "/home/claude/.cbox-memory" ]
+  [ ! -L "$SD/projects/-Workspace-other/memory" ]
+}
+
+@test "_cbox_safe_hide_args: hides the shared folder's records, mounts the project's memory (docker)" {
+  _safe_setup
+  _CBOX_RUNTIME=docker
+  mkdir -p "$CBOX_CLAUDE_DIR/projects/-Workspace-other"
+  echo secret > "$CBOX_CLAUDE_DIR/projects/-Workspace-other/s.jsonl"
+  run _cbox_safe_hide_args sbox
+  [ "$status" -eq 0 ]
+  local S=/home/claude/.cbox-claude
+  [[ "$output" == *$'--tmpfs\n'"$S/projects:ro"* ]]
+  [[ "$output" == *$'--tmpfs\n'"$S/file-history:ro"* ]]
+  [[ "$output" == *$'--tmpfs\n'"$S/sessions:ro"* ]]
+  [[ "$output" == *$'--tmpfs\n'"$S/.git:ro"* ]]
+  [[ "$output" == *$'-v\n'"/dev/null:$S/history.jsonl:ro"* ]]
+  [[ "$output" == *$'-v\n'"$CBOX_CLAUDE_DIR/projects/-Workspace-sbox/memory:/home/claude/.cbox-memory:ro"* ]]
+  # Missing targets are made, so the mounts have them; Claude Code's own
+  # files are not invented, and neither is a .git.
+  [ -d "$CBOX_CLAUDE_DIR/file-history" ] && [ -f "$CBOX_CLAUDE_DIR/history.jsonl" ]
+  [ -d "$CBOX_CLAUDE_DIR/projects/-Workspace-sbox/memory" ]
+  [ ! -e "$CBOX_CLAUDE_DIR/stats-cache.json" ] && [ ! -e "$CBOX_CLAUDE_DIR/.last-cleanup" ]
+  [[ "$output" != *"stats-cache.json"* ]]
+  rm -rf "$CBOX_CLAUDE_DIR/.git"
+  run _cbox_safe_hide_args sbox
+  [[ "$output" != *".git"* ]]
+  [ ! -e "$CBOX_CLAUDE_DIR/.git" ]
+}
+
+@test "_cbox_safe_hide_args: Apple masks the paths, and refuses without --masked-path" {
+  _safe_setup
+  _CBOX_RUNTIME=apple
+  _cbox_mask_supported() { return 0; }
+  run _cbox_safe_hide_args sbox
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'--masked-path\n/home/claude/.cbox-claude/projects'* ]]
+  [[ "$output" == *$'--masked-path\n/home/claude/.cbox-claude/history.jsonl'* ]]
+  [[ "$output" != *"--tmpfs"* ]]
+  _cbox_mask_supported() { return 1; }
+  run _cbox_safe_hide_args sbox
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot hide your other projects' transcripts"*"container 1.2.1 or newer"* ]]
 }
 
 @test "_cbox_safe_memory_links: a project name with dots or spaces gets Claude Code's key" {
@@ -4080,6 +4426,9 @@ _safe_setup() {
   [[ "$output" == *"$CBOX_CLAUDE_DIR:/home/claude/.cbox-claude:ro"* ]]
   [[ "$output" == *"$CBOX_DATA_DIR/safe-claude/sbox:/home/claude/.claude"* ]]
   [[ "$output" == *"cbox.safe-login=shared"* ]]
+  [[ "$output" == *"cbox.safe-records=hidden"* ]]
+  [[ "$output" == *"/home/claude/.cbox-claude/projects:ro"* ]]
+  [[ "$output" == *"projects/-Workspace-sbox/memory:/home/claude/.cbox-memory:ro"* ]]
   [[ "$output" != *"$CBOX_CLAUDE_DIR:/home/claude/.claude"* ]]
   [ "$CBOX_DATA_DIR/safe-claude/sbox/.credentials.json" -ef "$CBOX_CLAUDE_DIR/.credentials.json" ]
 }
@@ -4149,6 +4498,111 @@ SH
   run _in_pty "$BATS_TMPDIR/mode-ensure.sh" $'\n'
   [[ "$output" == *FAILED* ]]
   [[ "$output" != *"cbox reset"* && "$output" != *remove* ]]
+}
+
+@test "_cbox_folder_reason: /, home, its parents and the default list are broad" {
+  mkdir -p "$HOME/Documents" "$HOME/proj/sub"
+  [ "$(_cbox_folder_reason /)" = broad ]
+  [ "$(_cbox_folder_reason "$HOME")" = broad ]
+  [ "$(_cbox_folder_reason "$HOME/")" = broad ]
+  [ "$(_cbox_folder_reason "$BATS_TMPDIR")" = broad ]
+  [ "$(_cbox_folder_reason "$HOME/Documents")" = broad ]
+  # Below them: a project, no question.
+  [ -z "$(_cbox_folder_reason "$HOME/proj")" ]
+  [ -z "$(_cbox_folder_reason "$HOME/Documents/../proj/sub")" ]
+  # Through a symlink: the real folder counts.
+  ln -sfn "$HOME" "$BATS_TMPDIR/home-link"
+  [ "$(_cbox_folder_reason "$BATS_TMPDIR/home-link")" = broad ]
+  rm -f "$BATS_TMPDIR/home-link"
+}
+
+@test "_cbox_folder_reason: CBOX_FOLDER_ASK adds folders, ~ and * included" {
+  mkdir -p "$HOME/Dropbox" "$BATS_TMPDIR/drives/a/proj" "$HOME/proj"
+  CBOX_FOLDER_ASK="~/Dropbox  $BATS_TMPDIR/drives/* ~/missing/"
+  [ "$(_cbox_folder_reason "$HOME/Dropbox")" = broad ]
+  [ "$(_cbox_folder_reason "$BATS_TMPDIR/drives/a")" = broad ]
+  # * matches one folder level, not what is below it.
+  [ -z "$(_cbox_folder_reason "$BATS_TMPDIR/drives/a/proj")" ]
+  [ -z "$(_cbox_folder_reason "$HOME/proj")" ]
+  # The defaults stay.
+  mkdir -p "$HOME/Downloads"
+  [ "$(_cbox_folder_reason "$HOME/Downloads")" = broad ]
+}
+
+@test "_cbox_folder_reason: CBOX_FOLDER_ALLOW: below starts, the folder itself and outside ask" {
+  mkdir -p "$HOME/Workspace/app/sub" "$HOME/Code/x" "$HOME/Downloads/repo" "$HOME/other"
+  [ -z "$(_cbox_folder_reason "$HOME/other")" ]
+  CBOX_FOLDER_ALLOW="~/Workspace ~/Code/"
+  [ -z "$(_cbox_folder_reason "$HOME/Workspace/app")" ]
+  [ -z "$(_cbox_folder_reason "$HOME/Workspace/app/sub")" ]
+  [ -z "$(_cbox_folder_reason "$HOME/Code/x")" ]
+  [ "$(_cbox_folder_reason "$HOME/Workspace")" = outside ]
+  [ "$(_cbox_folder_reason "$HOME/other")" = outside ]
+  # The ask list wins over the allow list.
+  [ "$(_cbox_folder_reason "$HOME/Downloads")" = broad ]
+  CBOX_FOLDER_ASK="~/Workspace/app"
+  [ "$(_cbox_folder_reason "$HOME/Workspace/app")" = broad ]
+  [ -z "$(_cbox_folder_reason "$HOME/Workspace/app/sub")" ]
+}
+
+@test "_cbox_folder_check: no reason passes; no terminal refuses and says why" {
+  mkdir -p "$HOME/proj"
+  run _cbox_folder_check "$HOME/proj" </dev/null
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  # More folders on the list than a pipe holds (as /mnt/* on CI runners): one clean line, no
+  # "Broken pipe" from the list's writer when the match comes early.
+  # GitHub's runners ignore SIGPIPE: the writer then prints the error.
+  mkdir -p "$BATS_TMPDIR/many"/{1..2000}
+  CBOX_FOLDER_ASK="$BATS_TMPDIR/many/*"
+  trap '' PIPE
+  run _cbox_folder_check "$HOME" </dev/null
+  trap - PIPE
+  [ "$status" -eq 1 ]
+  [[ "$output" == "✘ The agent could read and change everything in ~. Start cbox in a terminal to confirm." ]]
+  rm -rf "$BATS_TMPDIR/many"; unset CBOX_FOLDER_ASK
+  CBOX_FOLDER_ALLOW="~/Workspace"
+  run _cbox_folder_check "$HOME/proj" </dev/null
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"~/proj is not in your project folders (CBOX_FOLDER_ALLOW)."* ]]
+}
+
+@test "_cbox_folder_check: in a terminal, asks; default no" {
+  cat > "$BATS_TMPDIR/folder-ask.sh" <<SH
+export HOME="$HOME"
+source "$CBOX_SH"
+_cbox_busy_hold() { return 1; }
+_cbox_folder_check "\$HOME" && echo YES || echo NO
+SH
+  run _in_pty "$BATS_TMPDIR/folder-ask.sh" $'\n'
+  [[ "$output" == *"The agent could read and change everything in ~."* ]]
+  [[ "$output" == *"Start cbox here anyway? [y/N]"* ]]
+  [[ "$output" == *NO* ]]
+  run _in_pty "$BATS_TMPDIR/folder-ask.sh" $'y\n'
+  [[ "$output" == *YES* ]]
+}
+
+@test "_cbox_ensure: folder check for a new container only" {
+  _CBOX_RUNTIME=docker
+  _cbox_system_start() { :; }
+  _cbox_project_check() { return 0; }
+  _cbox_create() { echo "create $*"; }
+  _cbox_running() { return 0; }
+  _cbox_mode() { echo normal; }
+  cd "$HOME"
+  _cbox_exists() { return 1; }
+  run _cbox_ensure box normal </dev/null
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"everything in ~"* && "$output" != *create* ]]
+  # Its container exists: confirmed when created, no question.
+  _cbox_exists() { return 0; }
+  run _cbox_ensure box normal </dev/null
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  mkdir -p "$HOME/proj"; cd "$HOME/proj"
+  _cbox_exists() { return 1; }
+  run _cbox_ensure box safe </dev/null
+  [ "$output" = "create box safe" ]
 }
 
 @test "_cbox_mode_switch_ask: terminal only, default no" {
@@ -4769,11 +5223,82 @@ PY
   [ "$(_cbox_shown "${HOME}other/x")" = "${HOME}other/x" ]
 }
 
-@test "help: shows the MCP config file in use" {
-  clear() { :; }
-  CBOX_MCP_CONFIG=/opt/cbox/servers.json run _cbox_help
-  [[ "$output" == *"MCP servers on the host (/opt/cbox/servers.json):"* ]]
+@test "help mcp: shows the MCP config file in use" {
+  CBOX_MCP_CONFIG=/opt/cbox/servers.json run _cbox_help mcp
+  [[ "$output" == *"Their list: /opt/cbox/servers.json"* ]]
   [[ "$output" != *".config/claudebox/mcp.json"* ]]
+}
+
+@test "help: one page, no screen clearing; topics; a short answer to unknown ones" {
+  clear() { echo CLEARED; }
+  run _cbox_help
+  [ "$status" -eq 0 ]
+  [[ "$output" != *CLEARED* ]]
+  [ "$(wc -l <<<"$output")" -le 40 ]
+  run _cbox_help warden
+  [[ "$output" == *"cbox warden approve"*"docs/warden.md"* ]]
+  run _cbox_help account
+  [[ "$output" == *"cbox account add <name>"* ]]
+  run _cbox_help nope
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ No help for 'nope'. Topics: warden, account, mcp" ]
+  run cbox nonsense
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ Unknown command: nonsense  (see cbox help)" ]
+}
+
+# cbox() with the runtime faked: prints what a start would do.
+_start_fakes() {
+  cd "$BATS_TMPDIR"
+  _cbox_require_runtime() { :; }
+  _cbox_busy_begin() { :; }
+  _cbox_ensure() { echo "ensure $2"; }
+  _cbox_enter() { echo "enter $2 ${3:-yes} agent=${CBOX_AGENT:-claude}"; }
+  _cbox_keepalive() { echo "keepalive"; }
+}
+
+@test "cbox start: safe, shell and oc combine in any order, with the options" {
+  _start_fakes
+  run cbox
+  [ "$output" = $'ensure normal\nenter claude yes agent=claude' ]
+  run cbox safe
+  [ "$output" = $'ensure safe\nenter claude yes agent=claude' ]
+  # A plain shell joins the container in its mode.
+  run cbox shell
+  [ "$output" = $'ensure existing\nenter zsh yes agent=claude' ]
+  run cbox safe shell
+  [ "$output" = $'ensure safe\nenter zsh yes agent=claude' ]
+  run cbox shell safe
+  [ "$output" = $'ensure safe\nenter zsh yes agent=claude' ]
+  run cbox safe oc
+  [ "$output" = $'ensure safe\nenter opencode yes agent=opencode' ]
+  run cbox oc safe
+  [ "$output" = $'ensure safe\nenter opencode yes agent=opencode' ]
+  run cbox safe --keep -v
+  [ "$output" = $'ensure safe\nenter claude no agent=claude\nkeepalive' ]
+  # The older word for --keep.
+  run cbox keepalive
+  [ "$output" = $'ensure normal\nenter claude no agent=claude\nkeepalive' ]
+}
+
+@test "cbox start: a mistyped word or option is named; --keep only for a start" {
+  _start_fakes
+  run cbox safe shel
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ Unknown word 'shel'. A session start combines: safe, shell, oc  (see cbox help)" ]
+  run cbox shell list
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unknown word 'list'"* ]]
+  run cbox safe -x
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ Unknown option: -x  (see cbox help)" ]
+  run cbox --keep list
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ --keep is for starting a session, not for cbox list." ]
+  # oc in front of another command stays possible.
+  run cbox oc version
+  [ "$status" -eq 0 ]
+  [[ "$output" == "cbox "* ]]
 }
 
 @test "_cbox_config_mounts: refusal names the configured cbox.env and Claude folder" {
@@ -4884,6 +5409,13 @@ _system_down_stubs() {
   [ "$(_cbox_complete warden whatsapp pick chats)" = "--all" ]
   [ -z "$(_cbox_complete warden whatsapp pick chats --all)" ]
   [ -z "$(_cbox_complete nonsense)" ]
+  [ "$(_cbox_complete help | tr '\n' ' ')" = "warden account mcp " ]
+}
+
+@test "_cbox_complete: after start words, the ones not used yet" {
+  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell oc --keep " ]
+  [ "$(_cbox_complete oc shell | tr '\n' ' ')" = "safe --keep " ]
+  [ "$(_cbox_complete --keep safe shell | tr '\n' ' ')" = "oc " ]
 }
 
 @test "_cbox_complete: container names for stop and reset, none while the system is down" {
@@ -5215,7 +5747,7 @@ _cbox_bin() {
   [ "${lines[0]}" = "list" ]
   [ "${lines[7]}" = "log" ]
   [ "${lines[8]}" = "SEP" ]
-  [[ "$output" == *$'\nkeepalive\n'* ]]
+  [[ "$output" == *$'\n--keep\n'* ]]
 }
 
 @test "zsh completion (sourced cbox.sh): same candidates" {
@@ -5334,13 +5866,14 @@ _mask_project() {
 @test "_cbox_create: an Apple runtime without --masked-path refuses to create unmasked" {
   local capture="$BATS_TMPDIR/create-mask-old"
   _mask_project
-  unset CBOX_MASK
+  # Normal mode: a safe container stops earlier, at its hidden records.
+  CBOX_MASK=".env"
   _CBOX_CMD=_fake_runtime
   _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
   _cbox_mask_supported() { return 1; }
   _CBOX_RUNTIME=apple
   rm -f "$capture"
-  run _cbox_create "mask-proj" "safe"
+  run _cbox_create "mask-proj" "normal"
   [ "$status" -ne 0 ]
   [[ "$output" == *"cannot hide files"* ]]
   [[ "$output" == *'CBOX_MASK=""'* ]]
@@ -5726,7 +6259,7 @@ SH
   printf '[container]\ncolour = blue\nports = 3000\n' > .cbox
   run _cbox_project_ports
   [ "$status" -eq 0 ]
-  [[ "$output" == *"unknown setting 'colour' in [container] ignored (known: ports, memory, account)"* ]]
+  [[ "$output" == *"unknown setting 'colour' in [container] ignored (known: ports, memory, account, on-start)"* ]]
   [[ "$output" == *"3000"* ]]
 }
 
@@ -5857,6 +6390,15 @@ print(json.load(open('$CBOX_WARDEN_DIR/approvals.json'))['$PWD'] == project_requ
     run _enter_safe
     run cat "$BATS_TMPDIR/enter-egress"
     [[ "$output" == *"MemAvailable"*"Only \$_f MB of memory free"*"memory = 8g in .cbox"* ]]
+  done
+}
+
+@test "_cbox_enter: the kernel kills sessions before the container's own processes" {
+  for MODE in normal safe; do
+    EGRESS=allowlist LOGIN=shared
+    run _enter_safe
+    run cat "$BATS_TMPDIR/enter-egress"
+    [[ "$output" == *"print 500 >| /proc/self/oom_score_adj 2>/dev/null; "* ]]
   done
 }
 

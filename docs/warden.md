@@ -1,0 +1,376 @@
+# Credentials (warden)
+
+Code in the container can use API keys and other credentials **without the
+container ever holding them**. A broker on the host keeps the secret (macOS
+Keychain or Linux keyring), checks each request against what you allowed, and adds the
+credential on the way out. Inside the container, requests go to
+`$WARDEN_URL/<resource>/...` — the key a client sends is always replaced.
+
+| You have | Resource | The container gets |
+|----------|----------|--------------------|
+| An API key (OpenRouter, OpenAI, …) | `type = http` | `$WARDEN_URL/<resource>` plus the env vars you choose |
+| S3-compatible storage keys (R2, S3, MinIO) | `type = http`, `auth = sigv4` | An AWS profile with dummy keys |
+| An SSH key (GitHub, GitLab, servers) | `type = ssh` | An ssh agent that signs only for the hosts you list |
+| A remote MCP server's token | `type = mcp` | The server in Claude's and opencode's MCP list |
+| WhatsApp chats you choose (WhatsApp Desktop on this Mac) | `type = whatsapp` | A read-only MCP server that knows only those chats (see [WhatsApp chats](#whatsapp-chats)) |
+| Messages between the agents of your projects | `type = mail` | An MCP server to message the other projects in the group (see [Agent mail](#agent-mail)) |
+
+```sh
+cbox warden secret set openrouter   # paste the key; stored in the Keychain (Linux: keyring)
+cbox warden edit                    # define the resource (template included)
+cbox warden test openrouter         # check it from the host
+```
+
+To keep the secrets in a keychain other than your default one (e.g. one shared
+across apps), set `CBOX_KEYCHAIN` in `cbox.env`.
+
+Resources live in `$CBOX_WARDEN_DIR/resources` (default `~/.local/share/claudebox/warden/resources`).
+The file holds no secrets — only Keychain/keyring item names and URLs — so it can be
+kept in a dotfiles repo and symlinked there. Keep it out of anything a container
+mounts: if a container could edit it, it could point a resource at its own
+server. warden checks this and stays off, with a message, when the file or its
+directory is visible inside a container.
+
+Each `[section]` names a resource: lowercase letters, digits, `.`, `_` and `-`,
+up to 64 characters, starting with a letter or digit (e.g. `[github]`, `[build.server]`).
+
+A resource is either available to every container (`availability = global`)
+or only to projects that ask for it in their tracked `.cbox`
+(`[warden "<resource>"]`) **and** whose request you approved on the host
+(`project`). Changing a `[warden "…"]` section — also from inside the
+container — needs a new approval at the next session start; changes to
+`[container]` do not.
+
+**S3-compatible storage** (AWS S3, Cloudflare R2, MinIO, …) uses `auth = sigv4`:
+the container gets an AWS profile with dummy keys (`AWS_CONFIG_FILE`), and the
+broker re-signs every request with the real ones. `policy = dvc` limits a
+resource to DVC's data layout in one bucket and prefix, with no deletes. The
+prefix comes from the project's `.cbox`, so one resource serves every
+project in a bucket:
+
+```ini
+# .cbox (tracked in the project)
+[warden "storage"]
+	prefix = my-project
+```
+
+**SSH keys** (`type = ssh`) stay on the host. The container gets an ssh agent
+(`SSH_AUTH_SOCK`) instead of the key file, so `git push` and `ssh` work as
+usual, but nothing in the container can copy the key. Keys come only from
+`CBOX_SSH_DIR`, the claudebox ssh folder set in `cbox.env` — never from your own
+`~/.ssh`:
+
+```ini
+[github]
+type  = ssh
+key   = id_ed25519            # a key file in CBOX_SSH_DIR; id_ed25519.pub must sit next to it
+hosts = github.com            # the key signs only for these hosts
+```
+
+`hosts` takes names, IP addresses and `host:port`, e.g.
+`hosts = github.com 203.0.113.5 198.51.100.7:2222` — the servers as the
+container reaches them. Where ssh connects (IP, port, user) still comes from
+the ssh command or `$CBOX_SSH_DIR/config`. A key outside `CBOX_SSH_DIR` is
+refused; without `CBOX_SSH_DIR`, ssh resources stay off.
+
+- warden runs an agent of its own (not your usual one) and adds the key with
+  `ssh-add -h <host>`, so the agent itself refuses to sign for any other host.
+  The first `cbox` session after a restart unlocks it; on macOS, ssh-add
+  takes the passphrase from the Keychain, and asks once otherwise.
+- The agent recognises each server by its host key. warden keeps its own list
+  of confirmed server keys (`$CBOX_WARDEN_DIR/ssh/known_hosts`, never mounted).
+  For a new server, the next `cbox` session shows the key's fingerprint and asks
+  once whether to trust it. The key comes from `$CBOX_SSH_DIR/known_hosts`
+  if it lists the server, otherwise from the server itself (`ssh-keyscan` from
+  the host). It is never trusted from that file alone, because containers can
+  write it. If a server's key changes, delete its line from warden's list.
+  The container's ssh gets the confirmed keys of its granted servers as its
+  system list (`/etc/ssh/ssh_known_hosts`), so it does not ask again.
+- Several resources may use the same key, e.g. `[github]` for every
+  container and `[build.server]` with `availability = project`. Before each signature,
+  ssh tells the agent which server it is connected to; warden signs only when
+  that server belongs to a resource granted to the container. Adding, removing
+  or locking keys is refused. Signatures are logged with the resource
+  (`cbox warden log`).
+- Once any ssh resource exists, `CBOX_SSH_DIR` mounts only `config`,
+  `known_hosts` and `*.pub` files — no private keys (from the next `cbox reset`).
+
+**Remote MCP servers** that take an API key (`type = mcp`) are added to Claude's
+MCP servers in the container with a warden URL; the broker adds the key and
+passes only the server's own endpoint:
+
+```ini
+[linear]
+type   = mcp
+url    = https://mcp.linear.app/mcp
+auth   = bearer                  # bearer | basic | header:<Name> | query:<param>
+secret = cbox.warden.linear      # cbox warden secret set linear
+```
+
+`cbox warden test linear` sends an MCP `initialize` from the host. Claude Code
+and opencode both get these servers. Servers that only offer an OAuth login (no
+API key) are not supported through warden.
+
+**opencode providers.** `opencode = <provider id>` on an http resource points
+that opencode provider at warden (base URL and a dummy key), so the API key can
+leave `opencode.json` — which a container can read when it is shared:
+
+```ini
+[openrouter]
+upstream = https://openrouter.ai/api/v1
+auth     = bearer
+secret   = cbox.warden.openrouter
+opencode = openrouter
+```
+
+**One endpoint outside the upstream path.** A request to
+`$WARDEN_URL/<resource>/<path>` goes to the upstream URL plus `<path>`, and
+`..` is refused, so an endpoint beside the upstream path needs a resource of
+its own. Give it the same secret and allow just that one call. Example:
+OpenRouter's decisions models (e.g. TypeSafe Jev, used for classification)
+only answer at `https://openrouter.ai/api/alpha/decisions`, next to `/api/v1`:
+
+```ini
+[openrouter-decisions]
+upstream = https://openrouter.ai/api/alpha
+auth     = bearer
+secret   = cbox.warden.openrouter            # the same Keychain item as [openrouter]
+allow    = POST /decisions                   # this one call, nothing else
+env      = OPENROUTER_DECISIONS_URL={url}/decisions
+```
+
+The container then posts to `$OPENROUTER_DECISIONS_URL`. A new resource
+reaches a container at its next session start (exit its sessions, start
+`cbox` again); a changed `allow` on an existing one applies at once.
+
+**CI results** let the agent check its own pushes. GitLab, with a fine-grained
+personal access token that has only **Pipeline: Read** and **Job: Read**,
+limited to the projects you choose:
+
+```ini
+[gitlab-ci]
+upstream = https://gitlab.com/api/v4                # self-hosted: https://<host>/api/v4
+auth     = header:PRIVATE-TOKEN
+secret   = cbox.warden.gitlab-ci                    # cbox warden secret set gitlab-ci
+allow    = GET /projects/*/pipelines*, GET /projects/*/jobs/*
+env      = WARDEN_GITLAB_API={url}
+test     = GET /projects/my-group%2Fmy-project/pipelines?per_page=1
+```
+
+The token decides which projects can be read; `allow` keeps it to reading
+pipelines and jobs. A project is named by its path with `/` written as `%2F`.
+In the container:
+
+```sh
+curl -s "$WARDEN_GITLAB_API/projects/my-group%2Fmy-project/pipelines?ref=dev&per_page=1" | jq
+curl -s "$WARDEN_GITLAB_API/projects/my-group%2Fmy-project/pipelines/<pipeline-id>/jobs" | jq
+curl -s "$WARDEN_GITLAB_API/projects/my-group%2Fmy-project/jobs/<job-id>/trace"     # the job log
+```
+
+GitHub works the same way, with a fine-grained personal access token limited to
+the repositories you choose. For reading CI, give it only **Actions: Read-only**
+(Metadata: Read-only is added automatically):
+
+```ini
+[gh-actions]
+upstream = https://api.github.com
+auth     = bearer
+secret   = cbox.warden.gh-actions                   # cbox warden secret set gh-actions
+allow    = GET /repos/my-user/*/actions/*, GET /repos/my-user/*/commits/*/check-runs*
+env      = WARDEN_GITHUB_API={url}
+test     = GET /repos/my-user/my-repo/actions/runs?per_page=1
+```
+
+In the container:
+
+```sh
+curl -s "$WARDEN_GITHUB_API/repos/my-user/my-repo/actions/runs?branch=main&per_page=1" | jq
+curl -s "$WARDEN_GITHUB_API/repos/my-user/my-repo/actions/runs/<run-id>/jobs" | jq
+curl -sL "$WARDEN_GITHUB_API/repos/my-user/my-repo/actions/jobs/<job-id>/logs"   # the job log
+```
+
+To let the agent **re-run failed jobs** as well, set the token's Actions
+permission to **Read and write** and add just the rerun calls to `allow`:
+
+```ini
+allow    = GET /repos/my-user/*/actions/*, GET /repos/my-user/*/commits/*/check-runs*,
+           POST /repos/my-user/*/actions/runs/*/rerun-failed-jobs,
+           POST /repos/my-user/*/actions/jobs/*/rerun
+```
+
+Actions write also lets the token cancel and delete runs, delete logs and
+artifacts, start and disable workflows. GitHub offers nothing narrower, so here
+`allow` is what keeps the agent to reruns. The agent then re-runs with:
+
+```sh
+curl -s -X POST "$WARDEN_GITHUB_API/repos/my-user/my-repo/actions/runs/<run-id>/rerun-failed-jobs"
+```
+
+**A local model server** (llama.cpp's `llama-server`, or any server with an
+OpenAI-compatible API and an API key) works like any other API. `http://` and
+LAN addresses are fine: the request leaves from the host, so the host must reach
+the server. One resource lets code in the container call the model:
+
+```ini
+[llama]
+upstream = http://192.0.2.10:8080/v1
+auth     = bearer
+secret   = cbox.warden.llama                 # cbox warden secret set llama: the server's --api-key
+env      = LLAMA_BASE_URL={url} LLAMA_API_KEY=warden
+test     = GET /models
+```
+
+If the server also speaks Anthropic's API (recent `llama-server` builds answer
+`POST /v1/messages`), Claude Code itself can run on the local model. A second
+resource with the same secret does it, for the projects that ask for it:
+
+```ini
+[llama-claude]
+upstream     = http://192.0.2.10:8080       # no /v1: Claude Code adds /v1/messages itself
+auth         = bearer
+secret       = cbox.warden.llama
+availability = project                       # only projects whose .cbox lists [warden "llama-claude"]
+allow        = POST /v1/messages, POST /v1/messages/count_tokens, GET /v1/models
+env          = ANTHROPIC_BASE_URL={url} ANTHROPIC_AUTH_TOKEN=warden
+test         = GET /v1/models
+```
+
+Use `ANTHROPIC_AUTH_TOKEN`, not `ANTHROPIC_API_KEY`: the token goes out as
+`Authorization: Bearer`, the header warden replaces with the real key. Keep it
+`availability = project`: as `global`, every container's Claude Code would run
+on the local model. One server answers both formats at once, sharing its slots
+(`--parallel`) and context. Local models are much weaker at Claude Code's long
+tool-call sessions than Claude: try a small multi-step task first.
+
+Not available in safe mode.
+
+## WhatsApp chats
+
+Claude can read WhatsApp chats you choose — and only those. It cannot send,
+react or mark anything as read. No WhatsApp login is involved: a server on the
+Mac reads WhatsApp Desktop's own database read-only, copies just the chosen
+chats into memory and answers from that copy, so no question can reach another
+chat. Needs macOS with WhatsApp Desktop signed in.
+
+**Set up (once):**
+
+1. `cbox warden whatsapp pick work-chats` — answer `y` to create the resource
+   (any name: lowercase letters, digits, `.`, `_`, `-`). It lists your groups
+   and communities, numbered; type the numbers to share, e.g. `1 4 7-9`.
+   `--all` lists 1:1 chats too.
+2. `cbox warden test work-chats` — checks the database is readable. The first
+   time, macOS may ask whether your terminal may access data from other apps:
+   allow it.
+3. In each project that should see the chats, add the line
+   `[warden "work-chats"]` to its `.cbox`. The next `cbox` start there asks
+   you to approve it.
+
+In that container, Claude gets an MCP server named after the resource, with
+four tools: `list_chats` (names, member and message counts), `list_members`,
+`read_chat` (one chat, oldest first, paging back with `before_id`) and
+`search`. Each message shows its id, the id of the message it replies to, its
+type (text, image, link, album, poll, system, deleted, …), its sender, whether
+it was forwarded, a document's file name and a link's preview. Never the
+media itself, and not whether a message was edited (WhatsApp on the Mac does
+not record that readably).
+
+People appear as a name plus a pseudonym, e.g. `Anna [u_3f9a1c07be]` (mentions
+too: `@Anna [u_3f9a1c07be]`); your own messages as `me`. The pseudonym is the
+same for a person in every chat of the resource — whether WhatsApp knows them
+by phone number or account ID — but another resource gives the same person
+another one, so two projects cannot join what they know about someone. It is
+derived with a secret that stays on the host (`$CBOX_WARDEN_DIR/whatsapp/<resource>.key`):
+back it up and never replace it, since a new one changes every pseudonym. The
+name is what the person calls themselves on WhatsApp, else your address book
+name, else `unknown`. When someone changed their number, both accounts keep
+their own pseudonym; `list_members` shows the link as `(previously u_…)`.
+
+**For scripts:** inside the container, `cbox-whatsapp export --out <folder>`
+writes the same chats as JSON files for the project's own code (format and
+exit codes: [docs/whatsapp-export.md](whatsapp-export.md)). The folder
+gets a `.gitignore`, so the messages stay out of git.
+
+**Good to know:**
+
+- **Per project, by default.** The resource is `availability = project`; change
+  it to `global` in `cbox warden edit` to give every container the chats. Use
+  one resource per set of chats (e.g. `[work-chats]`, `[family]`) to give
+  projects different chats.
+- **Change the choice any time** with `pick` again (Enter keeps the current
+  one, `none` shares nothing). Running sessions see the change within a minute.
+- **New groups** you join are not shared automatically: the next `cbox` start
+  in a terminal asks about each one (default: no). WhatsApp does not record on
+  the Mac which groups belong to a community, so choose a community's groups
+  yourself; the community's own entry is its announcements chat.
+- **Never passed on:** media files and their keys, unsent drafts, locations,
+  profile texts, phone numbers and WhatsApp IDs. Phone numbers written in a
+  message (also `wa.me/…` links) show as `[phone number]`; that can also catch
+  another number of 8–15 digits written the same way. The chat list stays on
+  the host in `$CBOX_WARDEN_DIR/whatsapp/`, never in the project.
+- **Messages are written by other people.** Claude is told to treat them as
+  data, not instructions — still, share only chats you would let it read.
+- Not available in safe mode.
+
+## Agent mail
+
+Agents in different projects can ask each other questions directly — no more
+copying Q&A files through the share folder. Each message goes through warden
+on the host, which stamps the sender: an agent cannot pose as another project.
+
+**Set up (once):**
+
+1. `cbox warden edit` and add a mail group (any name):
+
+   ```ini
+   [team]
+   type         = mail
+   availability = project
+   ```
+
+2. In each project that should join, add the line `[warden "team"]` to its
+   `.cbox`. The next `cbox` start there asks you to approve it.
+
+A project is in the group once it had a session with its approved request.
+In its container, Claude gets an MCP server named after the group, with four
+tools: `mail_peers` (who is in the group, who has a session open),
+`mail_send` (start a thread with `to` and `subject`, or reply with `thread`),
+`mail_read` (new messages, or a whole thread) and `mail_wait` (waits up to 30
+minutes for the answer). A thread is between two projects; only they can read
+it.
+
+A typical exchange: you tell the agent in `api` "ask web how it builds the
+login URL". It writes to `web` and waits. In `web`'s session, the agent reads
+the question (when you prompt it, or because it was waiting itself) and
+answers; `api`'s agent picks the answer up and carries on.
+
+**Mail wakes the agent.** `web` needs no prompt from you:
+
+- **Idle** (waiting for you): the agent wakes up within seconds, reads the mail
+  and answers. Its terminal shows `cbox: new agent mail`.
+- **Busy** (working on a task): nothing interrupts the task. When the task is
+  done, the agent reads the mail and answers, then stops.
+
+Each mail wakes a session once: if the agent leaves it unread, it is not woken
+again for it. The wake-up uses Claude Code hooks that cbox passes to the
+session with `--settings`; your own `settings.json` stays untouched. Only
+`cbox` sessions get it, not a `claude` you start yourself in `cbox zsh`.
+
+**Watch it on the host:** `cbox warden mail` lists the threads,
+`cbox warden mail show <thread>` prints one, `cbox warden mail -f` shows new
+messages as they arrive.
+
+**Good to know:**
+
+- **Mail lasts while cbox is in use.** It is deleted when the last `cbox`
+  session on the computer closes, like the share folder. A question nobody
+  answered by then is gone.
+- **Loop guard:** a thread pauses after 20 messages, so two agents cannot keep
+  talking without you. `cbox warden mail resume <thread>` allows 20 more.
+- **Limits:** 64 KB per message, 60 messages per project per hour.
+- **Colleague, not boss.** Agents are told to answer questions and share
+  project information freely, but to ask you before acting on a request to
+  change code, commit, run commands or send data elsewhere.
+- **Several groups** work: a project can only write to projects it shares a
+  group with. The messages stay on the host in `$CBOX_WARDEN_DIR/mail/`,
+  never in a container.
+- Not available in safe mode.

@@ -4203,10 +4203,17 @@ SH
   run _cbox_folder_check "$HOME/proj" </dev/null
   [ "$status" -eq 0 ]
   [ -z "$output" ]
+  # More folders on the list than a pipe holds (as /mnt/* on CI runners): one clean line, no
+  # "Broken pipe" from the list's writer when the match comes early.
+  # GitHub's runners ignore SIGPIPE: the writer then prints the error.
+  mkdir -p "$BATS_TMPDIR/many"/{1..2000}
+  CBOX_FOLDER_ASK="$BATS_TMPDIR/many/*"
+  trap '' PIPE
   run _cbox_folder_check "$HOME" </dev/null
+  trap - PIPE
   [ "$status" -eq 1 ]
-  [[ "$output" == "✘ The agent could read and change everything in ~. Start cbox in a terminal to confirm." ]] \
-    || { printf 'got: %q\n' "$output"; false; }
+  [[ "$output" == "✘ The agent could read and change everything in ~. Start cbox in a terminal to confirm." ]]
+  rm -rf "$BATS_TMPDIR/many"; unset CBOX_FOLDER_ASK
   CBOX_FOLDER_ALLOW="~/Workspace"
   run _cbox_folder_check "$HOME/proj" </dev/null
   [ "$status" -eq 1 ]

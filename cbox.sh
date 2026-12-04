@@ -7827,19 +7827,24 @@ _cbox_folder_list() {
 # "broad" (/, a folder that holds the home folder, or on the ask list) or
 # "outside" (CBOX_FOLDER_ALLOW is set and $1 is not below any of its folders).
 _cbox_folder_reason() {
-  local dir home f
+  local dir home f list
   dir=$(cd "$1" 2>/dev/null && pwd -P) || dir="$1"
   home=$(cd "$HOME" 2>/dev/null && pwd -P) || home="$HOME"
   if [[ "$dir" == / || "$home" == "$dir/"* ]]; then
     echo broad; return 0
   fi
+  # The whole list first: leaving a `< <(…)` loop early cuts off its writer,
+  # which then prints "Broken pipe".
+  list=$(_cbox_folder_list "$_CBOX_FOLDER_ASK_DEFAULT ${CBOX_FOLDER_ASK:-}")
   while IFS= read -r f; do
-    [[ "$dir" == "$f" ]] && { echo broad; return 0; }
-  done < <(_cbox_folder_list "$_CBOX_FOLDER_ASK_DEFAULT ${CBOX_FOLDER_ASK:-}")
+    [[ -n "$f" && "$dir" == "$f" ]] && { echo broad; return 0; }
+  done <<<"$list"
   [[ -n "${CBOX_FOLDER_ALLOW:-}" ]] || return 0
+  list=$(_cbox_folder_list "$CBOX_FOLDER_ALLOW")
   while IFS= read -r f; do
+    [[ -n "$f" ]] || continue
     [[ "$f" == / || "$dir" == "$f/"* ]] && return 0
-  done < <(_cbox_folder_list "$CBOX_FOLDER_ALLOW")
+  done <<<"$list"
   echo outside
 }
 

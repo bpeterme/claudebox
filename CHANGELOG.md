@@ -4,6 +4,11 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-04
 
+- **Accounts:** a `claude -p` that runs detached from the session (e.g. started with `setsid` or by a daemon) no longer falls back to another subscription's login: with an account in use, it stops and says how to pass the account on.
+- **Agent mail:** agents can write to a repo by its name even when it lives inside a bigger project folder (e.g. `claudebox` inside `companyon-apps`); the mail reaches that project, and `mail_peers` lists the repos each project contains.
+
+## 2026-12-04
+
 - **On start:** cbox now also asks again when the on-start script changed since you allowed it, so an edited script never runs unseen.
 - **On start:** taking the `on-start` line out of `.cbox` also takes back your yes; nothing else to clean up.
 

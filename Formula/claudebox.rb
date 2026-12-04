@@ -13,6 +13,8 @@ class Claudebox < Formula
     bin.install "cbox.sh" => "cbox"
     (share/"claudebox").install "dockerfile"
     (share/"claudebox").install "cbox.env.example"
+    # Copied into each container at session start, for the agent to read
+    (share/"claudebox").install "README.md", "docs"
     zsh_completion.install "completions/_cbox"
   end
 

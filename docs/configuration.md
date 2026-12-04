@@ -1,0 +1,74 @@
+# Configuration
+
+## Settings for all projects (`cbox.env`)
+
+Create `~/.config/claudebox/cbox.env` to override defaults. See [`cbox.env.example`](../cbox.env.example) for all options. If `$XDG_CONFIG_HOME` is set, the file goes in `$XDG_CONFIG_HOME/claudebox/cbox.env` instead.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CBOX_AGENT` | `claude` | Agent to run: `claude` (Claude Code) or `opencode`. Can also be set per-invocation with `cbox oc` |
+| `CBOX_IMAGE` | `claudebox` | Docker image name |
+| `CBOX_LABEL` | `cbox.project=true` | Label applied to all cbox containers |
+| `CBOX_KEEPALIVE_SECONDS` | `600` | Seconds container stays alive before auto-stop in keepalive mode |
+| `CBOX_DATA_DIR` | `~/.local/share/claudebox` | Per-project container config files (`.claude-<name>.json`) and logs; `cbox doctor` shows the folder in use |
+| `CBOX_CLAUDE_DIR` | `~/.config/claudebox/.claude` | The container's Claude Code folder, mounted as `~/.claude` (read-write; read-only in safe mode, except the login). Not your Mac's `~/.claude`: Claude Code on the Mac runs the hooks in its `settings.json`, so cbox refuses it. On first use cbox copies your settings, `CLAUDE.md`, keybindings, agents, commands, skills and output styles into it (copies, not links); log in once inside the container |
+| `CBOX_HOST_CONFIG_DIR` | `~/.config/claudebox/.config` | The container's own `~/.config` (normal mode, read-write). Not your real `~/.config`: that holds config that runs on your Mac and tokens, so cbox refuses it. Symlinks in it (and in `CBOX_CLAUDE_DIR`), up to one folder deep, work: cbox mounts each target at its own path, writable in normal mode, e.g. `opencode/opencode.jsonc` → a file in your dotfiles. Takes effect when a container is created |
+| `CBOX_SHARE_CONFIG` | *(unset)* | Folders of your real `~/.config` to share **read-only** into the container's `~/.config`, e.g. `"opencode nvim"`. Code in the container can read them, so leave out folders holding tokens (`gh`, `gcloud`). `claudebox` is never shared. Applies to newly created containers: `cbox reset` |
+| `CBOX_SHARE_DIR` | `~/.cache/claudebox/share` | Share folder, mounted as `~/share` in container; cleared when the last cbox session on this Mac closes (read-write) |
+| `CBOX_PLAYWRIGHT_DIR` | `$CBOX_DATA_DIR/ms-playwright` | Playwright browser cache, mounted as `/opt/ms-playwright` (read-write; read-only in safe mode). Shared by all projects, kept across resets and rebuilds |
+| `CBOX_SSH_DIR` | *(unset)* | SSH dir to mount as `~/.ssh` in container (normal mode, **read-only**); unset = no SSH mount. With a warden ssh resource, only `config`, `known_hosts` and `*.pub` are mounted |
+| `CBOX_ZSHRC` | *(unset)* | `.zshrc` to source as `~/.zshrc.global` inside the container (**read-only**); unset = none. The container also sources `~/.zshrc.local`, but that file lives in the container only: `cbox reset` (a new container) removes it, so use it for temporary tweaks |
+| `CBOX_BUILD_DIR` | cbox.sh directory | Folder with the dockerfile for `cbox rebuild`; a dockerfile starting `FROM claudebox` adds to claudebox's (see [Your own additions](image.md#your-own-additions-to-the-image)) |
+| `CBOX_VERBOSE` | `0` | `1` shows all output: updates, sync messages, MCP relay status (per session: `cbox -v`) |
+| `CBOX_AWAKE` | `0` | Keep this computer awake while a session runs: `1` = always, `ac` = only on mains power (a laptop on battery sleeps as usual), `0` = never (per session: `cbox --awake`, `cbox --no-awake`; `cbox -v` says when it is on). macOS uses `caffeinate`, Linux `systemd-inhibit`; Linux checks the power source when the session starts, so unplugging later keeps it awake until the session ends. No effect on WSL: Windows decides. A machine setting, not a project one, so it lives here and not in `.cbox`. One `cbox.env` shared by several machines (dotfiles): `ac` suits them all, since a desktop is always on mains power |
+| `CBOX_AUDIO` | *(unset)* | Set to `1` to enable Claude Code voice mode (requires PulseAudio on host) |
+| `CBOX_MCP_CONFIG` | `~/.config/claudebox/mcp.json` | MCP servers that run on the host and are relayed into the container (see [Host MCP Servers](mcp.md)) |
+| `CBOX_WARDEN_DIR` | `$CBOX_DATA_DIR/warden` | warden resources, approvals and session tokens — host only, never mounted |
+| `CBOX_WARDEN_PORT` | `47100` | Port of the warden broker, bound only to the container-facing host address |
+| `CBOX_SESSION_ENV` | cmux, iTerm2, Terminal, kitty, WezTerm, tmux variables | Names of terminal variables a session passes to the host MCP servers it calls (see [Host MCP Servers](mcp.md)); empty passes none |
+| `CBOX_MEMORY` | `4g` | Memory of each container (both modes); a project's `.cbox` can set its own (`[container] memory = 8g`). Applies to newly created containers: `cbox reset` |
+| `CBOX_EGRESS_ALLOW` | *(unset)* | Hosts a safe container may reach besides the defaults, e.g. `"openrouter.ai *.example.com host:8443"` (see [Outbound traffic in safe mode](modes.md#outbound-traffic-in-safe-mode)). Applies from the next session |
+| `CBOX_EGRESS_PROMPT` | `on` | `off`: a safe container's request for a host not on the allow list fails right away instead of asking on the Mac. Applies from the next session |
+| `CBOX_MASK` | *(safe mode: secret files)* | Files and folders in the project the container sees empty (see [Hidden secret files](modes.md#hidden-secret-files)). Unset: the default list in safe mode, nothing in normal mode; once set, it applies to both modes; `""` = nothing. Applies to newly created containers: `cbox reset` |
+| `CBOX_FOLDER_ASK` | *(unset)* | Folders cbox asks about before it creates a container in them, besides `/`, `~`, its parents, `~/Documents` and the others in [Folder check](modes.md#folder-check-both-modes). Space-separated; `~` and `*` work |
+| `CBOX_FOLDER_ALLOW` | *(unset: no limit)* | Folders your projects live in. When set, a new container in a folder not below one of them asks first (see [Folder check](modes.md#folder-check-both-modes)) |
+| `CBOX_PROTECT_GIT` | `1` | Mount the project's `.git/config` and `.git/hooks` read-only (see [Git safety](modes.md#git-safety-both-modes)); `0` = writable. Applies to newly created containers: `cbox reset` |
+| `CBOX_WARDEN_HOST` | Apple: the default network's gateway (usually `192.168.64.1`) / `docker0` IP (WSL without it: `eth0`) | Host address containers reach the broker on |
+| `CBOX_KEYCHAIN` | *(unset: the default keychain)* | macOS keychain for warden's secrets, a name in `~/Library/Keychains` or a path. `cbox warden secret set` writes there; warden looks there first, then in the keychain search list, so items stored elsewhere are still found |
+| `CBOX_WARDEN_SECRET_CMD` | *(unset)* | Instead of the Keychain or keyring: command that prints the secret for an item name |
+
+> [!WARNING]
+> **Do not place `CBOX_CLAUDE_DIR` (default `~/.config/claudebox/.claude`) or your project directories on iCloud Drive, Dropbox Smart Sync, Google Drive Stream, or any on-demand cloud storage.** These services evict file contents to stubs when not recently accessed. A container mounting an evicted path will fail to read files that appear to exist on disk — a subtle failure that is hard to diagnose.
+>
+> **Do not use continuous sync tools (Syncthing, rsync daemons, etc.) on `CBOX_CLAUDE_DIR`.** They can write into the directory while Claude is actively appending to a conversation file, risking corruption or lost writes. If you need to sync it across machines, use [claudedot](https://github.com/bpeterme/claudedot) — it only touches the directory at explicit session boundaries.
+
+## Project settings (`.cbox`)
+
+A project's claudebox settings live in one file, `.cbox`, in the project folder (tracked in git). It has two kinds of sections, so you can tell them apart at a glance:
+
+```ini
+# .cbox
+[container]                  # applied when the container is created (cbox reset)
+	ports  = 47821 3000
+	memory = 8g
+
+[warden "storage"]           # a resource this project asks warden for
+	prefix = my-project      # (you approve it once; again after a change here)
+
+[warden "team"]
+```
+
+The format is git's config format, so tools can write it too, e.g. `git config -f .cbox container.memory 8g`. Comments start with `#` or `;`. The container can edit `.cbox`, but nothing in it takes effect without you: container settings apply at `cbox reset`, warden resources after your approval (see [Credentials](warden.md)).
+
+**Ports** (`[container] ports`): a web server in the container can be opened on your host at `http://localhost:<port>`, at the same address every session.
+
+- **localhost only:** each port is published on the host's `127.0.0.1`, never to your network. `localhost` also counts as a secure origin, so browser features that need HTTPS (e.g. `crypto.subtle`) work over plain http.
+- **Listen on `0.0.0.0`:** the server inside must listen on all addresses (`0.0.0.0`), not only on the container's `127.0.0.1`.
+- **Set at creation:** a runtime publishes ports when it creates a container. After you change `.cbox`, cbox says so at the next start; apply it with `cbox reset`.
+- **Normal mode only:** safe containers publish no ports.
+- Ports 1024–65535; a port another program on the host already uses cannot be published.
+
+**Memory** (`[container] memory`): more memory than `CBOX_MEMORY` for this project's container (both modes), e.g. for several agents in one container; each Claude session needs about 400 MB. 1g to 64g, or `m` for megabytes. Like ports, it is set when the container is created: after a change, cbox says so at the next start; apply it with `cbox reset`. A session start also warns when the container has less than 600 MB free.
+
+<!-- Compat, remove after 2026-12-31 (with cmd_upgrade_project) -->
+**Older layouts:** projects with a `.warden` file, or a `.cbox` without `[container]`, are offered a one-time update at the next `cbox` start. It moves everything into the new `.cbox` and keeps an existing warden approval; commit the result.

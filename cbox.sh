@@ -7704,6 +7704,49 @@ _cbox_claude_wrapper_install() {
   fi
 }
 
+# claudebox's docs in the container, so the agent can answer questions about
+# cbox: README.md and docs/*.md (not docs/plans) go to /usr/share/doc/claudebox,
+# and a note in Claude Code's managed instructions (/etc/claude-code/CLAUDE.md)
+# says where they are. A CLAUDE.md there that cbox did not write stays. Copied
+# whenever they changed (a new cbox), like flux above; no image rebuild.
+# shellcheck disable=SC2016  # backticks are Markdown, not commands
+_CBOX_DOCS_NOTE='<!-- cbox: written by claudebox at every session start -->
+# claudebox
+
+This session runs in a claudebox container: the user starts it with `cbox` on
+their computer, the host. Its documentation is in /usr/share/doc/claudebox
+(README.md, then docs/). When the user asks about cbox (normal and safe mode,
+cbox.env and .cbox settings, warden credentials, MCP servers, accounts, the
+image), read it and answer from it. `cbox` commands run in a terminal on the
+host, not in this container: tell the user what to run there.'
+_cbox_docs_install() {
+  local name="$1" src="$_CBOX_OWN_BUILD_DIR" sum stamp tmp f
+  [[ -f "$src/README.md" && -d "$src/docs" ]] || return 0
+  sum=$({ printf '%s\n' "$_CBOX_DOCS_NOTE"; cat "$src/README.md" "$src"/docs/*.md; } | cksum | cut -d' ' -f1)
+  stamp="$CBOX_DATA_DIR/.docs-installed-$name"
+  [[ "$(cat "$stamp" 2>/dev/null)" == "$sum" ]] && return 0
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/cbox-docs.XXXXXX") || return 0
+  mkdir -p "$tmp/docs"
+  command cp "$src/README.md" "$tmp/"
+  for f in "$src"/docs/*.md; do command cp "$f" "$tmp/docs/"; done
+  printf '%s\n' "$_CBOX_DOCS_NOTE" > "$tmp/.claude-note.md"
+  # shellcheck disable=SC2016  # expanded in the container
+  if tar -c -C "$tmp" . 2>/dev/null | $_CBOX_CMD exec -i --user root "$name" sh -c '
+      set -e
+      d=/usr/share/doc/claudebox
+      rm -rf "$d.new"; mkdir -p "$d.new"; tar -x -C "$d.new"
+      rm -rf "$d"; mv "$d.new" "$d"
+      mkdir -p /etc/claude-code; f=/etc/claude-code/CLAUDE.md
+      if [ ! -e "$f" ] || head -n 1 "$f" | grep -q "^<!-- cbox"; then cp "$d/.claude-note.md" "$f"; fi' \
+      >/dev/null 2>&1; then
+    printf '%s\n' "$sum" > "$stamp"
+  else
+    _cbox_log "⚠  Could not copy claudebox's docs into the container"
+  fi
+  rm -rf "$tmp"
+  return 0
+}
+
 # The container has no git identity of its own. Commits made in it use the one
 # git on the host would use for this project (global, includeIf and repo rules).
 # The GIT_AUTHOR_*/GIT_COMMITTER_* variables set who commits; git config does not
@@ -8220,6 +8263,7 @@ _cbox_enter() {
   fi
 
   _cbox_flux_install "$name"
+  _cbox_docs_install "$name"
   [[ "$agent_bin" == "claude" ]] && _cbox_claude_wrapper_install "$name"
 
   # A spinner only: after the session, Claude's last screen is what stays.

@@ -1722,6 +1722,60 @@ _flux_install_setup() {
   grep -q "flux v2" "$INSTALLED"
 }
 
+_docs_install_setup() {
+  DOCSRC="$BATS_TMPDIR/docs-src"
+  rm -rf "$DOCSRC"; mkdir -p "$DOCSRC/docs/plans"
+  echo "# readme" > "$DOCSRC/README.md"
+  echo "# modes" > "$DOCSRC/docs/modes.md"
+  echo "# a plan" > "$DOCSRC/docs/plans/x.md"
+  _CBOX_OWN_BUILD_DIR="$DOCSRC"
+  rm -f "$CBOX_DATA_DIR"/.docs-installed-*
+  TARBALL="$BATS_TMPDIR/docs.tar"; rm -f "$TARBALL" "$BATS_TMPDIR/runtime-calls"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { echo "$*" >> "$BATS_TMPDIR/runtime-calls"; cat > "$TARBALL"; }
+}
+
+@test "_cbox_docs_install: README, docs and the note for Claude go in as root; plans stay out" {
+  _docs_install_setup
+  run _cbox_docs_install box1
+  [ "$status" -eq 0 ]
+  [[ "$(cat "$BATS_TMPDIR/runtime-calls")" == "exec -i --user root box1 sh -c "* ]]
+  run tar -tf "$TARBALL"
+  [[ "$output" == *"./README.md"* && "$output" == *"./docs/modes.md"* && "$output" == *"./.claude-note.md"* ]]
+  [[ "$output" != *plans* ]]
+  run tar -xOf "$TARBALL" ./.claude-note.md
+  [[ "$output" == "<!-- cbox"*"/usr/share/doc/claudebox"* ]]
+}
+
+@test "_cbox_docs_install: skips when unchanged, copies again after a change; no docs, nothing" {
+  _docs_install_setup
+  _cbox_docs_install box1
+  _cbox_docs_install box1
+  [ "$(grep -c '^exec ' "$BATS_TMPDIR/runtime-calls")" -eq 1 ]
+  echo "# modes, new" > "$DOCSRC/docs/modes.md"
+  _cbox_docs_install box1
+  [ "$(grep -c '^exec ' "$BATS_TMPDIR/runtime-calls")" -eq 2 ]
+  rm -rf "$DOCSRC/docs"
+  rm -f "$CBOX_DATA_DIR"/.docs-installed-*
+  _cbox_docs_install box1
+  [ "$(grep -c '^exec ' "$BATS_TMPDIR/runtime-calls")" -eq 2 ]
+}
+
+@test "_cbox_docs_install: the container keeps a CLAUDE.md cbox did not write" {
+  _docs_install_setup
+  # Run the container side for real, with its paths moved into a temp root.
+  local root="$BATS_TMPDIR/docs-root"; rm -rf "$root"; mkdir -p "$root/etc/claude-code"
+  echo "company rules" > "$root/etc/claude-code/CLAUDE.md"
+  _fake_runtime() { shift 6; [ "$1" = "-c" ]; sh -c "$(printf '%s' "$2" | sed "s#/usr/share#$root/usr/share#g; s#/etc/#$root/etc/#g")"; }
+  _cbox_docs_install box1
+  [ "$(cat "$root/etc/claude-code/CLAUDE.md")" = "company rules" ]
+  [ "$(cat "$root/usr/share/doc/claudebox/docs/modes.md")" = "# modes" ]
+  rm "$root/etc/claude-code/CLAUDE.md"; rm -f "$CBOX_DATA_DIR"/.docs-installed-*
+  _cbox_docs_install box1
+  grep -q "^<!-- cbox" "$root/etc/claude-code/CLAUDE.md"
+  rm -rf "$root"
+}
+
 @test "_cbox_flux_install: a failed copy is reported and retried next time" {
   _flux_install_setup
   _fake_runtime() { cat >/dev/null; return 1; }

@@ -5539,7 +5539,7 @@ _cbox_bin() {
   [ "${lines[0]}" = "list" ]
   [ "${lines[7]}" = "log" ]
   [ "${lines[8]}" = "SEP" ]
-  [[ "$output" == *$'\nkeepalive\n'* ]]
+  [[ "$output" == *$'\n--keep\n'* ]]
 }
 
 @test "zsh completion (sourced cbox.sh): same candidates" {

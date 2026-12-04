@@ -2,7 +2,7 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
-## Unreleased
+## 2026-12-04
 
 - **Warden:** when an API can't be reached, warden tries the connection once more before giving up, and its error now says why (e.g. the exact TLS error), in the reply and in warden's log.
 

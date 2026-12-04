@@ -7026,6 +7026,10 @@ _cbox_mask_check() {
 #                              CBOX_MEMORY; for several agents in one container
 #   	account = work         the saved Claude account (cbox account) this
 #                              project always uses, whatever cbox account use says
+#   	on-start = scripts/resume.sh
+#                              a script in the project the container runs in the
+#                              background whenever cbox starts it (after you
+#                              allowed it once; see _cbox_on_start)
 #
 #   [warden "storage"]         a resource the project asks warden for; read and
 #   	prefix = my-project    approved by warden (see project_request)
@@ -7041,7 +7045,7 @@ _cbox_project_file() { echo "$PWD/.cbox"; }
 # lowercase (e.g. 8g), "account" with the pinned account. Nothing without a .cbox. [warden "…"] sections are
 # warden's. Fails, saying why on stderr, for a line or value it cannot use.
 _cbox_project_settings() {
-  local file shown line key value p section="" ports=() list=() memory="" account=""
+  local file shown line key value p section="" ports=() list=() memory="" account="" on_start=""
   file=$(_cbox_project_file)
   [[ -f "$file" ]] || return 0
   shown=$(_cbox_shown "$file")
@@ -7094,7 +7098,15 @@ _cbox_project_settings() {
           return 1
         fi
         account="$value" ;;
-      *) echo "⚠  $shown: unknown setting '$key' in [container] ignored (known: ports, memory, account)" >&2 ;;
+      on-start)
+        value="${value#"${value%%[![:space:]]*}"}"; value="${value%"${value##*[![:space:]]}"}"
+        value="${value#./}"
+        if [[ ! "$value" =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]*$ || "/$value/" == */../* ]]; then
+          echo "✖ $shown: on-start = '$value' is not a script in the project — use a path inside it, e.g. scripts/resume.sh" >&2
+          return 1
+        fi
+        on_start="$value" ;;
+      *) echo "⚠  $shown: unknown setting '$key' in [container] ignored (known: ports, memory, account, on-start)" >&2 ;;
     esac
   done <"$file"
   if [[ ${#ports[@]} -gt 0 ]]; then
@@ -7102,6 +7114,7 @@ _cbox_project_settings() {
   fi
   [[ -z "$memory" ]] || echo "memory $memory"
   [[ -z "$account" ]] || echo "account $account"
+  [[ -z "$on_start" ]] || echo "on-start $on_start"
 }
 
 # Prints the account the project's .cbox pins; nothing without one.
@@ -7109,6 +7122,14 @@ _cbox_project_account() {
   local out
   out=$(_cbox_project_settings 2>/dev/null) || return 1
   awk '$1 == "account" { print $2 }' <<<"$out"
+}
+
+# Prints the script the project's .cbox runs at container start (on-start),
+# relative to the project; nothing without one.
+_cbox_project_on_start() {
+  local out
+  out=$(_cbox_project_settings 2>/dev/null) || return 0
+  awk '$1 == "on-start" { print $2 }' <<<"$out"
 }
 
 # Whether $1 is a container memory size cbox accepts: 1g to 64g, or the same
@@ -7645,6 +7666,7 @@ _cbox_clean_running() {
 _cbox_ensure() {
   local name="$1"
   local requested_mode="$2"
+  _CBOX_BOOTED=0
 
   _cbox_system_start
   # Compat, remove after 2026-12-31 (with cmd_upgrade_project): older layouts.
@@ -7658,8 +7680,9 @@ _cbox_ensure() {
     [[ "$requested_mode" == "existing" ]] && requested_mode="normal"
     # Only a new container asks: an existing one was confirmed when created.
     _cbox_folder_check "$PWD" || return 1  # "no" needs no more words
-    _cbox_create "$name" "$requested_mode"
-    return
+    _cbox_create "$name" "$requested_mode" || return 1
+    _CBOX_BOOTED=1
+    return 0
   fi
 
   local actual_mode
@@ -7673,8 +7696,9 @@ _cbox_ensure() {
     if ! _cbox_running "$name" && [[ -t 0 ]]; then
       _cbox_mode_switch_ask "$actual_mode" "$requested_mode" || return 1  # "no" needs no more words
       _cbox_remove "$name"
-      _cbox_create "$name" "$requested_mode"
-      return
+      _cbox_create "$name" "$requested_mode" || return 1
+      _CBOX_BOOTED=1
+      return 0
     fi
     echo "✘ This project has a $actual_mode container; $requested_mode mode needs a new one."
     if _cbox_running "$name"; then
@@ -7692,6 +7716,7 @@ _cbox_ensure() {
     else
       $_CBOX_CMD start "$name" >/dev/null
     fi
+    _CBOX_BOOTED=1
   fi
 }
 
@@ -8172,6 +8197,75 @@ _cbox_cdot_push() {
 
 
 # ---------------------------------------------------------
+# on-start script
+# ---------------------------------------------------------
+
+# Set by _cbox_ensure when it created or started the container: the session
+# then runs the project's on-start script.
+_CBOX_BOOTED=0
+
+# Where the on-start script's output goes in the container (its own disk).
+_CBOX_ON_START_LOG="/home/claude/.local/state/cbox/on-start.log"
+
+# Folder and script pairs the user allowed, one "<folder><TAB><script>" a line.
+# .cbox is writable from inside the container (and comes with a cloned repo):
+# a script runs only after a yes on the host's terminal, again after the
+# setting changes.
+_cbox_on_start_file() {
+  echo "$CBOX_DATA_DIR/on-start-allowed"
+}
+
+# Whether script $2 may run at the start of folder $1's container; asks once
+# (host terminal, default no) and remembers a yes.
+_cbox_on_start_allowed() {
+  local folder="$1" script="$2" answer="" out=/dev/stdout f
+  f=$(_cbox_on_start_file)
+  grep -qxF "$folder"$'\t'"$script" "$f" 2>/dev/null && return 0
+  if [[ ! -t 0 ]]; then
+    echo "⚠  .cbox on-start ($script) did not run: start cbox in a terminal once to allow it" >&2
+    return 1
+  fi
+  _cbox_busy_hold && out=/dev/tty
+  {
+    echo "ℹ  .cbox asks to run $script in the container whenever it starts."
+    printf '   Allow it for this project? [y/N] '
+  } > "$out"
+  read -r answer || answer=""
+  _cbox_busy_release
+  [[ "$answer" == [yY]* ]] || return 1
+  printf '%s\t%s\n' "$folder" "$script" >> "$f"
+}
+
+# Runs the project's on-start script in container $1, detached, with the
+# session's environment (exec arguments $2…, without -it); its output goes to
+# _CBOX_ON_START_LOG. Only after the container was created or started.
+_cbox_on_start() {
+  local name="$1" script a=() x rc=0
+  shift
+  # cbox is a function of the user's shell: the flag must not outlive this start.
+  [[ "$_CBOX_BOOTED" == "1" ]] || return 0
+  _CBOX_BOOTED=0
+  script=$(_cbox_project_on_start)
+  [[ -n "$script" ]] || return 0
+  _cbox_on_start_allowed "$PWD" "$script" || return 0
+  for x in "$@"; do [[ "$x" == "-it" ]] || a+=("$x"); done
+  # shellcheck disable=SC2016  # expanded in the container
+  CLAUDE_CODE_OAUTH_TOKEN="${_CBOX_ACCOUNT_TOKEN:-}" $_CBOX_CMD exec "${a[@]}" "$name" sh -c '
+    mkdir -p "${2%/*}"
+    if [ ! -x "$1" ]; then
+      echo "$(date -u +%FT%TZ) not run: $1 is missing or not executable (chmod +x $1)" >> "$2"; exit 3
+    fi
+    echo "$(date -u +%FT%TZ) start $1" >> "$2"
+    nohup setsid "./$1" >> "$2" 2>&1 < /dev/null &' sh "$script" "$_CBOX_ON_START_LOG" >/dev/null 2>&1 || rc=$?
+  if (( rc == 3 )); then
+    echo "⚠  .cbox on-start did not run: $script is missing or not executable (chmod +x $script)" >&2
+  elif (( rc != 0 )); then
+    echo "⚠  .cbox on-start did not run ($script)" >&2
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------
 # enter container
 # ---------------------------------------------------------
 
@@ -8357,6 +8451,7 @@ _cbox_enter() {
 
   _cbox_git_guard_start "$name" || true
   _cbox_awake_start
+  _cbox_on_start "$name" "${_exec_args[@]}"
   _cbox_session_start "$name"
   _cbox_busy_end
 

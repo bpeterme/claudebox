@@ -3523,6 +3523,110 @@ _memlog_run() {
   [ "$(wc -l < "$t/log/memory.log")" -eq 1 ]
 }
 
+@test "_cbox_project_on_start: a script inside the project; others refused" {
+  mkdir -p "$BATS_TMPDIR/onstart-parse" && cd "$BATS_TMPDIR/onstart-parse"
+  printf '[container]\n\ton-start = ./scripts/resume.sh \n' > .cbox
+  [ "$(_cbox_project_on_start)" = "scripts/resume.sh" ]
+  local bad
+  for bad in /etc/rc ../up.sh a/../../b -x "a b" '$(id)'; do
+    printf '[container]\non-start = %s\n' "$bad" > .cbox
+    run _cbox_project_settings
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"is not a script in the project"* ]]
+  done
+  rm .cbox
+  [ -z "$(_cbox_project_on_start)" ]
+}
+
+# Container $1's on-start in folder onstart-run, exec calls logged to $capture.
+_on_start_fakes() {
+  capture="$BATS_TMPDIR/onstart-calls"
+  rm -f "$capture" "$(_cbox_on_start_file)"
+  mkdir -p "$BATS_TMPDIR/onstart-run" && cd "$BATS_TMPDIR/onstart-run"
+  printf '[container]\non-start = scripts/resume.sh\n' > .cbox
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; return "${FAKE_RC:-0}"; }
+}
+
+@test "_cbox_on_start: only after the container started, and only once allowed" {
+  local capture
+  _on_start_fakes
+  # Container was already running: nothing.
+  _CBOX_BOOTED=0
+  _cbox_on_start box -it -w /Workspace/box -e A=1
+  [ ! -e "$capture" ]
+  # Started, but never allowed, and no terminal to ask on: a note, nothing runs.
+  _CBOX_BOOTED=1
+  run _cbox_on_start box -it -e A=1 </dev/null
+  [[ "$output" == *"on-start (scripts/resume.sh) did not run: start cbox in a terminal once to allow it"* ]]
+  [ ! -e "$capture" ]
+  # Allowed: runs with the session's environment, without a terminal.
+  printf '%s\t%s\n' "$PWD" scripts/resume.sh > "$(_cbox_on_start_file)"
+  _CBOX_BOOTED=1
+  _cbox_on_start box -it -w /Workspace/box -e A=1 </dev/null
+  run cat "$capture"
+  [[ "$output" == $'exec\n-w\n/Workspace/box\n-e\nA=1\nbox\nsh\n-c\n'* ]]
+  [[ "$output" == *$'\nsh\nscripts/resume.sh\n'"$_CBOX_ON_START_LOG" ]]
+  [[ "$output" != *-it* ]]
+  # The start is used up: the next session in the running container runs nothing.
+  [ "$_CBOX_BOOTED" = 0 ]
+  # Allowed for another folder or script only: asks again.
+  printf '%s\t%s\n' "$PWD" other.sh > "$(_cbox_on_start_file)"
+  rm -f "$capture"; _CBOX_BOOTED=1
+  run _cbox_on_start box -e A=1 </dev/null
+  [[ "$output" == *"did not run"* ]]
+  [ ! -e "$capture" ]
+}
+
+@test "_cbox_on_start: says when the script is missing or not executable" {
+  local capture
+  _on_start_fakes
+  printf '%s\t%s\n' "$PWD" scripts/resume.sh > "$(_cbox_on_start_file)"
+  _CBOX_BOOTED=1
+  FAKE_RC=3 run _cbox_on_start box -e A=1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"scripts/resume.sh is missing or not executable (chmod +x scripts/resume.sh)"* ]]
+}
+
+@test "_cbox_on_start: in a terminal, asks once; default no; a yes is remembered" {
+  mkdir -p "$BATS_TMPDIR/onstart-ask" && cd "$BATS_TMPDIR/onstart-ask"
+  rm -f "$CBOX_DATA_DIR/on-start-allowed"
+  cat > "$BATS_TMPDIR/onstart-ask.sh" <<SH
+export HOME="$HOME" CBOX_DATA_DIR="$CBOX_DATA_DIR"
+source "$CBOX_SH"
+_cbox_busy_hold() { return 1; }
+cd "$BATS_TMPDIR/onstart-ask"
+_cbox_on_start_allowed "\$PWD" scripts/resume.sh && echo YES || echo NO
+SH
+  run _in_pty "$BATS_TMPDIR/onstart-ask.sh" $'\n'
+  [[ "$output" == *".cbox asks to run scripts/resume.sh in the container whenever it starts."* ]]
+  [[ "$output" == *"Allow it for this project? [y/N]"* ]]
+  [[ "$output" == *NO* ]]
+  [ ! -s "$CBOX_DATA_DIR/on-start-allowed" ]
+  run _in_pty "$BATS_TMPDIR/onstart-ask.sh" $'y\n'
+  [[ "$output" == *YES* ]]
+  run _cbox_on_start_allowed "$BATS_TMPDIR/onstart-ask" scripts/resume.sh </dev/null
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "_cbox_ensure: marks a created or started container for on-start, not a running one" {
+  _cbox_system_start() { :; }
+  _cbox_project_check() { return 0; }
+  _cbox_folder_check() { return 0; }
+  _cbox_create() { :; }
+  _cbox_mode() { echo normal; }
+  _CBOX_CMD=true
+  cd "$BATS_TMPDIR"
+  _cbox_exists() { return 1; }
+  _CBOX_BOOTED=0; _cbox_ensure box normal; [ "$_CBOX_BOOTED" = 1 ]
+  _cbox_exists() { return 0; }
+  _cbox_running() { return 1; }
+  _CBOX_BOOTED=0; _cbox_ensure box normal; [ "$_CBOX_BOOTED" = 1 ]
+  _cbox_running() { return 0; }
+  _CBOX_BOOTED=1; _cbox_ensure box normal; [ "$_CBOX_BOOTED" = 0 ]
+}
+
 @test "memory log: missing cgroup files give ? rather than errors" {
   local t; t=$(_memlog_fakes)
   rm -f "$t/cg/"*
@@ -6155,7 +6259,7 @@ SH
   printf '[container]\ncolour = blue\nports = 3000\n' > .cbox
   run _cbox_project_ports
   [ "$status" -eq 0 ]
-  [[ "$output" == *"unknown setting 'colour' in [container] ignored (known: ports, memory, account)"* ]]
+  [[ "$output" == *"unknown setting 'colour' in [container] ignored (known: ports, memory, account, on-start)"* ]]
   [[ "$output" == *"3000"* ]]
 }
 

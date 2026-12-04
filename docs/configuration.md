@@ -51,6 +51,7 @@ A project's claudebox settings live in one file, `.cbox`, in the project folder 
 [container]                  # applied when the container is created (cbox reset)
 	ports  = 47821 3000
 	memory = 8g
+	on-start = scripts/resume.sh
 
 [warden "storage"]           # a resource this project asks warden for
 	prefix = my-project      # (you approve it once; again after a change here)
@@ -78,6 +79,13 @@ The format is git's config format, so tools can write it too, e.g. `git config -
 **Memory log:** from its start, every container writes one line a minute to `~/.local/state/cbox/memory.log`: free memory, use and limit, swap, the kernel's out-of-memory kills so far, and the 5 programs using the most memory. A line starting `OOM:` marks a kill. Each line goes straight to disk, so after a crash the last minute is still there; ask the agent to read it. At 2.5 MB it moves to `memory.log.1` (at most 5 MB, about three weeks). It lives on the container's own disk: `cbox reset` deletes it.
 
 Both reach a container when it is created: `cbox reset`.
+
+**On start** (`[container] on-start`): a script in the project that runs in the background whenever cbox starts the container: when it is created, or started again after it stopped or its VM crashed. Not when you join a running container. Use it to resume a project's own background jobs.
+
+- **You allow it once:** the first time, cbox asks on your terminal; again when the setting points to another script. The container and a cloned repo can both write `.cbox`, so nothing runs without that yes.
+- **How it runs:** in the project folder, as the agent's user, with the session's environment; it keeps running after the session's start. Its output goes to `~/.local/state/cbox/on-start.log` in the container.
+- **Only when cbox starts:** after a crash, nothing runs until you start `cbox` in the project again. The container stops when its last session ends (unless `cbox --keep`), and the script with it.
+- The script must be executable (`chmod +x`); cbox says so if it isn't.
 
 <!-- Compat, remove after 2026-12-31 (with cmd_upgrade_project) -->
 **Older layouts:** projects with a `.warden` file, or a `.cbox` without `[container]`, are offered a one-time update at the next `cbox` start. It moves everything into the new `.cbox` and keeps an existing warden approval; commit the result.

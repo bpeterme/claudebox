@@ -3246,7 +3246,7 @@ _cbox_whatsapp_server_py() {
 #                                  ├─ knows its container from the host (an
 #                                  │  argument the relay passes), never from it
 #                                  └─ $CBOX_WARDEN_DIR/mail/groups/<group>/
-#                                       members/<container>.json
+#                                       members/<container>.json  (its host folder)
 #                                       threads/<id>/thread.json, NNNN-<from>.md
 #                                       read/<container>.json
 #
@@ -3267,6 +3267,7 @@ MAIL_PER_HOUR = 60           # messages one project may send in an hour, per gro
 MAIL_WAIT_DEFAULT = 10       # minutes
 MAIL_WAIT_MAX = 30
 MAIL_SUBJECT_MAX = 80
+MAIL_REPOS_MAX = 50          # repos listed for one member's folder
 MAIL_BOX_RE = re.compile(r"^[^/\x00-\x1f.][^/\x00-\x1f]{0,127}$")
 MAIL_THREAD_RE = re.compile(r"^[0-9]{8}-[a-z0-9-]{1,48}$")
 MAIL_SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")  # a Claude Code session id (cbox/watch)
@@ -3286,7 +3287,7 @@ MAIL_TOOLS = [
                     "in one with `thread`. Then call mail_wait to get the answer.",
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string", "description": "The message (Markdown, up to 64 KB)"},
-         "to": {"type": "string", "description": "New thread: the project to write to (see mail_peers)"},
+         "to": {"type": "string", "description": "New thread: the project to write to, or a repo inside one (see mail_peers)"},
          "subject": {"type": "string", "description": "New thread: a few words on what it is about"},
          "thread": {"type": "string", "description": "Reply: the thread id"}},
          "required": ["text"]}},
@@ -3339,14 +3340,56 @@ def mail_groups(d):
     return sorted(os.listdir(g)) if os.path.isdir(g) else []
 
 
-def mail_join(d, group, box):
-    """Records box as a member of group (at each session start that grants it)."""
-    mail_save(mail_dir(d, group, "members", f"{box}.json"), json.dumps({"since": mail_stamp()}) + "\n")
+def mail_join(d, group, box, folder=None):
+    """Records box as a member of group (at each session start that grants it), with its host folder."""
+    data = {"since": mail_stamp()}
+    if folder:
+        data["folder"] = folder
+    mail_save(mail_dir(d, group, "members", f"{box}.json"), json.dumps(data, ensure_ascii=False) + "\n")
 
 
 def mail_members(d, group):
     m = mail_dir(d, group, "members")
     return sorted(f[:-5] for f in os.listdir(m) if f.endswith(".json")) if os.path.isdir(m) else []
+
+
+def mail_repos(d, group, box):
+    """The git repos one level inside box's host folder: a folder that holds several apps
+    (companyon-apps with claudebox, flux, …) answers to their names too. Symlinks do not count."""
+    folder = mail_load(mail_dir(d, group, "members", f"{box}.json"), {}).get("folder")
+    if not isinstance(folder, str) or not os.path.isdir(folder):
+        return []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    repos = []
+    for n in sorted(names):
+        sub = os.path.join(folder, n)
+        if MAIL_BOX_RE.match(n) and not os.path.islink(sub) and os.path.isdir(sub) \
+                and os.path.lexists(os.path.join(sub, ".git")):
+            repos.append(mail_clean(n))
+    return repos[:MAIL_REPOS_MAX]
+
+
+def mail_resolve(d, group, box, to):
+    """The member to writes to: a member's own name, or else the one other member
+    whose folder holds a git repo of that name (case does not matter there)."""
+    members = mail_members(d, group)
+    if isinstance(to, str) and to != box and to in members:
+        return to
+    if isinstance(to, str) and to.strip():
+        want = to.strip().lower()
+        holders = [m for m in members if m != box and
+                   (m.lower() == want or want in (r.lower() for r in mail_repos(d, group, m)))]
+        if len(holders) == 1:
+            return holders[0]
+        if holders:
+            raise LookupError(f"'{to}' is inside more than one project: {', '.join(holders)} — write to one of them by name")
+    others = [m for m in members if m != box]
+    known = "; ".join(m + (f" (contains: {', '.join(r)})" if (r := mail_repos(d, group, m)) else "")
+                      for m in others) or "none yet"
+    raise LookupError(f"'{to}' is not in mail group '{group}' — projects: {known}")
 
 
 def mail_live(d, group, box):
@@ -3478,7 +3521,12 @@ def mail_peers(d, group, box):
         return (f"You are {box}. No other project is in mail group '{group}' yet: a project joins when its "
                 f"approved .cbox has [warden \"{group}\"] and it starts a cbox session.")
     lines = [f"You are {box}. Projects in mail group '{group}':"]
-    lines += [f"- {m} ({'cbox session open' if mail_live(d, group, m) else 'no cbox session open'})" for m in others]
+    for m in others:
+        state = 'cbox session open' if mail_live(d, group, m) else 'no cbox session open'
+        repos = mail_repos(d, group, m)
+        lines.append(f"- {m} ({state}" + (f"; contains: {', '.join(repos)}" if repos else "") + ")")
+    if any(mail_repos(d, group, m) for m in others):
+        lines.append("Write to a repo by its name: it reaches the project that contains it.")
     return "\n".join(lines)
 
 
@@ -3492,6 +3540,7 @@ def mail_send(d, group, box, args):
     if mail_sent_last_hour(d, group, box) >= MAIL_PER_HOUR:
         raise LookupError(f"{box} sent {MAIL_PER_HOUR} messages in the last hour — wait before sending more")
     tid = args.get("thread")
+    tid_given = bool(tid)
     if tid:
         meta = mail_meta(d, group, tid)
         if not meta or box not in meta["between"]:
@@ -3501,9 +3550,7 @@ def mail_send(d, group, box, args):
             raise LookupError(f"thread {tid} is paused after {meta.get('limit', MAIL_PAUSE_EVERY)} messages. "
                               f"Tell the user; they can let it go on with: cbox warden mail resume {tid}")
     else:
-        to, subject = args.get("to"), args.get("subject")
-        if not isinstance(to, str) or to == box or to not in mail_members(d, group):
-            raise LookupError(f"'{to}' is not in mail group '{group}' — see mail_peers")
+        to, subject = mail_resolve(d, group, box, args.get("to")), args.get("subject")
         if not isinstance(subject, str) or not mail_clean(subject).strip():
             raise LookupError("a new thread needs a subject")
         tid = mail_new_thread(d, group, box, to, " ".join(mail_clean(subject).split())[:MAIL_SUBJECT_MAX])
@@ -3511,7 +3558,9 @@ def mail_send(d, group, box, args):
     note = "" if mail_live(d, group, to) else (
         f" {to} has no cbox session open; it sees the message when one starts, unless the last cbox "
         "session on this computer closes first (that deletes all mail).")
-    return f"Sent to {to} as #{n} in thread {tid}.{note} To get the answer: mail_wait with thread \"{tid}\"."
+    asked = args.get("to") if not tid_given else None
+    via = f" (it contains {mail_clean(asked.strip())})" if isinstance(asked, str) and asked.strip().lower() != to.lower() else ""
+    return f"Sent to {to}{via} as #{n} in thread {tid}.{note} To get the answer: mail_wait with thread \"{tid}\"."
 
 
 def mail_read(d, group, box, args):
@@ -4522,12 +4571,12 @@ def wa_session(d, names, resources, interactive):
     return {n: {"command": "python3", "args": ["-I", server, resources[n]["list"]]} for n in names}
 
 
-def mail_session(d, box, names):
+def mail_session(d, box, names, folder=None):
     """The mail servers the container's MCP relay runs; box joins each group.
     The relay passes box to the server: the container never names itself."""
     server = os.path.join(d, "mail", "server.py")
     for n in names:
-        mail_join(d, n, box)
+        mail_join(d, n, box, folder)
     return {n: {"command": "python3", "args": ["-I", server, d, n, box]} for n in names}
 
 
@@ -4735,7 +4784,7 @@ def cmd_session(d, box, project, base_url, interactive):
     wa = [n for n in sorted(granted) if resources[n].get("type") == "whatsapp"]
     # Mail groups: a host server per group, also run by the relay.
     mail = [n for n in sorted(granted) if resources[n].get("type") == "mail"]
-    relay_session(d, box, dict(wa_session(d, wa, resources, interactive == "1"), **mail_session(d, box, mail)))
+    relay_session(d, box, dict(wa_session(d, wa, resources, interactive == "1"), **mail_session(d, box, mail, project)))
     mcp.update({n: None for n in wa + mail})
     if wa:
         print("WARDEN_WHATSAPP=" + ",".join(wa))  # names only, for cbox-whatsapp in the container

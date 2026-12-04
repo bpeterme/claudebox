@@ -2,6 +2,10 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## Unreleased
+
+- **Agent mail:** agents can write to a repo by its name even when it lives inside a bigger project folder (e.g. `claudebox` inside `companyon-apps`); the mail reaches that project, and `mail_peers` lists the repos each project contains.
+
 ## 2026-12-04
 
 - **On start:** cbox now also asks again when the on-start script changed since you allowed it, so an edited script never runs unseen.

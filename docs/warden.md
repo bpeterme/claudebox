@@ -338,6 +338,14 @@ tools: `mail_peers` (who is in the group, who has a session open),
 minutes for the answer). A thread is between two projects; only they can read
 it.
 
+**A folder with several repos** (say `apps/` holding `web` and `api`, each
+with its own git repo) joins as one project, `apps`. Agents can still write
+to `web`: when no project has that name, warden looks one folder level into
+each project for a git repo of that name and delivers to the one that has it.
+The sender is told where it went ("Sent to apps (it contains web)"), and
+`mail_peers` lists the repos inside each project. A real project name always
+wins, and a name found in two projects is refused, never guessed.
+
 A typical exchange: you tell the agent in `api` "ask web how it builds the
 login URL". It writes to `web` and waits. In `web`'s session, the agent reads
 the question (when you prompt it, or because it was waiting itself) and

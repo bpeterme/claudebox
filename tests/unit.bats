@@ -851,6 +851,34 @@ except OSError as e:
   [ "${lines[1]}" = "4 SSLError: [SSL: SSLV3_ALERT_HANDSHAKE_FAILURE] sslv3 alert handshake failure" ]
 }
 
+@test "warden: after a failed TLS handshake, the retry offers only classic key exchange and says so" {
+  run python3 -c "exec(open('$(_warden_lib)').read())
+from urllib.parse import urlsplit
+seen, notes, groups = [], [], []
+ssl.SSLContext.set_groups = lambda self, g: groups.append(g)
+def connect(self):
+    seen.append(self._context)
+    if len(seen) == 1:
+        raise ssl.SSLError(1, '[SSL: TLSV1_ALERT_DECODE_ERROR] tlsv1 alert decode error')
+http.client.HTTPSConnection.connect = connect
+upstream_conn(urlsplit('https://upstream.example'), 5, notes.append)
+print(len(seen), seen[0] is not seen[1], groups)
+print(notes[0])
+# A refused TCP connect is retried as is: nothing about TLS to change.
+seen.clear(); groups.clear()
+def refuse(self):
+    seen.append(1)
+    raise ConnectionRefusedError(61, 'Connection refused')
+http.client.HTTPSConnection.connect = refuse
+try:
+    upstream_conn(urlsplit('https://upstream.example'), 5)
+except OSError:
+    print(len(seen), groups)"
+  [ "${lines[0]}" = "2 True ['X25519:P-256:P-384']" ]
+  [ "${lines[1]}" = "upstream.example: TLS handshake failed (SSLError: [SSL: TLSV1_ALERT_DECODE_ERROR] tlsv1 alert decode error), retrying with classic key exchange" ]
+  [ "${lines[2]}" = "2 []" ]
+}
+
 @test "warden: the secret never appears in the broker log" {
   _warden_setup
   url=$(_warden_url)

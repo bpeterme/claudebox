@@ -4853,6 +4853,28 @@ def log_line(d, text):
         f.write(f"{stamp} {text}\n")
 
 
+def error_text(e):
+    """Error class and its message (e.g. the SSL alert), so a failure can be told apart."""
+    text = " ".join(str(e).split())[:200]
+    return f"{e.__class__.__name__}: {text}" if text else e.__class__.__name__
+
+
+def upstream_conn(up, timeout):
+    """A connected upstream connection. A failed connect (TCP or TLS handshake)
+    is tried once more on a fresh connection: nothing of the request has been
+    sent yet, so this is safe for every method."""
+    cls = http.client.HTTPSConnection if up.scheme == "https" else http.client.HTTPConnection
+    for attempt in (1, 2):
+        conn = cls(up.netloc, timeout=timeout)
+        try:
+            conn.connect()
+            return conn
+        except OSError:
+            conn.close()
+            if attempt == 2:
+                raise
+
+
 def find_session(d, token):
     s = paths(d)["sessions"]
     for f in os.listdir(s) if os.path.isdir(s) else []:
@@ -5011,8 +5033,10 @@ class Broker(http.server.BaseHTTPRequestHandler):
             headers, query = apply_auth(r, headers, parse_qsl(split.query, keep_blank_values=True), secret)
             target = up.path.rstrip("/") + rest + (("?" + urlencode(query)) if query else "")
             headers["Host"] = up.netloc
-        conn_cls = http.client.HTTPSConnection if up.scheme == "https" else http.client.HTTPConnection
-        conn = conn_cls(up.netloc, timeout=600)
+        try:
+            conn = upstream_conn(up, 600)
+        except OSError as e:
+            return self.fail(502, f"upstream {up.netloc} unreachable: {error_text(e)}", who)
         try:
             # Bodies are streamed; without Content-Length, http.client sends them chunked.
             has_body = "Content-Length" in self.headers or "chunked" in self.headers.get("Transfer-Encoding", "").lower()
@@ -5020,7 +5044,7 @@ class Broker(http.server.BaseHTTPRequestHandler):
             resp = conn.getresponse()
         except (OSError, http.client.HTTPException) as e:
             conn.close()
-            return self.fail(502, f"upstream {up.netloc} unreachable: {e.__class__.__name__}", who)
+            return self.fail(502, f"upstream {up.netloc} unreachable: {error_text(e)}", who)
         log_line(self.d, f"{who} {self.command} {name}{rest[:120]} -> {resp.status}")
         self.send_response(resp.status)
         length = resp.getheader("Content-Length")
@@ -5910,12 +5934,12 @@ def cmd_test(d, name):
         target = up.path.rstrip("/") + path.strip() + (("?" + urlencode(query)) if query else "")
     if body:
         headers.update({"Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
-    conn = (http.client.HTTPSConnection if up.scheme == "https" else http.client.HTTPConnection)(up.netloc, timeout=30)
     try:
+        conn = upstream_conn(up, 30)
         conn.request(method.upper(), target, body=body, headers=headers)
         status = conn.getresponse().status
     except (OSError, http.client.HTTPException) as e:
-        err(f"✖ {name}: {up.netloc} unreachable ({e.__class__.__name__})")
+        err(f"✖ {name}: {up.netloc} unreachable ({error_text(e)})")
         sys.exit(1)
     print(f"{'✔' if status < 400 else '✖'} {name}: {method.upper()} {path.strip()} → HTTP {status}")
     sys.exit(0 if status < 400 else 1)

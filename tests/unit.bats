@@ -801,6 +801,38 @@ INI
   [ "$got" = "403 403 403 403 403 403 403 403 " ]
 }
 
+@test "warden: an unreachable upstream answers 502 with the error text, in the reply and the log" {
+  _warden_setup
+  printf '[dead]\nupstream = http://127.0.0.1:1\nauth = bearer\nsecret = cbox.warden.dead\n' >> "$CBOX_WARDEN_DIR/resources"
+  url=$(_warden_url)
+  run curl -s -w ' %{http_code}' "$url/dead/models"
+  log=$(cat "$CBOX_WARDEN_DIR/broker.log")
+  _warden_teardown
+  [[ "$output" == *'upstream 127.0.0.1:1 unreachable: ConnectionRefusedError: '*'refused'*' 502' ]]
+  [[ "$log" == *'dead/models -> 502 upstream 127.0.0.1:1 unreachable: ConnectionRefusedError: '* ]]
+}
+
+@test "warden: a failed TLS handshake is tried once more on a fresh connection" {
+  run python3 -c "exec(open('$(_warden_lib)').read())
+import ssl
+from urllib.parse import urlsplit
+calls = []
+def connect(self):
+    calls.append(id(self))
+    if len(calls) in (1, 3, 4):
+        raise ssl.SSLError(1, '[SSL: SSLV3_ALERT_HANDSHAKE_FAILURE] sslv3 alert handshake failure')
+http.client.HTTPConnection.connect = connect
+up = urlsplit('http://upstream.example')
+conn = upstream_conn(up, 5)
+print(len(calls), len(set(calls)))
+try:
+    upstream_conn(up, 5)
+except OSError as e:
+    print(len(calls), error_text(e))"
+  [ "${lines[0]}" = "2 2" ]
+  [ "${lines[1]}" = "4 SSLError: [SSL: SSLV3_ALERT_HANDSHAKE_FAILURE] sslv3 alert handshake failure" ]
+}
+
 @test "warden: the secret never appears in the broker log" {
   _warden_setup
   url=$(_warden_url)

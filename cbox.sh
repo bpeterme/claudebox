@@ -7196,6 +7196,64 @@ _cbox_low_memory_note() {
   printf '%s' "_f=\$(awk '/MemAvailable/ { print int(\$2 / 1024) }' /proc/meminfo 2>/dev/null); (( _f > 0 && _f < $_CBOX_LOW_MEMORY_MB )) && print -r -- \"⚠  Only \$_f MB of memory free in this container; a Claude session needs about 400 MB. Close a session, or give the project more: [container] memory = 8g in .cbox, then cbox reset\"; unset _f"
 }
 
+# A memory size cbox accepts (_cbox_memory_ok) in megabytes; nothing otherwise.
+_cbox_memory_mb() {
+  [[ "$1" =~ ^([0-9]{1,6})([gGmM])$ ]] || return 0
+  local n=$((10#${BASH_REMATCH[1]}))
+  case "${BASH_REMATCH[2]}" in
+    g|G) echo $((n * 1024)) ;;
+    *)   echo "$n" ;;
+  esac
+}
+
+# The CPUs a new container of mode $1 gets: safe 2, Apple's runtime its default
+# 4, Docker all of its VM's. Nothing when Docker doesn't say.
+_cbox_container_cpus() {
+  if [[ "$1" == "safe" ]]; then echo 2; return 0; fi
+  if [[ "$_CBOX_RUNTIME" == "apple" ]]; then echo 4; return 0; fi
+  local n
+  n=$($_CBOX_CMD info --format '{{.NCPU}}' 2>/dev/null) || return 0
+  [[ "$n" =~ ^[0-9]+$ ]] && echo "$n"
+  return 0
+}
+
+# Where the memory log lives in the container: on its own disk, so it outlasts
+# a crash of the container's VM (not a cbox reset).
+_CBOX_MEMLOG="/home/claude/.local/state/cbox/memory.log"
+
+# sh code that runs next to the container's PID 1 command from its start: one
+# line a minute with free memory, the container's use and limit, swap in use,
+# the kernel's out-of-memory kills so far, and the 5 programs using the most
+# memory (summed per name, with their count). A line "OOM: …" when the kernel
+# killed a process since the last one. At 2.5 MB the log moves to memory.log.1
+# (at most 5 MB, about three weeks). Each line is flushed to disk: after a
+# crash the last minute is there. The CBOX_MEMLOG_* variables are for tests.
+# shellcheck disable=SC2016  # expanded in the container
+_CBOX_MEMLOG_SH='f="${CBOX_MEMLOG_FILE:-'"$_CBOX_MEMLOG"'}"; p="${CBOX_MEMLOG_PROC:-/proc}"
+c="${CBOX_MEMLOG_CGROUP:-/sys/fs/cgroup}"; last=""; i=0
+mkdir -p "${f%/*}" || exit 0
+echo "$(date -u +%FT%TZ) container started" >> "$f"
+while :; do
+  if [ "$(wc -c < "$f" 2>/dev/null || echo 0)" -gt 2500000 ]; then mv -f "$f" "$f.1"; fi
+  t=$(date -u +%FT%TZ)
+  k=$(awk '"'"'$1 == "oom_kill" { print $2 }'"'"' "$c/memory.events" 2>/dev/null)
+  if [ -n "$last" ] && [ -n "$k" ] && [ "$k" -gt "$last" ]; then
+    echo "$t OOM: memory full, the kernel killed $((k - last)) process(es)" >> "$f"
+  fi
+  last="$k"
+  m=$(awk '"'"'/^MemAvailable:/ { a = $2 } /^SwapTotal:/ { st = $2 } /^SwapFree:/ { sf = $2 }
+    END { printf "free=%dM swap=%dM", a / 1024, (st - sf) / 1024 }'"'"' "$p/meminfo" 2>/dev/null)
+  u=$(cat "$c/memory.current" 2>/dev/null); x=$(cat "$c/memory.max" 2>/dev/null)
+  [ -n "$u" ] && u="$((u / 1048576))M"
+  case "$x" in ""|max) ;; *) x="$((x / 1048576))M" ;; esac
+  top=$(cat "$p"/[0-9]*/status 2>/dev/null | awk '"'"'/^Name:/ { n = $2 } /^VmRSS:/ { s[n] += $2; c[n]++ }
+    END { for (n in s) printf "%d %s(%d):%dM\n", s[n], n, c[n], s[n] / 1024 }'"'"' | sort -rn | head -n 5 | cut -d" " -f2 | paste -s -d, -)
+  echo "$t $m used=${u:-?}/${x:-?} oom_kills=${k:-?} top=$top" >> "$f"
+  sync "$f" 2>/dev/null
+  i=$((i + 1)); [ "$i" = "${CBOX_MEMLOG_LINES:-0}" ] && break
+  sleep "${CBOX_MEMLOG_INTERVAL:-60}"
+done'
+
 # The dockerfile in CBOX_BUILD_DIR, if that one starts with `FROM claudebox`:
 # it holds only the user's own additions to claudebox's image.
 _cbox_additions_dockerfile() {
@@ -7325,6 +7383,13 @@ _cbox_create() {
     --memory="$_memory"
     --label "cbox.memory=$_memory"
   )
+  # The container's size, for projects that start many agents or jobs: inside,
+  # /proc and nproc may show the VM, not the limits.
+  local _mb _cpus
+  _mb=$(_cbox_memory_mb "$_memory")
+  _cpus=$(_cbox_container_cpus "$mode")
+  [[ -n "$_mb" ]] && args+=(-e "CBOX_MEMORY_MB=$_mb")
+  [[ -n "$_cpus" ]] && args+=(-e "CBOX_CPUS=$_cpus")
   # The pin is the container's from now on: .cbox is writable from inside,
   # a change there takes effect only through cbox reset (as ports do).
 
@@ -7517,12 +7582,13 @@ _cbox_create() {
   # PID 1 is the runtime's own init (--init; Docker: tini): it collects every
   # finished process whose parent is gone, and passes `stop` on. Without one,
   # finished processes piled up until the process limit stopped the container.
-  # The command itself only has to keep the container running.
+  # The command itself only has to keep the container running; next to it runs
+  # the memory log (_CBOX_MEMLOG_SH), from every start of the container.
   args+=(
     --init
     --label "cbox.init=runtime"
     "$CBOX_IMAGE"
-    tail -f /dev/null
+    sh -c "($_CBOX_MEMLOG_SH) >/dev/null 2>&1 & exec tail -f /dev/null"
   )
 
   # The runtime's progress steps and the container id it prints are noise

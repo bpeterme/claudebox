@@ -74,6 +74,20 @@ _mounts_rw() {
   (( SECONDS - t0 < 5 ))
 }
 
+@test "the container knows its size and logs its memory from the start" {
+  _cbox_create "$TEST_NAME" "normal"
+  run docker exec "$TEST_NAME" sh -c 'echo "$CBOX_MEMORY_MB $CBOX_CPUS"'
+  [[ "$output" =~ ^[0-9]+\ [0-9]+$ ]]
+  local i
+  for i in 1 2 3 4 5; do
+    docker exec "$TEST_NAME" grep -q ' top=' /home/claude/.local/state/cbox/memory.log 2>/dev/null && break
+    sleep 1
+  done
+  run docker exec "$TEST_NAME" cat /home/claude/.local/state/cbox/memory.log
+  [[ "${lines[0]}" == *"Z container started" ]]
+  [[ "${lines[1]}" =~ Z\ free=[0-9]+M\ swap=[0-9]+M\ used=[0-9]+M/.*\ oom_kills=[0-9?]+\ top=.*tail ]]
+}
+
 # ---------------------------------------------------------------------------
 # mounts — normal mode
 # ---------------------------------------------------------------------------

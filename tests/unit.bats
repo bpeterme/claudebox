@@ -3424,8 +3424,112 @@ print(sorted(set(g.values())), g.get(hub), lab in g)" "$CBOX_WARDEN_DIR" "$(_fak
     run cat "$capture"
     [[ "$output" == *$'\n--init\n'* ]]
     [[ "$output" == *$'\n--label\ncbox.init=runtime\n'* ]]
-    [[ "$output" == *$'\n'"$CBOX_IMAGE"$'\ntail\n-f\n/dev/null' ]]
+    [[ "$output" == *$'\n'"$CBOX_IMAGE"$'\nsh\n-c\n('* ]]
+    [[ "$output" == *$') >/dev/null 2>&1 & exec tail -f /dev/null' ]]
   done
+}
+
+# ---------------------------------------------------------------------------
+# container size and memory log
+# ---------------------------------------------------------------------------
+
+@test "_cbox_memory_mb: sizes in megabytes; nothing for others" {
+  [ "$(_cbox_memory_mb 8g)" = "8192" ]
+  [ "$(_cbox_memory_mb 4G)" = "4096" ]
+  [ "$(_cbox_memory_mb 1536m)" = "1536" ]
+  [ -z "$(_cbox_memory_mb 8gb)" ]
+  [ -z "$(_cbox_memory_mb abc)" ]
+}
+
+@test "_cbox_create: tells the container its memory and CPUs (CBOX_MEMORY_MB, CBOX_CPUS)" {
+  local capture="$BATS_TMPDIR/create-size-args"
+  mkdir -p "$BATS_TMPDIR/size" && cd "$BATS_TMPDIR/size"
+  printf '[container]\nmemory = 8g\n' > .cbox
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() {
+    [[ "$1" == "info" ]] && { echo 12; return 0; }
+    printf '%s\n' "$@" >> "$capture"
+  }
+  local runtime mode want
+  for runtime in docker apple; do
+    for mode in normal safe; do
+      _CBOX_RUNTIME=$runtime
+      rm -f "$capture"; _cbox_create "cbox-unit-size" "$mode"
+      run cat "$capture"
+      [[ "$output" == *$'\n-e\nCBOX_MEMORY_MB=8192\n'* ]]
+      want=2
+      [[ "$mode" == "normal" && "$runtime" == "docker" ]] && want=12
+      [[ "$mode" == "normal" && "$runtime" == "apple" ]] && want=4
+      [[ "$output" == *$'\n-e\nCBOX_CPUS='"$want"$'\n'* ]]
+    done
+  done
+  # Docker that doesn't answer: no CBOX_CPUS rather than a wrong one.
+  _CBOX_RUNTIME=docker
+  _fake_runtime() { [[ "$1" == "info" ]] && return 1; printf '%s\n' "$@" >> "$capture"; }
+  rm -f "$capture"; _cbox_create "cbox-unit-size" normal
+  run cat "$capture"
+  [[ "$output" != *CBOX_CPUS* ]]
+}
+
+# A fake /proc and cgroup for _CBOX_MEMLOG_SH; prints the folder.
+_memlog_fakes() {
+  local t="$BATS_TMPDIR/memlog"
+  rm -rf "$t"; mkdir -p "$t/proc/1" "$t/proc/2" "$t/proc/3" "$t/proc/4" "$t/cg" "$t/bin"
+  printf 'MemTotal: 4000000 kB\nMemAvailable: 819200 kB\nSwapTotal: 1048576 kB\nSwapFree: 524288 kB\n' > "$t/proc/meminfo"
+  printf 'Name:\tclaude\nVmRSS:\t409600 kB\n' > "$t/proc/1/status"
+  printf 'Name:\tclaude\nVmRSS:\t204800 kB\n' > "$t/proc/2/status"
+  printf 'Name:\tpython3\nVmRSS:\t102400 kB\n' > "$t/proc/3/status"
+  printf 'Name:\tkthreadd\n' > "$t/proc/4/status"
+  echo 3221225472 > "$t/cg/memory.current"
+  echo 4294967296 > "$t/cg/memory.max"
+  printf 'oom 1\noom_kill 1\n' > "$t/cg/memory.events"
+  echo "$t"
+}
+
+_memlog_run() {
+  local t="$1" lines="$2"
+  PATH="$t/bin:$PATH" CBOX_MEMLOG_FILE="$t/log/memory.log" CBOX_MEMLOG_PROC="$t/proc" \
+    CBOX_MEMLOG_CGROUP="$t/cg" CBOX_MEMLOG_LINES="$lines" sh -c "$_CBOX_MEMLOG_SH"
+}
+
+@test "memory log: one line a minute with memory, limit, swap, OOM kills and top programs" {
+  local t; t=$(_memlog_fakes)
+  _memlog_run "$t" 1
+  run cat "$t/log/memory.log"
+  [ "${#lines[@]}" -eq 2 ]
+  [[ "${lines[0]}" =~ ^20[0-9-]+T[0-9:]+Z\ container\ started$ ]]
+  [[ "${lines[1]}" == *"Z free=800M swap=512M used=3072M/4096M oom_kills=1 top=claude(2):600M,python3(1):100M" ]]
+}
+
+@test "memory log: an OOM line when the kernel killed since the last line" {
+  local t; t=$(_memlog_fakes)
+  # The minute's wait is where the kernel strikes.
+  printf '#!/bin/sh\nprintf "oom 3\\noom_kill 3\\n" > "%s/cg/memory.events"\n' "$t" > "$t/bin/sleep"
+  chmod +x "$t/bin/sleep"
+  _memlog_run "$t" 2
+  run cat "$t/log/memory.log"
+  [ "${#lines[@]}" -eq 4 ]
+  [[ "${lines[2]}" == *"Z OOM: memory full, the kernel killed 2 process(es)" ]]
+  [[ "${lines[3]}" == *" oom_kills=3 "* ]]
+}
+
+@test "memory log: moves the log aside at 2.5 MB, keeps one old log" {
+  local t; t=$(_memlog_fakes)
+  mkdir -p "$t/log"
+  head -c 2600000 /dev/zero > "$t/log/memory.log"
+  echo old > "$t/log/memory.log.1"
+  _memlog_run "$t" 1
+  [ "$(wc -c < "$t/log/memory.log.1")" -ge 2600000 ]
+  [ "$(wc -l < "$t/log/memory.log")" -eq 1 ]
+}
+
+@test "memory log: missing cgroup files give ? rather than errors" {
+  local t; t=$(_memlog_fakes)
+  rm -f "$t/cg/"*
+  run _memlog_run "$t" 1
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [[ "$(tail -n 1 "$t/log/memory.log")" == *" used=?/? oom_kills=? top="* ]]
 }
 
 @test "_cbox_create: labels its folder without replacing the cbox label (prune, list)" {

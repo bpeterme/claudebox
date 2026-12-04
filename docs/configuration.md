@@ -70,5 +70,14 @@ The format is git's config format, so tools can write it too, e.g. `git config -
 
 **Memory** (`[container] memory`): more memory than `CBOX_MEMORY` for this project's container (both modes), e.g. for several agents in one container; each Claude session needs about 400 MB. 1g to 64g, or `m` for megabytes. Like ports, it is set when the container is created: after a change, cbox says so at the next start; apply it with `cbox reset`. A session start also warns when the container has less than 600 MB free.
 
+**Inside the container**, projects that start many agents or jobs can size themselves by two variables, since `/proc/meminfo` and `nproc` may show the whole VM rather than the container's limits:
+
+- `CBOX_MEMORY_MB`: the container's memory in MB (e.g. `8192`)
+- `CBOX_CPUS`: its CPUs (safe mode 2; Apple's runtime 4; Docker all of its VM's)
+
+**Memory log:** from its start, every container writes one line a minute to `~/.local/state/cbox/memory.log`: free memory, use and limit, swap, the kernel's out-of-memory kills so far, and the 5 programs using the most memory. A line starting `OOM:` marks a kill. Each line goes straight to disk, so after a crash the last minute is still there; ask the agent to read it. At 2.5 MB it moves to `memory.log.1` (at most 5 MB, about three weeks). It lives on the container's own disk: `cbox reset` deletes it.
+
+Both reach a container when it is created: `cbox reset`.
+
 <!-- Compat, remove after 2026-12-31 (with cmd_upgrade_project) -->
 **Older layouts:** projects with a `.warden` file, or a `.cbox` without `[container]`, are offered a one-time update at the next `cbox` start. It moves everything into the new `.cbox` and keeps an existing warden approval; commit the result.

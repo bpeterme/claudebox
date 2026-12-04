@@ -2,6 +2,10 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## 2026-12-05
+
+- **Warden:** when a secure connection to an API fails at the start (as with OpenRouter behind some networks), warden's retry falls back to the older, widely supported encryption setup and notes this in its log. Needs Python 3.15 on the host.
+
 ## 2026-12-04
 
 - **Warden:** its "unreachable" error now says whether connecting failed or the request broke off afterwards.

@@ -4073,7 +4073,7 @@ _cbox_warden_py() {
   _cbox_whatsapp_py
   _cbox_mail_py
   cat <<'PYEOF'
-import base64, configparser, datetime, hashlib, hmac, http.client, http.server, ipaddress, json, os, re, secrets, shutil, signal, socket, socketserver, struct, subprocess, sys, threading, time
+import base64, configparser, datetime, hashlib, hmac, http.client, http.server, ipaddress, json, os, re, secrets, shutil, signal, socket, socketserver, ssl, struct, subprocess, sys, threading, time
 from fnmatch import fnmatchcase
 from urllib.parse import urlsplit, unquote, parse_qsl, quote, urlencode
 
@@ -4859,20 +4859,32 @@ def error_text(e):
     return f"{e.__class__.__name__}: {text}" if text else e.__class__.__name__
 
 
-def upstream_conn(up, timeout):
+# Key exchange for the retry after a failed TLS handshake. Some network paths
+# cut OpenSSL 4's larger post-quantum handshake; the classic one gets through.
+CLASSIC_GROUPS = "X25519:P-256:P-384"
+
+
+def upstream_conn(up, timeout, note=None):
     """A connected upstream connection. A failed connect (TCP or TLS handshake)
     is tried once more on a fresh connection: nothing of the request has been
-    sent yet, so this is safe for every method."""
-    cls = http.client.HTTPSConnection if up.scheme == "https" else http.client.HTTPConnection
+    sent yet, so this is safe for every method. After a failed TLS handshake
+    the retry offers only classic key exchange; note() says so."""
+    https = up.scheme == "https"
+    ctx = None
     for attempt in (1, 2):
-        conn = cls(up.netloc, timeout=timeout)
+        conn = (http.client.HTTPSConnection(up.netloc, timeout=timeout, context=ctx) if https
+                else http.client.HTTPConnection(up.netloc, timeout=timeout))
         try:
             conn.connect()
             return conn
-        except OSError:
+        except OSError as e:
             conn.close()
             if attempt == 2:
                 raise
+            if https and isinstance(e, ssl.SSLError) and hasattr(ssl.SSLContext, "set_groups"):
+                ctx = ssl.create_default_context()
+                ctx.set_groups(CLASSIC_GROUPS)
+                note and note(f"{up.netloc}: TLS handshake failed ({error_text(e)}), retrying with classic key exchange")
 
 
 def find_session(d, token):
@@ -5034,7 +5046,7 @@ class Broker(http.server.BaseHTTPRequestHandler):
             target = up.path.rstrip("/") + rest + (("?" + urlencode(query)) if query else "")
             headers["Host"] = up.netloc
         try:
-            conn = upstream_conn(up, 600)
+            conn = upstream_conn(up, 600, lambda t: log_line(self.d, f"{who} {t}"))
         except OSError as e:
             return self.fail(502, f"upstream {up.netloc} unreachable: connecting failed twice: {error_text(e)}", who)
         try:

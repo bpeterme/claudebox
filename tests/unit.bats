@@ -126,8 +126,8 @@ _runtime_bin() {
     # shellcheck disable=SC2086
     run bash "$CBOX_SH" $args
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Usage"* || "$output" == *"usage"* ]]
-    [[ "$output" != *"Unknown flag"* ]]
+    [[ "$output" == *"Start a session"*"Docs: https://github.com/"* ]]
+    [[ "$output" != *"Unknown"* ]]
   done
 }
 
@@ -5013,11 +5013,82 @@ PY
   [ "$(_cbox_shown "${HOME}other/x")" = "${HOME}other/x" ]
 }
 
-@test "help: shows the MCP config file in use" {
-  clear() { :; }
-  CBOX_MCP_CONFIG=/opt/cbox/servers.json run _cbox_help
-  [[ "$output" == *"MCP servers on the host (/opt/cbox/servers.json):"* ]]
+@test "help mcp: shows the MCP config file in use" {
+  CBOX_MCP_CONFIG=/opt/cbox/servers.json run _cbox_help mcp
+  [[ "$output" == *"Their list: /opt/cbox/servers.json"* ]]
   [[ "$output" != *".config/claudebox/mcp.json"* ]]
+}
+
+@test "help: one page, no screen clearing; topics; a short answer to unknown ones" {
+  clear() { echo CLEARED; }
+  run _cbox_help
+  [ "$status" -eq 0 ]
+  [[ "$output" != *CLEARED* ]]
+  [ "$(wc -l <<<"$output")" -le 40 ]
+  run _cbox_help warden
+  [[ "$output" == *"cbox warden approve"*"docs/warden.md"* ]]
+  run _cbox_help account
+  [[ "$output" == *"cbox account add <name>"* ]]
+  run _cbox_help nope
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ No help for 'nope'. Topics: warden, account, mcp" ]
+  run cbox nonsense
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ Unknown command: nonsense  (see cbox help)" ]
+}
+
+# cbox() with the runtime faked: prints what a start would do.
+_start_fakes() {
+  cd "$BATS_TMPDIR"
+  _cbox_require_runtime() { :; }
+  _cbox_busy_begin() { :; }
+  _cbox_ensure() { echo "ensure $2"; }
+  _cbox_enter() { echo "enter $2 ${3:-yes} agent=${CBOX_AGENT:-claude}"; }
+  _cbox_keepalive() { echo "keepalive"; }
+}
+
+@test "cbox start: safe, shell and oc combine in any order, with the options" {
+  _start_fakes
+  run cbox
+  [ "$output" = $'ensure normal\nenter claude yes agent=claude' ]
+  run cbox safe
+  [ "$output" = $'ensure safe\nenter claude yes agent=claude' ]
+  # A plain shell joins the container in its mode.
+  run cbox shell
+  [ "$output" = $'ensure existing\nenter zsh yes agent=claude' ]
+  run cbox safe shell
+  [ "$output" = $'ensure safe\nenter zsh yes agent=claude' ]
+  run cbox shell safe
+  [ "$output" = $'ensure safe\nenter zsh yes agent=claude' ]
+  run cbox safe oc
+  [ "$output" = $'ensure safe\nenter opencode yes agent=opencode' ]
+  run cbox oc safe
+  [ "$output" = $'ensure safe\nenter opencode yes agent=opencode' ]
+  run cbox safe --keep -v
+  [ "$output" = $'ensure safe\nenter claude no agent=claude\nkeepalive' ]
+  # The older word for --keep.
+  run cbox keepalive
+  [ "$output" = $'ensure normal\nenter claude no agent=claude\nkeepalive' ]
+}
+
+@test "cbox start: a mistyped word or option is named; --keep only for a start" {
+  _start_fakes
+  run cbox safe shel
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ Unknown word 'shel'. A session start combines: safe, shell, oc  (see cbox help)" ]
+  run cbox shell list
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unknown word 'list'"* ]]
+  run cbox safe -x
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ Unknown option: -x  (see cbox help)" ]
+  run cbox --keep list
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ --keep is for starting a session, not for cbox list." ]
+  # oc in front of another command stays possible.
+  run cbox oc version
+  [ "$status" -eq 0 ]
+  [[ "$output" == "cbox "* ]]
 }
 
 @test "_cbox_config_mounts: refusal names the configured cbox.env and Claude folder" {
@@ -5128,6 +5199,13 @@ _system_down_stubs() {
   [ "$(_cbox_complete warden whatsapp pick chats)" = "--all" ]
   [ -z "$(_cbox_complete warden whatsapp pick chats --all)" ]
   [ -z "$(_cbox_complete nonsense)" ]
+  [ "$(_cbox_complete help | tr '\n' ' ')" = "warden account mcp " ]
+}
+
+@test "_cbox_complete: after start words, the ones not used yet" {
+  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell oc --keep " ]
+  [ "$(_cbox_complete oc shell | tr '\n' ' ')" = "safe --keep " ]
+  [ "$(_cbox_complete --keep safe shell | tr '\n' ' ')" = "oc " ]
 }
 
 @test "_cbox_complete: container names for stop and reset, none while the system is down" {

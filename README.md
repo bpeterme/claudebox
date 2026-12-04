@@ -20,11 +20,13 @@ Linux and WSL: see [docs/install.md](docs/install.md).
 
 ```bash
 cd ~/my-project
-cbox           # Claude Code in this project's container
-cbox safe      # the same, sandboxed
-cbox shell     # a zsh shell instead of the agent
-cbox oc        # opencode instead of Claude Code
-cbox doctor    # what is set up, and where
+cbox              # Claude Code in this project's container
+cbox safe         # the same, sandboxed
+cbox shell        # a zsh shell instead of the agent
+cbox safe shell   # the words combine, in any order
+cbox oc           # opencode instead of Claude Code
+cbox doctor       # what is set up, and where
+cbox help         # all commands
 ```
 
 All commands: [docs/commands.md](docs/commands.md).

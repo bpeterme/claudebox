@@ -9,7 +9,7 @@ Create `~/.config/claudebox/cbox.env` to override defaults. See [`cbox.env.examp
 | `CBOX_AGENT` | `claude` | Agent to run: `claude` (Claude Code) or `opencode`. Can also be set per-invocation with `cbox oc` |
 | `CBOX_IMAGE` | `claudebox` | Docker image name |
 | `CBOX_LABEL` | `cbox.project=true` | Label applied to all cbox containers |
-| `CBOX_KEEPALIVE_SECONDS` | `600` | Seconds container stays alive before auto-stop in keepalive mode |
+| `CBOX_KEEPALIVE_SECONDS` | `600` | Seconds the container stays running after a session started with `--keep` |
 | `CBOX_DATA_DIR` | `~/.local/share/claudebox` | Per-project container config files (`.claude-<name>.json`) and logs; `cbox doctor` shows the folder in use |
 | `CBOX_CLAUDE_DIR` | `~/.config/claudebox/.claude` | The container's Claude Code folder, mounted as `~/.claude` (read-write; read-only in safe mode, except the login). Not your Mac's `~/.claude`: Claude Code on the Mac runs the hooks in its `settings.json`, so cbox refuses it. On first use cbox copies your settings, `CLAUDE.md`, keybindings, agents, commands, skills and output styles into it (copies, not links); log in once inside the container |
 | `CBOX_HOST_CONFIG_DIR` | `~/.config/claudebox/.config` | The container's own `~/.config` (normal mode, read-write). Not your real `~/.config`: that holds config that runs on your Mac and tokens, so cbox refuses it. Symlinks in it (and in `CBOX_CLAUDE_DIR`), up to one folder deep, work: cbox mounts each target at its own path, writable in normal mode, e.g. `opencode/opencode.jsonc` → a file in your dotfiles. Takes effect when a container is created |

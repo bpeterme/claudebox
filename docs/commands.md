@@ -1,12 +1,25 @@
 # Commands
 
+`cbox help` shows the commands; `cbox help warden`, `cbox help account` and `cbox help mcp` show one area each.
+
+**Start a session.** The words `safe`, `shell` and `oc` combine, in any order, with each other and with the start options: `cbox safe shell`, `cbox shell safe` and `cbox oc safe --keep` all work.
+
 | Command | Description |
 |---------|-------------|
-| `cbox` | Start or enter normal container (Claude Code) |
-| `cbox safe` | Start or enter sandboxed container |
-| `cbox shell` | Open a zsh shell in the container, in whatever mode it has (a new one is normal) |
-| `cbox keepalive` | Run agent; keep container alive for 10 min after exit |
-| `cbox oc [...]` | Same as above but use opencode (e.g. `cbox oc safe`, `cbox oc shell`) |
+| `cbox` | Start or enter this project's container (Claude Code) |
+| `cbox safe` | The same, sandboxed (see [Normal and safe mode](modes.md)) |
+| `cbox shell` | A zsh shell instead of the agent, in the container's mode (a new one is normal) |
+| `cbox safe shell` | A zsh shell in a safe container |
+| `cbox oc` | opencode instead of Claude Code; also before other commands, e.g. `cbox oc update` |
+
+**Options for a start**
+
+| Option | Description |
+|--------|-------------|
+| `-v`, `--verbose` | Show all output (updates, sync, relay status) |
+| `--keep` | Keep the container running 10 minutes (`CBOX_KEEPALIVE_SECONDS`) after you leave, e.g. for follow-up `exec` calls. The older `cbox keepalive` still works |
+| `--account <name>` | Use this saved Claude account for this start (see [Several Claude accounts](accounts.md)) |
+| `--awake`, `--no-awake` | Keep this computer awake during the session, or not (default: `CBOX_AWAKE`) |
 
 **Container management**
 

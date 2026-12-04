@@ -57,80 +57,92 @@ fi
 # help
 # ---------------------------------------------------------
 
+# cbox help: the main page; cbox help <topic>: one area's commands.
 _cbox_help() {
-    clear 2>/dev/null || true  # no terminal (scripts, CI): nothing to clear
-    cat <<EOF
-cbox - AI Coding Agent Container Runtime
+  case "${1:-}" in
+    "")
+      cat <<'EOF'
+cbox — Claude Code in a container that sees only this project
 
-Usage:
-  cbox [-v]                           Start or enter normal container (Claude Code)
-  cbox safe                           Start or enter safe container
-  cbox shell                          Open a zsh shell in the container (safe or normal)
-  cbox keepalive                      Keep container alive for 10 minutes after exit
-  cbox oc [...]                       Same as above but use opencode instead of Claude Code
+Start a session                (combine the words in any order)
+  cbox                         Claude Code in this project's container
+  cbox safe                    sandboxed: allowed hosts only, secret files hidden
+  cbox shell                   a zsh shell instead of the agent
+  cbox oc                      opencode instead of Claude Code
+  cbox safe shell              example: a zsh shell in a safe container
 
-Agent:
-  CBOX_AGENT=opencode                 Use opencode instead of Claude Code (set in cbox.env)
-  cbox oc                             Shorthand: one-off opencode session
-  cbox oc safe                        opencode in safe mode
-  cbox oc shell                       zsh shell (opencode-mode container)
+Options for a start
+  -v, --verbose                show all output
+  --keep                       keep the container running 10 min after you leave
+  --account <name>             use another saved Claude account
+  --awake                      keep this computer awake during the session
 
-Options:
-  -v, --verbose                       Show full output (updates, sync, MCP relay status)
-  --awake, --no-awake                 Keep this computer awake during the session, or not
-                                      (default: CBOX_AWAKE in cbox.env)
-  --account <name>                    Use this saved Claude account for this start only
-                                      (over the project's pin and the default)
+Containers
+  cbox list                    all cbox containers
+  cbox stop                    stop this project's container
+  cbox reset                   remove it; the next start creates a new one
+  cbox prune                   remove stopped containers, free disk space
+  cbox rebuild                 rebuild the image
 
-Container Management:
-  cbox list                           List cbox containers
-  cbox stop [name]                    Stop current (or named) container
-  cbox reset                          Remove current project container
-  cbox prune                          Remove stopped cbox containers, reclaim disk space
-  cbox rebuild                        Rebuild container image
+Setup and checks
+  cbox warden                  credentials the container may use
+  cbox account                 saved Claude accounts
+  cbox mcp                     MCP servers from your Mac's apps
+  cbox doctor                  check the setup
+  cbox update                  update the agent now
+  cbox version                 show the version
 
-Project file .cbox:
-  [container]
-    ports = 47821 3000                Reach servers in the container at http://localhost:<port>
-    memory = 8g                       Container memory (default CBOX_MEMORY), e.g. for several agents
-    account = work                    Always use this saved Claude account (cbox account)
-  [warden "<resource>"]               Ask warden for a resource (you approve it once)
-
-MCP servers on the host ($(_cbox_shown "$CBOX_MCP_CONFIG")):
-  cbox mcp                            Show configured host MCP servers and relay status
-  cbox mcp import                     Import servers from Claude Desktop / Claude Code
-
-Claude accounts (several subscriptions):
-  cbox account                        List saved accounts (* = default)
-  cbox account add <name>             Save a token from claude setup-token as <name>
-  cbox account use <name>             Make <name> the default for all projects
-  cbox account remove <name>          Delete a saved account
-
-Credentials without exposing them (warden):
-  cbox warden                         List resources and what this project gets
-  cbox warden edit                    Define resources (APIs, storage, ssh keys, MCP servers)
-  cbox warden secret set <resource>   Store a secret in the Keychain (Linux: keyring)
-  cbox warden approve                 Approve what this project's .cbox asks warden for
-  cbox warden test <resource>         Check a resource from the host
-  cbox warden whatsapp pick <name>    Choose WhatsApp chats Claude may read
-  cbox warden mail                    Messages agents sent each other (show <thread>, -f to follow,
-                                      resume <thread> after a pause)
-  cbox warden log                     Show recent broker requests
-
-Maintenance:
-  cbox update                         Force agent update (Claude Code or opencode)
-  cbox doctor                         Run environment diagnostics
-  cbox version                        Show version
-
-Companion tools:
-  cdot help                           claudedot — Config + history sync across machines
-  flux help                           Large-file routing for your projects (git + R2 storage)
-
-Help:
-  cbox help
-  cbox --help
-  cbox -h
+More: cbox help warden | account | mcp
+Docs: https://github.com/bpeterme/claudebox/tree/main/docs
 EOF
+      ;;
+    warden)
+      cat <<'EOF'
+warden — the container uses credentials without ever holding them
+
+  cbox warden                         resources, and what this project gets
+  cbox warden edit                    define resources (APIs, storage, ssh keys, MCP servers)
+  cbox warden secret set <resource>   store a secret in the Keychain (Linux: keyring)
+  cbox warden approve                 approve what this project's .cbox asks for
+  cbox warden test <resource>         check a resource from the host
+  cbox warden whatsapp pick <name>    choose the WhatsApp chats Claude may read
+  cbox warden mail                    messages agents sent each other
+  cbox warden mail show <thread>      one thread; -f follows new messages
+  cbox warden mail resume <thread>    let a paused thread go on
+  cbox warden log                     recent broker requests
+
+Docs: https://github.com/bpeterme/claudebox/blob/main/docs/warden.md
+EOF
+      ;;
+    account)
+      cat <<'EOF'
+account — several Claude subscriptions
+
+  cbox account                        saved accounts (* = default)
+  cbox account add <name>             save a token from claude setup-token as <name>
+  cbox account use <name>             make <name> the default for all projects
+  cbox account remove <name>          delete a saved account
+  cbox --account <name>               use <name> for one start
+
+Docs: https://github.com/bpeterme/claudebox/blob/main/docs/accounts.md
+EOF
+      ;;
+    mcp)
+      cat <<EOF
+mcp — MCP servers that run on this computer, used from the container
+Their list: $(_cbox_shown "$CBOX_MCP_CONFIG")
+
+  cbox mcp                            the servers, and whether the relay runs
+  cbox mcp import                     copy servers from Claude Desktop / Claude Code
+
+Docs: https://github.com/bpeterme/claudebox/blob/main/docs/mcp.md
+EOF
+      ;;
+    *)
+      echo "✘ No help for '$1'. Topics: warden, account, mcp" >&2
+      return 1
+      ;;
+  esac
 }
 
 # ---------------------------------------------------------
@@ -8574,15 +8586,22 @@ _cbox_doctor() {
 # ---------------------------------------------------------
 
 cbox() {
-  while [[ "${1:-}" == -* ]]; do
+  # A session start combines the words safe, shell and oc with the start
+  # options, in any order: cbox safe shell, cbox shell --keep safe. oc (and
+  # the options) may also come before another command: cbox oc update.
+  # keepalive is the old word for --keep and still works.
+  local _safe="" _shell="" _keep="" _start=""
+  while (( $# )); do
     case "$1" in
-      -v|--verbose) local CBOX_VERBOSE=1; shift ;;
-      --awake) local CBOX_AWAKE=1; shift ;;
-      --no-awake) local CBOX_AWAKE=0; shift ;;
+      -v|--verbose) local CBOX_VERBOSE=1 ;;
+      --awake) local CBOX_AWAKE=1 ;;
+      --no-awake) local CBOX_AWAKE=0 ;;
+      --keep) _keep=1 ;;
+      keepalive) _keep=1 _start=1 ;;
       --account)
         # This start only: the pin and the default stay as they are.
         if [[ -z "${2:-}" || "$2" == -* ]]; then
-          echo "Usage: cbox --account <name> [safe|shell]  (saved: $(_cbox_account_list_inline))" >&2
+          echo "Usage: cbox --account <name> [safe] [shell]  (saved: $(_cbox_account_list_inline))" >&2
           return 1
         fi
         if ! _cbox_account_saved "$2"; then
@@ -8593,11 +8612,25 @@ cbox() {
           fi
           return 1
         fi
-        local _CBOX_ACCOUNT_ONCE="$2"; shift 2 ;;
+        local _CBOX_ACCOUNT_ONCE="$2"; shift ;;
       -h|--help) _cbox_help; return 0 ;;
-      *) echo "Unknown flag: $1"; return 1 ;;
+      safe) _safe=1 _start=1 ;;
+      shell) _shell=1 _start=1 ;;
+      oc|opencode) local CBOX_AGENT=opencode ;;
+      -*) echo "✘ Unknown option: $1  (see cbox help)" >&2; return 1 ;;
+      *)
+        if [[ -n "$_start" ]]; then
+          echo "✘ Unknown word '$1'. A session start combines: safe, shell, oc  (see cbox help)" >&2
+          return 1
+        fi
+        break ;;
     esac
+    shift
   done
+  if [[ -n "$_keep" && -n "${1:-}" ]]; then
+    echo "✘ --keep is for starting a session, not for cbox $1." >&2
+    return 1
+  fi
 
   local subcommand="${1:-}"
 
@@ -8605,38 +8638,11 @@ cbox() {
   name=$(_cbox_name)
 
   case "$subcommand" in
-    ""|oc|opencode|safe|shell|keepalive|stop|reset|rebuild|update|list|prune)
+    ""|stop|reset|rebuild|update|list|prune)
       _cbox_require_runtime || return 1 ;;
   esac
 
   case "$subcommand" in
-
-    oc|opencode)
-      local CBOX_AGENT=opencode
-      shift
-      cbox "$@"
-      return
-      ;;
-
-    safe)
-      _cbox_busy_begin "starting container..."
-      _cbox_ensure "$name" "safe" || return 1
-      _cbox_enter "$name" "$(_cbox_agent_bin)"
-      ;;
-
-    shell)
-      # Joins a safe container too, with its limits (no new normal one).
-      _cbox_busy_begin "starting container..."
-      _cbox_ensure "$name" "existing" || return 1
-      _cbox_enter "$name" "zsh"
-      ;;
-
-    keepalive)
-      _cbox_busy_begin "starting container..."
-      _cbox_ensure "$name" "normal" || return 1
-      _cbox_enter "$name" "$(_cbox_agent_bin)" "no"
-      _cbox_keepalive "$name"
-      ;;
 
     stop)
       local stop_target="${2:-$name}"
@@ -8755,10 +8761,21 @@ cbox() {
       ;;
 
     "")
-
+      # A plain shell joins the project's container in the mode it has, a
+      # safe one too, with its limits (a new one is normal).
+      local _mode=normal _run
+      [[ -n "$_shell" ]] && _mode=existing
+      [[ -n "$_safe" ]] && _mode=safe
+      _run=$(_cbox_agent_bin)
+      [[ -n "$_shell" ]] && _run=zsh
       _cbox_busy_begin "starting container..."
-      _cbox_ensure "$name" "normal" || return 1
-      _cbox_enter "$name" "$(_cbox_agent_bin)"
+      _cbox_ensure "$name" "$_mode" || return 1
+      if [[ -n "$_keep" ]]; then
+        _cbox_enter "$name" "$_run" "no"
+        _cbox_keepalive "$name"
+      else
+        _cbox_enter "$name" "$_run"
+      fi
       ;;
 
     version)
@@ -8771,8 +8788,8 @@ cbox() {
       fi
       ;;
 
-    help|--help|-h)
-      _cbox_help
+    help)
+      _cbox_help "${2:-}"
       ;;
 
     cdot)
@@ -8795,15 +8812,8 @@ cbox() {
       ;;
 
     *)
-
-      echo "Unknown command: $subcommand"
-
-      echo
-
-      _cbox_help
-
+      echo "✘ Unknown command: $subcommand  (see cbox help)" >&2
       return 1
-
       ;;
   esac
 }
@@ -8823,9 +8833,12 @@ _cbox_list_names() {
 # drift from the commands, and values come from cbox's own configuration.
 _cbox_complete() {
   local IFS=' '  # "$*" below joins with spaces, also when called with a newline IFS
+  local used=""  # skipped words a start may not repeat
   while :; do
     case "${1:-}" in
-      -v|--verbose|--awake|--no-awake|oc|opencode) shift ;;
+      -v|--verbose|--awake|--no-awake) shift ;;
+      --keep) used="$used --keep"; shift ;;
+      oc|opencode) used="$used oc"; shift ;;
       --account)
         # The word after --account: a saved account's name.
         # Leaves out the account a plain start uses anyway (pin, else default).
@@ -8841,11 +8854,21 @@ _cbox_complete() {
       *) break ;;
     esac
   done
+  # After start words: the ones not used yet (any order).
+  local w only_start=1
+  for w in "$@"; do
+    case "$w" in safe|shell|keepalive) ;; *) only_start=0 ;; esac
+  done
+  if (( $# > 0 && only_start )); then
+    for w in safe shell oc --keep; do [[ " $* $used " == *" $w "* ]] || echo "$w"; done
+    return 0
+  fi
   case "$*" in
     "")
-      printf '%s\n' -v --verbose --awake --no-awake --account safe shell keepalive oc opencode list stop reset \
+      printf '%s\n' -v --verbose --awake --no-awake --account --keep safe shell oc opencode list stop reset \
         prune rebuild update doctor mcp warden account version help
       ;;
+    help)                           printf '%s\n' warden account mcp ;;
     stop|reset)                     _cbox_system_down || _cbox_list_names ;;
     mcp)                            printf '%s\n' list import ;;
     account)                        printf '%s\n' list add use remove ;;

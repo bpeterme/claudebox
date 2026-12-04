@@ -35,4 +35,4 @@
 | `cbox warden whatsapp pick <resource>` | Choose the WhatsApp chats Claude may read (read-only) |
 | `cbox warden mail [show <thread>\|-f]` | Read what agents sent each other; `resume <thread>` lets a paused thread go on (see [Agent mail](warden.md#agent-mail)) |
 | `cbox warden log` | Show recent broker requests |
-| `cbox version` | Show version |
+| `cbox version` | Show the version; with `-v` also the path of the running script |

@@ -8763,11 +8763,12 @@ cbox() {
 
     version)
       echo "cbox $_CBOX_VERSION"
-      # Show which script is actually executing. The Homebrew install is a
-      # frozen snapshot of cbox.sh, so this disambiguates it from a repo
-      # checkout when debugging — resolving brew's bin shim to the versioned
-      # Cellar path.
-      echo "path: $(_cbox_resolve_path "${BASH_SOURCE[0]}")"
+      # With -v: which script is actually executing. The Homebrew install is
+      # a frozen snapshot of cbox.sh, so this tells it from a repo checkout
+      # when debugging — resolving brew's bin shim to the versioned Cellar path.
+      if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
+        echo "path: $(_cbox_resolve_path "${BASH_SOURCE[0]}")"
+      fi
       ;;
 
     help|--help|-h)

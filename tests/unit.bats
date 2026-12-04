@@ -151,6 +151,15 @@ _runtime_bin() {
   [ "$output" = "$expected" ]
 }
 
+@test "cbox version: one line; -v adds the script's path" {
+  run bash "$CBOX_SH" version
+  [ "$status" -eq 0 ]
+  [[ "$output" == "cbox "* && "$output" != *$'\n'* ]]
+  run bash "$CBOX_SH" -v version
+  [ "$status" -eq 0 ]
+  [[ "$output" == "cbox "*$'\n'"path: "*cbox.sh ]]
+}
+
 @test "_cbox_resolve_path: returns path unchanged for a regular file" {
   local f="$BATS_TMPDIR/regular"
   touch "$f"

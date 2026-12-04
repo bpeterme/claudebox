@@ -230,6 +230,32 @@ except Exception as e:
   grep -q "egress: blocked example.com:443" "$CBOX_DATA_DIR/.tunnel-$TEST_NAME.log"
 }
 
+@test "safe container: other projects' transcripts and prompts hidden, its own memory read-only" {
+  local key="-Workspace-$TEST_NAME" S=/home/claude/.cbox-claude
+  mkdir -p "$CBOX_CLAUDE_DIR/projects/-Workspace-other-proj" "$CBOX_CLAUDE_DIR/projects/$key/memory"
+  echo '{"secret": 1}' > "$CBOX_CLAUDE_DIR/projects/-Workspace-other-proj/s.jsonl"
+  echo 'own notes' > "$CBOX_CLAUDE_DIR/projects/$key/memory/MEMORY.md"
+  echo '{"display": "a prompt"}' > "$CBOX_CLAUDE_DIR/history.jsonl"
+  echo '{}' > "$CBOX_CLAUDE_DIR/settings.json"
+  _cbox_create "$TEST_NAME" "safe"
+  run docker exec "$TEST_NAME" cat "$S/projects/-Workspace-other-proj/s.jsonl"
+  [ "$status" -ne 0 ]
+  run docker exec "$TEST_NAME" ls -A "$S/projects"
+  [ -z "$output" ]
+  run docker exec "$TEST_NAME" cat "$S/history.jsonl"
+  [ -z "$output" ]
+  # Its own memory, through ~/.claude as Claude Code reads it; not writable.
+  run docker exec "$TEST_NAME" cat "/home/claude/.claude/projects/$key/memory/MEMORY.md"
+  [ "$output" = "own notes" ]
+  run docker exec "$TEST_NAME" sh -c "echo x > /home/claude/.cbox-memory/MEMORY.md"
+  [ "$status" -ne 0 ]
+  # Config is still shared.
+  run docker exec "$TEST_NAME" cat /home/claude/.claude/settings.json
+  [ "$output" = "{}" ]
+  rm -rf "$CBOX_CLAUDE_DIR/projects/-Workspace-other-proj" "$CBOX_CLAUDE_DIR/projects/$key" \
+    "$CBOX_CLAUDE_DIR/history.jsonl"
+}
+
 # ---------------------------------------------------------------------------
 # masking — secret files the agent sees empty
 # ---------------------------------------------------------------------------

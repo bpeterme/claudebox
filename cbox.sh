@@ -188,6 +188,11 @@ _CBOX_SAFE_SHARED="/home/claude/.cbox-claude"
 _CBOX_SAFE_LOCAL=(projects file-history shell-snapshots session-env paste-cache
   todos plans debug statsig backups jobs cache state daemon
   history.jsonl stats-cache.json .last-cleanup)
+# In the shared folder a safe container sees them all hidden, with sessions and
+# .git (see _cbox_safe_hide_args): other projects' transcripts and your prompts
+# are not its business.
+# Where a safe container sees its own project's memory, read-only.
+_CBOX_SAFE_MEMORY="/home/claude/.cbox-memory"
 # Extra opencode config cbox writes in the container (OPENCODE_CONFIG): host MCP
 # servers and warden routes, merged over the user's own opencode.json.
 _CBOX_OPENCODE_CONFIG="/home/claude/.cache/cbox/opencode.json"
@@ -6368,14 +6373,27 @@ _cbox_sessions_link() {
 # when it refreshes the login, so a refresh in any container reaches all of
 # them; a symlink would not do, Claude Code refuses to open one there.
 # Runs at create and at every session start, so it follows the shared folder.
-# A safe container's projects/<key>/memory links to the shared one, which it
-# can read but not change: a session that was talked into something cannot
-# leave notes for normal sessions. <key> is how Claude Code names a project
-# folder (every character but letters and digits becomes "-"): the container's
-# own project always, and every other project with memory.
+# A safe container's projects/<key>/memory links to its project's shared memory,
+# which it can read but not change: a session that was talked into something
+# cannot leave notes for normal sessions. <key> is how Claude Code names a
+# project folder (every character but letters and digits becomes "-"). The
+# memory is its own mount (_CBOX_SAFE_MEMORY), since the shared projects folder
+# is hidden. $4 = old: a container made before that, which reaches every
+# project's memory through the shared folder.
 _cbox_safe_memory_links() {
-  local name="$1" src="$2" dir="$3" key want m
+  local name="$1" src="$2" dir="$3" old="${4:-}" key want m
   local keys=("$(printf '%s' "/Workspace/$name" | tr -c 'A-Za-z0-9' '-')")
+  if [[ -z "$old" ]]; then
+    for m in "$dir"/projects/*/memory; do
+      [[ "$(readlink "$m" 2>/dev/null)" == "$_CBOX_SAFE_SHARED/"* ]] && rm -f "$m"
+    done
+    mkdir -p "$dir/projects/${keys[0]}"
+    m="$dir/projects/${keys[0]}/memory"
+    [[ "$(readlink "$m" 2>/dev/null)" == "$_CBOX_SAFE_MEMORY" ]] && return 0
+    rm -rf "${m:?}"
+    ln -s "$_CBOX_SAFE_MEMORY" "$m"
+    return 0
+  fi
   for m in "$src"/projects/*/memory; do
     [[ -d "$m" ]] || continue
     m="${m%/memory}"
@@ -6390,6 +6408,7 @@ _cbox_safe_memory_links() {
   done
 }
 
+# $2 = old: a container made before the shared folder's records were hidden.
 _cbox_safe_claude_dir() {
   local name="$1" src="$CBOX_CLAUDE_DIR" dir="$CBOX_DATA_DIR/safe-claude/$1" e base want
   mkdir -p "$dir"
@@ -6418,7 +6437,7 @@ _cbox_safe_claude_dir() {
   for base in "${_CBOX_SAFE_LOCAL[@]}"; do
     [[ "$(readlink "$dir/$base" 2>/dev/null)" == "$_CBOX_SAFE_SHARED/"* ]] && rm -f "$dir/$base"
   done
-  _cbox_safe_memory_links "$name" "$src" "$dir"
+  _cbox_safe_memory_links "$name" "$src" "$dir" "${2:-}"
 
   local s="$src/.credentials.json" l="$dir/.credentials.json"
   [[ -L "$s" || -L "$l" ]] && return 0  # Claude Code would not open it anyway
@@ -6438,6 +6457,43 @@ _cbox_safe_claude_dir() {
   return 0
 }
 
+
+# Prints the runtime arguments for safe container $1 that hide Claude Code's
+# records in the shared folder (other projects' transcripts, prompt and file
+# history, the session registry, the sync repo's .git) and mount its own
+# project's memory read-only. Missing records are created first: a mount needs
+# its target. Fails when the runtime cannot hide paths.
+_cbox_safe_hide_args() {
+  local name="$1" src="$CBOX_CLAUDE_DIR" base p key
+  if ! _cbox_mask_supported; then
+    echo "✘ This Apple container cannot hide your other projects' transcripts from safe mode (--masked-path, container 1.2.1 or newer)." >&2
+    echo "  Update it: https://github.com/apple/container/releases" >&2
+    return 1
+  fi
+  for base in "${_CBOX_SAFE_LOCAL[@]}" sessions .git; do
+    p="$src/$base"
+    if [[ ! -e "$p" && ! -L "$p" ]]; then
+      # An empty prompt history is valid. Claude Code's other two files are
+      # not made up (a usage cache and a date: little to hide if they appear
+      # later), nor a .git.
+      case "$base" in
+        history.jsonl) : > "$p" ;;
+        .git|stats-cache.json|.last-cleanup) continue ;;
+        *) mkdir -p "$p" ;;
+      esac
+    fi
+    if [[ "$_CBOX_RUNTIME" == "apple" ]]; then
+      printf '%s\n' --masked-path "$_CBOX_SAFE_SHARED/$base"
+    elif [[ -d "$p" ]]; then
+      printf '%s\n' --tmpfs "$_CBOX_SAFE_SHARED/$base:ro"
+    else
+      printf '%s\n' -v "/dev/null:$_CBOX_SAFE_SHARED/$base:ro"
+    fi
+  done
+  key=$(printf '%s' "/Workspace/$name" | tr -c 'A-Za-z0-9' '-')
+  mkdir -p "$src/projects/$key/memory"
+  printf '%s\n' -v "$src/projects/$key/memory:$_CBOX_SAFE_MEMORY:ro"
+}
 
 # ---------------------------------------------------------
 # accounts: several Claude subscriptions (cbox account)
@@ -7352,14 +7408,19 @@ _cbox_create() {
     local _net
     _net=$(_cbox_safe_network) || return 1
     _cbox_safe_claude_dir "$name"
+    local _hide _h
+    _hide=$(_cbox_safe_hide_args "$name") || return 1
+    while IFS= read -r _h; do args+=("$_h"); done <<<"$_hide"
     args+=(
       --network "$_net"
       --label "cbox.egress=allowlist"
       --label "cbox.safe-login=shared"
+      --label "cbox.safe-records=hidden"
       --cap-drop=ALL
       --cpus=2
-      # The shared Claude folder read-only; the container's own ~/.claude
-      # links into it and shares only the login (see _cbox_safe_claude_dir).
+      # The shared Claude folder read-only, its records hidden; the container's
+      # own ~/.claude links into it and shares only the login (see
+      # _cbox_safe_claude_dir, _cbox_safe_hide_args).
       -v "$CBOX_CLAUDE_DIR:$_CBOX_SAFE_SHARED:ro"
       -v "$CBOX_DATA_DIR/safe-claude/$name:/home/claude/.claude"
       # Read-only for the same reason .claude is: safe mode must not be able to
@@ -8064,13 +8125,19 @@ _cbox_enter() {
     while IFS= read -r _p; do _exec_args+=("$_p"); done < <(_cbox_proxy_args)
     # Telemetry and error reports would only be blocked by the proxy.
     _exec_args+=(-e "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
-    _cbox_safe_claude_dir "$name"
     # Containers made by an older cbox lack what their labels name.
-    if [[ "$(_cbox_rt_label "$name" cbox.safe-login)" != "shared" ]]; then
+    local _login _records
+    _login=$(_cbox_rt_label "$name" cbox.safe-login)
+    _records=$(_cbox_rt_label "$name" cbox.safe-records)
+    _cbox_safe_claude_dir "$name" "$([[ "$_records" == "hidden" ]] || echo old)"
+    if [[ "$_login" != "shared" || "$_records" != "hidden" ]]; then
       echo "⚠  This safe container was created by an older cbox:"
       [[ "$(_cbox_rt_label "$name" cbox.egress)" == "allowlist" ]] ||
         echo "   - it can still reach the whole internet"
-      echo "   - it cannot keep your login fresh, so Claude asks you to log in again"
+      [[ "$_login" == "shared" ]] ||
+        echo "   - it cannot keep your login fresh, so Claude asks you to log in again"
+      [[ "$_records" == "hidden" ]] ||
+        echo "   - it can read your other projects' transcripts"
       echo "   Recreate it: cbox reset"
     fi
   else

@@ -2355,6 +2355,7 @@ _clean_stubs() {
   _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
 
   _CBOX_RUNTIME=apple
+  _cbox_mask_supported() { return 0; }  # no real `container` here
   rm -f "$capture"; _cbox_create "cbox-unit-nproc" "safe"
   run cat "$capture"
   [[ "$output" == *$'--ulimit\nnproc=512'* ]]
@@ -3493,6 +3494,7 @@ print(sorted(set(g.values())), g.get(hub), lab in g)" "$CBOX_WARDEN_DIR" "$(_fak
   cd "$BATS_TMPDIR"
   _CBOX_RUNTIME=apple
   _CBOX_CMD=_fake_runtime
+  _cbox_mask_supported() { return 0; }  # no real `container` here
   # The network exists after the first create.
   _fake_runtime() {
     echo "$*" >> "$capture"
@@ -3537,6 +3539,7 @@ _enter_safe() {
   }
   _cbox_mode() { echo "$MODE"; }
   _cbox_rt_label() { case "$2" in cbox.egress) echo "$EGRESS" ;; cbox.safe-login) echo "$LOGIN" ;;
+                                  cbox.safe-records) echo "${RECORDS-hidden}" ;;
                                   cbox.sessions) echo "${SESSIONS-local}" ;; esac; }
   _cbox_safe_claude_dir() { echo "safe-claude $*" >> "$capture"; }
   _cbox_tunnel_start() { echo "tunnel $*" >> "$capture"; }
@@ -3624,7 +3627,20 @@ _update() {
   MODE=safe EGRESS=allowlist LOGIN=""
   run _enter_safe
   [[ "$output" == *"log in again"* ]]
-  [[ "$output" != *"whole internet"* ]]
+  [[ "$output" != *"whole internet"* && "$output" != *"transcripts"* ]]
+  # Made before the shared folder's records were hidden: says so, and the
+  # Claude folder keeps the links that container can follow.
+  MODE=safe EGRESS=allowlist LOGIN=shared RECORDS=""
+  run _enter_safe
+  [[ "$output" == *"created by an older cbox"*"can read your other projects' transcripts"*"cbox reset"* ]]
+  [[ "$output" != *"log in again"* ]]
+  run cat "$BATS_TMPDIR/enter-egress"
+  [[ "$output" == *"safe-claude ebox old"* ]]
+  unset RECORDS
+  run _enter_safe
+  [[ "$output" != *"older cbox"* ]]
+  run cat "$BATS_TMPDIR/enter-egress"
+  [[ "$output" == *"safe-claude ebox "$'\n'* ]]
 }
 
 @test "_cbox_enter: safe sessions refresh their Claude folder and send no telemetry" {
@@ -3982,7 +3998,7 @@ _safe_setup() {
   [ "$(cat "$CBOX_CLAUDE_DIR/.credentials.json")" = "refreshed" ]
 }
 
-@test "_cbox_safe_claude_dir: Claude Code's records are the container's own, memory stays shared" {
+@test "_cbox_safe_claude_dir: Claude Code's records are the container's own; memory: its project's, read-only" {
   _safe_setup
   mkdir -p "$CBOX_CLAUDE_DIR/projects/-Workspace-other/memory" "$CBOX_CLAUDE_DIR/file-history"
   touch "$CBOX_CLAUDE_DIR/history.jsonl" "$CBOX_CLAUDE_DIR/.last-cleanup"
@@ -3996,17 +4012,71 @@ _safe_setup() {
   [ ! -L "$SD/history.jsonl" ]
   # Its own cleanup date, so old transcripts expire here too.
   [ ! -L "$SD/.last-cleanup" ]
-  # Memory: the container's project (even before it has any) and others with memory.
-  [ "$(readlink "$SD/projects/-Workspace-sbox/memory")" = "/home/claude/.cbox-claude/projects/-Workspace-sbox/memory" ]
-  [ "$(readlink "$SD/projects/-Workspace-other/memory")" = "/home/claude/.cbox-claude/projects/-Workspace-other/memory" ]
+  # Memory: the container's project only (even before it has any), on its own
+  # mount; other projects' memory is hidden with the shared projects folder.
+  [ "$(readlink "$SD/projects/-Workspace-sbox/memory")" = "/home/claude/.cbox-memory" ]
+  [ ! -e "$SD/projects/-Workspace-other/memory" ] && [ ! -L "$SD/projects/-Workspace-other/memory" ]
   # Transcripts written since are kept; planted memory goes back to the link.
   echo '{}' > "$SD/projects/-Workspace-sbox/session.jsonl"
   rm "$SD/projects/-Workspace-sbox/memory"; mkdir "$SD/projects/-Workspace-sbox/memory"
   _cbox_safe_claude_dir sbox
   [ -f "$SD/projects/-Workspace-sbox/session.jsonl" ]
-  [ "$(readlink "$SD/projects/-Workspace-sbox/memory")" = "/home/claude/.cbox-claude/projects/-Workspace-sbox/memory" ]
+  [ "$(readlink "$SD/projects/-Workspace-sbox/memory")" = "/home/claude/.cbox-memory" ]
   # Config still links to the read-only shared folder.
   [ "$(readlink "$SD/settings.json")" = "/home/claude/.cbox-claude/settings.json" ]
+}
+
+@test "_cbox_safe_claude_dir old: a container made before hiding keeps every project's shared memory" {
+  _safe_setup
+  mkdir -p "$CBOX_CLAUDE_DIR/projects/-Workspace-other/memory"
+  _cbox_safe_claude_dir sbox old
+  [ "$(readlink "$SD/projects/-Workspace-sbox/memory")" = "/home/claude/.cbox-claude/projects/-Workspace-sbox/memory" ]
+  [ "$(readlink "$SD/projects/-Workspace-other/memory")" = "/home/claude/.cbox-claude/projects/-Workspace-other/memory" ]
+  # Recreated (cbox reset): the old links go.
+  _cbox_safe_claude_dir sbox
+  [ "$(readlink "$SD/projects/-Workspace-sbox/memory")" = "/home/claude/.cbox-memory" ]
+  [ ! -L "$SD/projects/-Workspace-other/memory" ]
+}
+
+@test "_cbox_safe_hide_args: hides the shared folder's records, mounts the project's memory (docker)" {
+  _safe_setup
+  _CBOX_RUNTIME=docker
+  mkdir -p "$CBOX_CLAUDE_DIR/projects/-Workspace-other"
+  echo secret > "$CBOX_CLAUDE_DIR/projects/-Workspace-other/s.jsonl"
+  run _cbox_safe_hide_args sbox
+  [ "$status" -eq 0 ]
+  local S=/home/claude/.cbox-claude
+  [[ "$output" == *$'--tmpfs\n'"$S/projects:ro"* ]]
+  [[ "$output" == *$'--tmpfs\n'"$S/file-history:ro"* ]]
+  [[ "$output" == *$'--tmpfs\n'"$S/sessions:ro"* ]]
+  [[ "$output" == *$'--tmpfs\n'"$S/.git:ro"* ]]
+  [[ "$output" == *$'-v\n'"/dev/null:$S/history.jsonl:ro"* ]]
+  [[ "$output" == *$'-v\n'"$CBOX_CLAUDE_DIR/projects/-Workspace-sbox/memory:/home/claude/.cbox-memory:ro"* ]]
+  # Missing targets are made, so the mounts have them; Claude Code's own
+  # files are not invented, and neither is a .git.
+  [ -d "$CBOX_CLAUDE_DIR/file-history" ] && [ -f "$CBOX_CLAUDE_DIR/history.jsonl" ]
+  [ -d "$CBOX_CLAUDE_DIR/projects/-Workspace-sbox/memory" ]
+  [ ! -e "$CBOX_CLAUDE_DIR/stats-cache.json" ] && [ ! -e "$CBOX_CLAUDE_DIR/.last-cleanup" ]
+  [[ "$output" != *"stats-cache.json"* ]]
+  rm -rf "$CBOX_CLAUDE_DIR/.git"
+  run _cbox_safe_hide_args sbox
+  [[ "$output" != *".git"* ]]
+  [ ! -e "$CBOX_CLAUDE_DIR/.git" ]
+}
+
+@test "_cbox_safe_hide_args: Apple masks the paths, and refuses without --masked-path" {
+  _safe_setup
+  _CBOX_RUNTIME=apple
+  _cbox_mask_supported() { return 0; }
+  run _cbox_safe_hide_args sbox
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'--masked-path\n/home/claude/.cbox-claude/projects'* ]]
+  [[ "$output" == *$'--masked-path\n/home/claude/.cbox-claude/history.jsonl'* ]]
+  [[ "$output" != *"--tmpfs"* ]]
+  _cbox_mask_supported() { return 1; }
+  run _cbox_safe_hide_args sbox
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot hide your other projects' transcripts"*"container 1.2.1 or newer"* ]]
 }
 
 @test "_cbox_safe_memory_links: a project name with dots or spaces gets Claude Code's key" {
@@ -4082,6 +4152,9 @@ _safe_setup() {
   [[ "$output" == *"$CBOX_CLAUDE_DIR:/home/claude/.cbox-claude:ro"* ]]
   [[ "$output" == *"$CBOX_DATA_DIR/safe-claude/sbox:/home/claude/.claude"* ]]
   [[ "$output" == *"cbox.safe-login=shared"* ]]
+  [[ "$output" == *"cbox.safe-records=hidden"* ]]
+  [[ "$output" == *"/home/claude/.cbox-claude/projects:ro"* ]]
+  [[ "$output" == *"projects/-Workspace-sbox/memory:/home/claude/.cbox-memory:ro"* ]]
   [[ "$output" != *"$CBOX_CLAUDE_DIR:/home/claude/.claude"* ]]
   [ "$CBOX_DATA_DIR/safe-claude/sbox/.credentials.json" -ef "$CBOX_CLAUDE_DIR/.credentials.json" ]
 }
@@ -5441,13 +5514,14 @@ _mask_project() {
 @test "_cbox_create: an Apple runtime without --masked-path refuses to create unmasked" {
   local capture="$BATS_TMPDIR/create-mask-old"
   _mask_project
-  unset CBOX_MASK
+  # Normal mode: a safe container stops earlier, at its hidden records.
+  CBOX_MASK=".env"
   _CBOX_CMD=_fake_runtime
   _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
   _cbox_mask_supported() { return 1; }
   _CBOX_RUNTIME=apple
   rm -f "$capture"
-  run _cbox_create "mask-proj" "safe"
+  run _cbox_create "mask-proj" "normal"
   [ "$status" -ne 0 ]
   [[ "$output" == *"cannot hide files"* ]]
   [[ "$output" == *'CBOX_MASK=""'* ]]

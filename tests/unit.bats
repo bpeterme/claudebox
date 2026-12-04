@@ -4205,7 +4205,8 @@ SH
   [ -z "$output" ]
   run _cbox_folder_check "$HOME" </dev/null
   [ "$status" -eq 1 ]
-  [[ "$output" == "✘ The agent could read and change everything in ~. Start cbox in a terminal to confirm." ]]
+  [[ "$output" == "✘ The agent could read and change everything in ~. Start cbox in a terminal to confirm." ]] \
+    || { printf 'got: %q\n' "$output"; false; }
   CBOX_FOLDER_ALLOW="~/Workspace"
   run _cbox_folder_check "$HOME/proj" </dev/null
   [ "$status" -eq 1 ]

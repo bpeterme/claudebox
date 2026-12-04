@@ -2,7 +2,7 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
-## Unreleased
+## 2026-12-04
 
 - **Warden:** its "unreachable" error now says whether connecting failed or the request broke off afterwards.
 

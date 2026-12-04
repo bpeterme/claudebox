@@ -93,6 +93,7 @@ Setup and checks
   cbox version                 show the version
 
 More: cbox help warden | account | mcp
+Works with: flux, cdot
 Docs: https://github.com/bpeterme/claudebox/tree/main/docs
 EOF
       ;;

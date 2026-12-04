@@ -126,7 +126,7 @@ _runtime_bin() {
     # shellcheck disable=SC2086
     run bash "$CBOX_SH" $args
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Start a session"*"Docs: https://github.com/"* ]]
+    [[ "$output" == *"Start a session"*"Works with: flux, cdot"*"Docs: https://github.com/"* ]]
     [[ "$output" != *"Unknown"* ]]
   done
 }

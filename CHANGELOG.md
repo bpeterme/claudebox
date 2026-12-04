@@ -4,6 +4,10 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-04
 
+- **On start:** cbox now also asks again when the on-start script changed since you allowed it, so an edited script never runs unseen.
+
+## 2026-12-04
+
 - **On start:** a project can name a script in `.cbox` (`[container] on-start = scripts/resume.sh`) that runs whenever cbox starts its container, e.g. to resume interrupted background jobs. cbox asks you once before it runs.
 - **Memory log:** every container now keeps a log of its memory use, one line a minute, so a container that ran out of memory can be looked into afterwards. Projects can read the container's size from `CBOX_MEMORY_MB` and `CBOX_CPUS`. Both need a `cbox reset`.
 - **When memory runs out**, the kernel now ends an agent session or one of its jobs first, not the container. docs/configuration.md has a short guide to sizing a container for many agents.

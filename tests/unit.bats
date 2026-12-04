@@ -55,6 +55,9 @@ PL
   unset CBOX_FOLDER_ASK CBOX_FOLDER_ALLOW
   # shellcheck source=/dev/null
   source "$CBOX_SH"
+  # The tests fake the runtime; on a Mac without Apple's `container` the real
+  # check would refuse every safe container. Tests of the refusal override it.
+  _cbox_mask_supported() { return 0; }
 }
 
 # Runs even when a test failed before its own inline cleanup. A server left
@@ -2355,7 +2358,6 @@ _clean_stubs() {
   _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
 
   _CBOX_RUNTIME=apple
-  _cbox_mask_supported() { return 0; }  # no real `container` here
   rm -f "$capture"; _cbox_create "cbox-unit-nproc" "safe"
   run cat "$capture"
   [[ "$output" == *$'--ulimit\nnproc=512'* ]]
@@ -3494,7 +3496,6 @@ print(sorted(set(g.values())), g.get(hub), lab in g)" "$CBOX_WARDEN_DIR" "$(_fak
   cd "$BATS_TMPDIR"
   _CBOX_RUNTIME=apple
   _CBOX_CMD=_fake_runtime
-  _cbox_mask_supported() { return 0; }  # no real `container` here
   # The network exists after the first create.
   _fake_runtime() {
     echo "$*" >> "$capture"

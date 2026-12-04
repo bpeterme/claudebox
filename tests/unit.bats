@@ -1737,6 +1737,7 @@ _docs_install_setup() {
   echo "# readme" > "$DOCSRC/README.md"
   echo "# modes" > "$DOCSRC/docs/modes.md"
   echo "# a plan" > "$DOCSRC/docs/plans/x.md"
+  echo "# Changelog" > "$DOCSRC/CHANGELOG.md"
   _CBOX_OWN_BUILD_DIR="$DOCSRC"
   rm -f "$CBOX_DATA_DIR"/.docs-installed-*
   TARBALL="$BATS_TMPDIR/docs.tar"; rm -f "$TARBALL" "$BATS_TMPDIR/runtime-calls"
@@ -1751,6 +1752,7 @@ _docs_install_setup() {
   [[ "$(cat "$BATS_TMPDIR/runtime-calls")" == "exec -i --user root box1 sh -c "* ]]
   run tar -tf "$TARBALL"
   [[ "$output" == *"./README.md"* && "$output" == *"./docs/modes.md"* && "$output" == *"./.claude-note.md"* ]]
+  [[ "$output" == *"./CHANGELOG.md"* ]]
   [[ "$output" != *plans* ]]
   run tar -xOf "$TARBALL" ./.claude-note.md
   [[ "$output" == "<!-- cbox"*"/usr/share/doc/claudebox"* ]]

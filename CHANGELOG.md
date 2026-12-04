@@ -1,0 +1,12 @@
+# Changelog
+
+What changed for you in each release. Newest first; releases are named by date.
+
+## Unreleased
+
+- **Folder check:** before a new container shares a broad folder (`~`, `/`, `~/Documents`, `~/Downloads`, a drive, …), cbox asks. `CBOX_FOLDER_ASK` adds folders to that list; with `CBOX_FOLDER_ALLOW` set, any folder outside your project folders asks too. Details: docs/modes.md.
+- **Safe mode hides your other sessions:** a safe container can no longer read the transcripts, prompt history or file history of your other projects. It still sees its own project's memory, read-only. Existing safe containers say so at start; `cbox reset` recreates them.
+- **Start words combine:** `cbox safe shell` opens a shell in a safe container; `safe`, `shell` and `oc` work in any order. `--keep` replaces `cbox keepalive` (which still works).
+- **Shorter help:** `cbox help` is one page; `cbox help warden`, `account` and `mcp` show one area each. A mistyped command or word gets one line instead of the whole help.
+- **Docs:** the README is short; topics moved to docs/. cbox copies the docs into every container, so you can ask Claude about cbox there.
+- `cbox version` prints one line; `cbox -v version` adds the path of the running script.

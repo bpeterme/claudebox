@@ -7717,9 +7717,9 @@ _cbox_claude_wrapper_install() {
 }
 
 # claudebox's docs in the container, so the agent can answer questions about
-# cbox: README.md and docs/*.md (not docs/plans) go to /usr/share/doc/claudebox,
-# and a note in Claude Code's managed instructions (/etc/claude-code/CLAUDE.md)
-# says where they are. A CLAUDE.md there that cbox did not write stays. Copied
+# cbox: README.md, CHANGELOG.md and docs/*.md (not docs/plans) go to
+# /usr/share/doc/claudebox, and a note in Claude Code's managed instructions
+# (/etc/claude-code/CLAUDE.md) says where they are. A CLAUDE.md there that cbox did not write stays. Copied
 # whenever they changed (a new cbox), like flux above; no image rebuild.
 # shellcheck disable=SC2016  # backticks are Markdown, not commands
 _CBOX_DOCS_NOTE='<!-- cbox: written by claudebox at every session start -->
@@ -7727,19 +7727,21 @@ _CBOX_DOCS_NOTE='<!-- cbox: written by claudebox at every session start -->
 
 This session runs in a claudebox container: the user starts it with `cbox` on
 their computer, the host. Its documentation is in /usr/share/doc/claudebox
-(README.md, then docs/). When the user asks about cbox (normal and safe mode,
-cbox.env and .cbox settings, warden credentials, MCP servers, accounts, the
-image), read it and answer from it. `cbox` commands run in a terminal on the
+(README.md, then docs/; CHANGELOG.md says what changed). When the user asks
+about cbox (normal and safe mode, cbox.env and .cbox settings, warden
+credentials, MCP servers, accounts, the image, what is new), read it and
+answer from it. `cbox` commands run in a terminal on the
 host, not in this container: tell the user what to run there.'
 _cbox_docs_install() {
   local name="$1" src="$_CBOX_OWN_BUILD_DIR" sum stamp tmp f
   [[ -f "$src/README.md" && -d "$src/docs" ]] || return 0
-  sum=$({ printf '%s\n' "$_CBOX_DOCS_NOTE"; cat "$src/README.md" "$src"/docs/*.md; } | cksum | cut -d' ' -f1)
+  sum=$({ printf '%s\n' "$_CBOX_DOCS_NOTE"; cat "$src/README.md" "$src"/docs/*.md "$src/CHANGELOG.md" 2>/dev/null; } | cksum | cut -d' ' -f1)
   stamp="$CBOX_DATA_DIR/.docs-installed-$name"
   [[ "$(cat "$stamp" 2>/dev/null)" == "$sum" ]] && return 0
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/cbox-docs.XXXXXX") || return 0
   mkdir -p "$tmp/docs"
   command cp "$src/README.md" "$tmp/"
+  [[ -f "$src/CHANGELOG.md" ]] && command cp "$src/CHANGELOG.md" "$tmp/"
   for f in "$src"/docs/*.md; do command cp "$f" "$tmp/docs/"; done
   printf '%s\n' "$_CBOX_DOCS_NOTE" > "$tmp/.claude-note.md"
   # shellcheck disable=SC2016  # expanded in the container

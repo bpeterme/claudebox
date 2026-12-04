@@ -212,6 +212,11 @@ _CBOX_OPENCODE_CONFIG="/home/claude/.cache/cbox/opencode.json"
 # Claude Code settings cbox writes in the container for sessions in a mail
 # group (claude --settings): the hooks of cbox-mail-watch.
 _CBOX_MAIL_HOOKS="/home/claude/.cache/cbox/mail-hooks.json"
+# The cbox account the container's sessions run on (its name, not the token),
+# written at each session start, removed when there is none. The claude wrapper
+# reads it: with an account, a claude that finds no token never falls back to
+# the saved login (_cbox_claude_wrapper).
+_CBOX_ACCOUNT_MARK="/home/claude/.cache/cbox/account"
 # Claude Code settings for a safe session (claude --settings): WebFetch asks no
 # more, the host's egress question is the gate (see "egress" in the warden python).
 _CBOX_SAFE_SETTINGS="/home/claude/.cache/cbox/safe-settings.json"
@@ -7820,8 +7825,11 @@ _cbox_flux_install() {
 # account than the session's (cbox account). The wrapper takes the token from
 # the nearest process above it that has one, then runs the real claude. It
 # never prints the token; tools could read that process's environment anyway.
+# A process detached from the session (setsid, a daemon) finds none: when the
+# sessions run on a cbox account ($_CBOX_ACCOUNT_MARK), it stops there rather
+# than bill the saved login, which may be another subscription.
 _cbox_claude_wrapper() {
-  cat <<'EOF'
+  sed "s|@ACCOUNT_MARK@|$_CBOX_ACCOUNT_MARK|" <<'EOF'
 #!/bin/sh
 # Installed by cbox: headless claude uses the account of the session that started it.
 if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
@@ -7836,6 +7844,14 @@ if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
     pid=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null)
   done
   unset t pid
+  if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ -s "@ACCOUNT_MARK@" ]; then
+    a=$(head -n 1 "@ACCOUNT_MARK@")
+    echo "claude: not started. This project uses the Claude account '$a' (cbox account), but this" >&2
+    echo "  process runs outside the cbox session (detached?), so it cannot get that account." >&2
+    echo "  The saved login could bill another subscription, so claude stops here." >&2
+    echo "  Fix: start it from the session, or pass CLAUDE_CODE_OAUTH_TOKEN on to it before it detaches." >&2
+    exit 1
+  fi
 fi
 set -f
 IFS=:
@@ -8501,6 +8517,10 @@ _cbox_enter() {
       fi
       # The account's name (not secret), e.g. for a statusline.
       _exec_args+=(-e "CBOX_ACCOUNT=$_CBOX_ACCOUNT_ALIAS")
+      # Account names are [A-Za-z0-9._-] (_cbox_account_valid_name).
+      _run="mkdir -p ${_CBOX_ACCOUNT_MARK%/*} && print -r -- '$_CBOX_ACCOUNT_ALIAS' >| $_CBOX_ACCOUNT_MARK; $_run"
+    else
+      _run="rm -f $_CBOX_ACCOUNT_MARK; $_run"
     fi
     [[ "$mode" != "safe" ]] && _cbox_mcp_relay_start "$name"
     _cbox_generate_claude_json "$name" "$mode" "$_warden_mcp"

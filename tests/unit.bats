@@ -1804,6 +1804,7 @@ _claude_wrapper_setup() {
   [[ -r /proc/self/environ ]] || skip "needs /proc (Linux)"
   W="$BATS_TMPDIR/cw-wrap"; R="$BATS_TMPDIR/cw-real"
   rm -rf "$W" "$R"; mkdir -p "$W" "$R"
+  _CBOX_ACCOUNT_MARK="$BATS_TMPDIR/cw-account"; rm -f "$_CBOX_ACCOUNT_MARK"
   _cbox_claude_wrapper > "$W/claude"; chmod +x "$W/claude"
   printf '#!/bin/sh\necho "token=${CLAUDE_CODE_OAUTH_TOKEN:-none} args=$*"\n' > "$R/claude"
   chmod +x "$R/claude"
@@ -1836,6 +1837,26 @@ _cw_detached() {
   run env CLAUDE_CODE_OAUTH_TOKEN=tok-a PATH="$W:$R:/usr/bin:/bin" \
     sh -c 'CLAUDE_CODE_OAUTH_TOKEN=tok-b claude; true'
   [ "$output" = "token=tok-b args=" ]
+  run _cw_detached env PATH="$W:$R:/usr/bin:/bin" claude
+  [ "$output" = "token=none args=" ]
+}
+
+@test "_cbox_claude_wrapper: with a cbox account, a detached claude stops instead of using the saved login" {
+  _claude_wrapper_setup
+  echo work > "$_CBOX_ACCOUNT_MARK"
+  run _cw_detached env PATH="$W:$R:/usr/bin:/bin" claude -p x
+  [ "$status" -eq 1 ]
+  [[ "$output" == "claude: not started. This project uses the Claude account 'work' (cbox account)"* ]]
+  [[ "$output" == *"pass CLAUDE_CODE_OAUTH_TOKEN on to it"* ]]
+  [[ "$output" != *"token="* ]]
+  # A token of its own, or one from the session above, still runs.
+  run _cw_detached env CLAUDE_CODE_OAUTH_TOKEN=tok-b PATH="$W:$R:/usr/bin:/bin" claude
+  [ "$output" = "token=tok-b args=" ]
+  run env CLAUDE_CODE_OAUTH_TOKEN=tok-a PATH="$W:$R:/usr/bin:/bin" \
+    sh -c 'env -u CLAUDE_CODE_OAUTH_TOKEN claude; true'
+  [ "$output" = "token=tok-a args=" ]
+  # An empty mark (no account) changes nothing.
+  : > "$_CBOX_ACCOUNT_MARK"
   run _cw_detached env PATH="$W:$R:/usr/bin:/bin" claude
   [ "$output" = "token=none args=" ]
 }
@@ -7078,6 +7099,8 @@ PY
       [[ "$output" != *"-e CLAUDE_CODE_OAUTH_TOKEN "* ]]
     fi
     [[ "$output" == *"-e CBOX_ACCOUNT=personal "* ]]
+    # The claude wrapper learns that the sessions run on an account.
+    [[ "$output" == *"print -r -- 'personal' >| /home/claude/.cache/cbox/account;"* ]]
   done
 }
 
@@ -7087,6 +7110,7 @@ PY
   run _enter_safe
   run cat "$BATS_TMPDIR/enter-egress"
   [[ "$output" != *"CBOX_ACCOUNT"* ]]
+  [[ "$output" == *"rm -f /home/claude/.cache/cbox/account;"* ]]
 }
 
 @test "account: a token near its year says how to renew it after the session, with your own notes" {

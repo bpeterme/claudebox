@@ -808,8 +808,26 @@ INI
   run curl -s -w ' %{http_code}' "$url/dead/models"
   log=$(cat "$CBOX_WARDEN_DIR/broker.log")
   _warden_teardown
-  [[ "$output" == *'upstream 127.0.0.1:1 unreachable: ConnectionRefusedError: '*'refused'*' 502' ]]
-  [[ "$log" == *'dead/models -> 502 upstream 127.0.0.1:1 unreachable: ConnectionRefusedError: '* ]]
+  [[ "$output" == *'upstream 127.0.0.1:1 unreachable: connecting failed twice: ConnectionRefusedError: '*'refused'*' 502' ]]
+  [[ "$log" == *'dead/models -> 502 upstream 127.0.0.1:1 unreachable: connecting failed twice: ConnectionRefusedError: '* ]]
+}
+
+@test "warden: an upstream that drops the connection after connecting answers 502 naming the request step" {
+  _warden_setup
+  DROP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+  python3 -c '
+import socket, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(4)
+while True:
+    c, _ = s.accept(); c.recv(65536); c.close()' "$DROP_PORT" &
+  drop_pid=$!
+  printf '[drop]\nupstream = http://127.0.0.1:%s\nauth = bearer\nsecret = cbox.warden.drop\n' "$DROP_PORT" >> "$CBOX_WARDEN_DIR/resources"
+  url=$(_warden_url)
+  run curl -s -w ' %{http_code}' "$url/drop/models"
+  kill "$drop_pid" 2>/dev/null || true
+  _warden_teardown
+  [[ "$output" == *"upstream 127.0.0.1:$DROP_PORT unreachable: connected, then the request failed: RemoteDisconnected: "*' 502' ]]
 }
 
 @test "warden: a failed TLS handshake is tried once more on a fresh connection" {

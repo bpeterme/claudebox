@@ -5036,7 +5036,7 @@ class Broker(http.server.BaseHTTPRequestHandler):
         try:
             conn = upstream_conn(up, 600)
         except OSError as e:
-            return self.fail(502, f"upstream {up.netloc} unreachable: {error_text(e)}", who)
+            return self.fail(502, f"upstream {up.netloc} unreachable: connecting failed twice: {error_text(e)}", who)
         try:
             # Bodies are streamed; without Content-Length, http.client sends them chunked.
             has_body = "Content-Length" in self.headers or "chunked" in self.headers.get("Transfer-Encoding", "").lower()
@@ -5044,7 +5044,7 @@ class Broker(http.server.BaseHTTPRequestHandler):
             resp = conn.getresponse()
         except (OSError, http.client.HTTPException) as e:
             conn.close()
-            return self.fail(502, f"upstream {up.netloc} unreachable: {error_text(e)}", who)
+            return self.fail(502, f"upstream {up.netloc} unreachable: connected, then the request failed: {error_text(e)}", who)
         log_line(self.d, f"{who} {self.command} {name}{rest[:120]} -> {resp.status}")
         self.send_response(resp.status)
         length = resp.getheader("Content-Length")

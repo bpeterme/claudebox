@@ -4,6 +4,10 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-04
 
+- **Warden:** its "unreachable" error now says whether connecting failed or the request broke off afterwards.
+
+## 2026-12-04
+
 - **Warden:** when an API can't be reached, warden tries the connection once more before giving up, and its error now says why (e.g. the exact TLS error), in the reply and in warden's log.
 
 ## 2026-12-04

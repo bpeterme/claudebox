@@ -94,7 +94,7 @@ _mounts_rw() {
   printf '#!/bin/sh\necho "hello $A adj=$(cat /proc/self/oom_score_adj)"\nsleep 2\necho done > scripts/ran\n' > scripts/resume.sh
   chmod +x scripts/resume.sh
   printf '[container]\non-start = scripts/resume.sh\n' > .cbox
-  printf '%s\t%s\n' "$PWD" scripts/resume.sh > "$(_cbox_on_start_file)"
+  printf '%s\t%s\t%s\n' "$PWD" scripts/resume.sh "$(_cbox_sha256 scripts/resume.sh)" > "$(_cbox_on_start_file)"
   _CBOX_BOOTED=1
   local t0=$SECONDS
   _cbox_on_start "$TEST_NAME" -it -w "/Workspace/$TEST_NAME" -e A=world

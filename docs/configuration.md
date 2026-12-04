@@ -88,7 +88,7 @@ Both reach a container when it is created: `cbox reset`.
 
 **On start** (`[container] on-start`): a script in the project that runs in the background whenever cbox starts the container: when it is created, or started again after it stopped or its VM crashed. Not when you join a running container. Use it to resume a project's own background jobs.
 
-- **You allow it once:** the first time, cbox asks on your terminal; again when the setting points to another script. The container and a cloned repo can both write `.cbox`, so nothing runs without that yes.
+- **You allow it, and again after every change:** the first time, cbox asks on your terminal; again when the setting points to another script, or when the script's content changed since your yes (cbox then says so and where to look). The container and a cloned repo can both write `.cbox` and the script, so nothing runs without your yes to exactly that content. Taking the line out of `.cbox` also takes back your yes: put it back and cbox asks again.
 - **How it runs:** in the project folder, as the agent's user, with the session's environment; it keeps running after the session's start. Its output goes to `~/.local/state/cbox/on-start.log` in the container.
 - **Only when cbox starts:** after a crash, nothing runs until you start `cbox` in the project again. The container stops when its last session ends (unless `cbox --keep`), and the script with it.
 - The script must be executable (`chmod +x`); cbox says so if it isn't.

@@ -8213,10 +8213,10 @@ _CBOX_BOOTED=0
 # Where the on-start script's output goes in the container (its own disk).
 _CBOX_ON_START_LOG="/home/claude/.local/state/cbox/on-start.log"
 
-# Folder and script pairs the user allowed, one "<folder><TAB><script>" a line.
-# .cbox is writable from inside the container (and comes with a cloned repo):
-# a script runs only after a yes on the host's terminal, again after the
-# setting changes.
+# Scripts the user allowed, one "<folder><TAB><script><TAB><sha256>" a line.
+# .cbox and the script are writable from inside the container (and come with
+# a cloned repo): a script runs only after a yes on the host's terminal, again
+# after the setting or the script's content changes.
 _cbox_on_start_file() {
   echo "$CBOX_DATA_DIR/on-start-allowed"
 }
@@ -8224,22 +8224,58 @@ _cbox_on_start_file() {
 # Whether script $2 may run at the start of folder $1's container; asks once
 # (host terminal, default no) and remembers a yes.
 _cbox_on_start_allowed() {
-  local folder="$1" script="$2" answer="" out=/dev/stdout f
+  local folder="$1" script="$2" answer="" out=/dev/stdout f sum changed=""
   f=$(_cbox_on_start_file)
-  grep -qxF "$folder"$'\t'"$script" "$f" 2>/dev/null && return 0
+  sum=$(_cbox_sha256 "$folder/$script") || return 1
+  grep -qxF "$folder"$'\t'"$script"$'\t'"$sum" "$f" 2>/dev/null && return 0
+  awk -F'\t' -v d="$folder" -v s="$script" '$1 == d && $2 == s { found = 1 } END { exit !found }' "$f" 2>/dev/null && changed=1
   if [[ ! -t 0 ]]; then
-    echo "⚠  .cbox on-start ($script) did not run: start cbox in a terminal once to allow it" >&2
+    if [[ -n "$changed" ]]; then
+      echo "⚠  .cbox on-start ($script) did not run: it changed since you allowed it. Start cbox in a terminal to check and allow it" >&2
+    else
+      echo "⚠  .cbox on-start ($script) did not run: start cbox in a terminal once to allow it" >&2
+    fi
     return 1
   fi
   _cbox_busy_hold && out=/dev/tty
   {
-    echo "ℹ  .cbox asks to run $script in the container whenever it starts."
+    if [[ -n "$changed" ]]; then
+      echo "⚠  $script changed since you allowed it to run at container start."
+      echo "   Check it first: $(_cbox_shown "$folder/$script")"
+    else
+      echo "ℹ  .cbox asks to run $script in the container whenever it starts."
+    fi
     printf '   Allow it for this project? [y/N] '
   } > "$out"
   read -r answer || answer=""
   _cbox_busy_release
   [[ "$answer" == [yY]* ]] || return 1
-  printf '%s\t%s\n' "$folder" "$script" >> "$f"
+  # The yes replaces what was allowed before for this script.
+  if [[ -f "$f" ]]; then
+    awk -F'\t' -v d="$folder" -v s="$script" '!($1 == d && $2 == s)' "$f" > "$f.tmp" || true
+    mv "$f.tmp" "$f"
+  fi
+  printf '%s\t%s\t%s\n' "$folder" "$script" "$sum" >> "$f"
+}
+
+# Forgets what the user allowed for folder $1, except script $2 (if given):
+# a line taken out of .cbox takes its yes with it, so putting it back asks again.
+_cbox_on_start_forget() {
+  local folder="$1" keep="${2:-}" f
+  f=$(_cbox_on_start_file)
+  [[ -f "$f" ]] || return 0
+  awk -F'\t' -v d="$folder" -v k="$keep" '!($1 == d && $2 != k)' "$f" > "$f.tmp" || true
+  mv "$f.tmp" "$f"
+}
+
+# The SHA-256 of file $1 (hex); fails when it is not a file.
+_cbox_sha256() {
+  [[ -f "$1" ]] || return 1
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum < "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 < "$1" | cut -d' ' -f1
+  fi
 }
 
 # Runs the project's on-start script in container $1, detached, with the
@@ -8248,11 +8284,17 @@ _cbox_on_start_allowed() {
 _cbox_on_start() {
   local name="$1" script a=() x rc=0
   shift
+  script=$(_cbox_project_on_start)
+  # At every session start, also of a running container.
+  _cbox_on_start_forget "$PWD" "$script"
   # cbox is a function of the user's shell: the flag must not outlive this start.
   [[ "$_CBOX_BOOTED" == "1" ]] || return 0
   _CBOX_BOOTED=0
-  script=$(_cbox_project_on_start)
   [[ -n "$script" ]] || return 0
+  if [[ ! -f "$PWD/$script" ]]; then
+    echo "⚠  .cbox on-start did not run: $script is missing" >&2
+    return 0
+  fi
   _cbox_on_start_allowed "$PWD" "$script" || return 0
   for x in "$@"; do [[ "$x" == "-it" ]] || a+=("$x"); done
   # shellcheck disable=SC2016  # expanded in the container

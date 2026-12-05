@@ -2659,6 +2659,19 @@ _codex_update() {
   [ -z "$(ls "$BATS_TMPDIR/codex-update-tmp")" ]
 }
 
+@test "_cbox_codex_update: one install at a time; a lock left by a crash is cleared after 30 minutes" {
+  rm -rf "$BATS_TMPDIR/codex-update" "$BATS_TMPDIR/codex-update-tmp" "$BATS_TMPDIR/codex-update-calls"
+  INSTALL=ok
+  mkdir -p "$BATS_TMPDIR/codex-update/.installing"
+  run _codex_update
+  [ "$status" -eq 0 ]
+  [ ! -e "$BATS_TMPDIR/codex-update-calls" ]
+  touch -t "$(date -d '-31 minutes' +%Y%m%d%H%M 2>/dev/null || date -v-31M +%Y%m%d%H%M)" "$BATS_TMPDIR/codex-update/.installing"
+  _codex_update
+  [ "$(grep -c . "$BATS_TMPDIR/codex-update-calls")" -eq 1 ]
+  [ ! -e "$BATS_TMPDIR/codex-update/.installing" ]
+}
+
 @test "_cbox_codex_hint: after the session, only for a normal container made without Codex" {
   _cbox_rt_label() { echo "$LABEL"; }
   CBOX_CODEX=1 LABEL="" run _cbox_codex_hint box normal

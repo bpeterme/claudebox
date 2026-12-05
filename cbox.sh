@@ -6444,9 +6444,14 @@ _cbox_codex_update() {
   if [[ -x "$CBOX_CODEX_DIR/pkg/bin/codex" ]]; then
     [[ -z "$force" && -f "$stamp" ]] && return 0
     _cbox_busy_begin "checking for codex updates..."
-  else
-    _cbox_step "Installing Codex (once, about 400 MB)..."
   fi
+  # One install at a time: sessions started together (e.g. by /team) would
+  # write into the same folder at once; the others go on without waiting. A
+  # lock older than 30 minutes was left by a crash.
+  local lock="$CBOX_CODEX_DIR/.installing"
+  find "$lock" -maxdepth 0 -mmin +30 -exec rmdir {} \; 2>/dev/null || true
+  mkdir "$lock" 2>/dev/null || return 0
+  [[ -x "$CBOX_CODEX_DIR/pkg/bin/codex" ]] || _cbox_step "Installing Codex (once, about 400 MB)..."
   if out=$($_CBOX_CMD run --rm -v "$CBOX_CODEX_DIR/pkg:$_CBOX_CODEX_PKG" "$CBOX_IMAGE" \
       npm install -g --prefix "$_CBOX_CODEX_PKG" --no-fund --no-audit @openai/codex@latest 2>&1); then
     touch "$stamp"
@@ -6456,6 +6461,7 @@ _cbox_codex_update() {
     # shellcheck disable=SC2001  # indents every line; ${//} cannot anchor per line
     echo "$out" | tail -n 5 | sed 's/^/    /'
   fi
+  rmdir "$lock" 2>/dev/null || true
   return 0
 }
 

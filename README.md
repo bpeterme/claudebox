@@ -60,6 +60,7 @@ cbox copies these docs into every container (`/usr/share/doc/claudebox`) and tel
 | [Credentials (warden)](docs/warden.md) | APIs, storage, SSH, MCP servers, WhatsApp chats, agent mail |
 | [Host MCP servers](docs/mcp.md) | Mac apps (Calendar, Reminders, …) in the container |
 | [Several Claude accounts](docs/accounts.md) | switch subscriptions, pin one per project |
+| [Codex as Claude's helper](docs/codex.md) | a second opinion from OpenAI's Codex, read-only |
 | [The container image](docs/image.md) | what's inside, your own additions |
 | [Voice and screenshots](docs/voice-and-screenshots.md) | `/voice` dictation, screenshots into the container (macOS) |
 | [How it works](docs/how-it-works.md) | names, mounts, updates, sessions |

@@ -178,6 +178,10 @@ CBOX_SHARE_DIR="${CBOX_SHARE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/claudebox/shar
 # session on this host closes, and these browsers are ~660 MB we never want to
 # re-download.
 CBOX_PLAYWRIGHT_DIR="${CBOX_PLAYWRIGHT_DIR:-$CBOX_DATA_DIR/ms-playwright}"
+# Codex as Claude's helper (CBOX_CODEX=1, normal mode): the program (pkg/,
+# installed once, read-only in every container), its login (login/, shared by
+# all containers) and the launcher on the container's PATH (codex).
+CBOX_CODEX_DIR="${CBOX_CODEX_DIR:-$CBOX_DATA_DIR/codex}"
 # Host MCP servers relayed into the container (see "MCP relay" below)
 CBOX_MCP_CONFIG="${CBOX_MCP_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/claudebox/mcp.json}"
 _CBOX_MCP_RELAY="/home/claude/.local/bin/cbox-mcp-relay"
@@ -742,6 +746,7 @@ _cbox_force_update() {
 
   $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
     npm update -g --no-fund "$agent_pkg"
+  [[ "$mode" == "normal" ]] && _cbox_codex_update force
   # A tunnel started just for this goes again; a session's stays.
   (( had_tunnel )) || _cbox_tunnel_stop "$name"
   _cbox_busy_end
@@ -6404,6 +6409,65 @@ _cbox_seed_playwright() {
 }
 
 # ---------------------------------------------------------
+# Codex as Claude's helper
+# ---------------------------------------------------------
+
+# With CBOX_CODEX=1, normal containers get Codex for Claude to ask (read-only,
+# see _CBOX_CODEX_NOTE). The program is installed once per machine into
+# $CBOX_CODEX_DIR/pkg and mounted read-only, so no container can change what
+# the others run; installs and updates run in a throwaway container instead.
+# The login in $CBOX_CODEX_DIR/login is shared, like Claude's, so a refresh in
+# one container keeps it valid for all. Safe mode does not get Codex yet.
+_CBOX_CODEX_PKG=/opt/cbox-codex
+
+_cbox_codex_on() { [[ "${CBOX_CODEX:-0}" == "1" ]]; }
+
+# The folders and the launcher must exist before a container mounts them: the
+# runtime would create a missing one root-owned (as a folder, even for the
+# launcher). npm's own bin/codex is a relative link, so the launcher calls it
+# where the program is mounted.
+_cbox_codex_prepare() {
+  local launcher="$CBOX_CODEX_DIR/codex" want
+  mkdir -p "$CBOX_CODEX_DIR/pkg" "$CBOX_CODEX_DIR/login"
+  want=$(printf '#!/bin/sh\nexec %s/bin/codex "$@"' "$_CBOX_CODEX_PKG")
+  [[ "$(cat "$launcher" 2>/dev/null)" == "$want" ]] || printf '%s\n' "$want" > "$launcher"
+  chmod 755 "$launcher"
+}
+
+# Installs Codex on first use and updates it once a day ($1 = force: now).
+# Never fails the session: without Codex, Claude works as before.
+_cbox_codex_update() {
+  local force="${1:-}" stamp out
+  _cbox_codex_on || return 0
+  _cbox_codex_prepare
+  stamp="${TMPDIR:-/tmp}/.cbox-update-codex-$(date +%Y-%m-%d)"
+  if [[ -x "$CBOX_CODEX_DIR/pkg/bin/codex" ]]; then
+    [[ -z "$force" && -f "$stamp" ]] && return 0
+    _cbox_busy_begin "checking for codex updates..."
+  else
+    _cbox_step "Installing Codex (once, about 400 MB)..."
+  fi
+  if out=$($_CBOX_CMD run --rm -v "$CBOX_CODEX_DIR/pkg:$_CBOX_CODEX_PKG" "$CBOX_IMAGE" \
+      npm install -g --prefix "$_CBOX_CODEX_PKG" --no-fund --no-audit @openai/codex@latest 2>&1); then
+    touch "$stamp"
+    _cbox_log "$out"
+  else
+    echo "⚠  Could not install or update Codex (tried again next session):"
+    # shellcheck disable=SC2001  # indents every line; ${//} cannot anchor per line
+    echo "$out" | tail -n 5 | sed 's/^/    /'
+  fi
+  return 0
+}
+
+# After the session: Codex is on, but this container was created without it.
+_cbox_codex_hint() {
+  local name="$1" mode="$2"
+  [[ "$mode" == "normal" ]] && _cbox_codex_on || return 0
+  [[ "$(_cbox_rt_label "$name" cbox.codex)" == "on" ]] && return 0
+  echo "ℹ  This container has no Codex yet (CBOX_CODEX=1). Recreate it when convenient: cbox reset"
+}
+
+# ---------------------------------------------------------
 # container creation
 # ---------------------------------------------------------
 
@@ -7586,6 +7650,15 @@ _cbox_create() {
       -v "$CBOX_SHARE_DIR:/home/claude/share"
       -v "$CBOX_PLAYWRIGHT_DIR:/opt/ms-playwright"
     )
+    if _cbox_codex_on; then
+      _cbox_codex_prepare
+      args+=(
+        --label "cbox.codex=on"
+        -v "$CBOX_CODEX_DIR/pkg:$_CBOX_CODEX_PKG:ro"
+        -v "$CBOX_CODEX_DIR/codex:/usr/local/bin/codex:ro"
+        -v "$CBOX_CODEX_DIR/login:/home/claude/.codex"
+      )
+    fi
     while IFS= read -r _cm; do
       [[ -n "$_cm" ]] && args+=(-v "$_cm")
     done <<<"$config_mounts"
@@ -7931,10 +8004,30 @@ about cbox (normal and safe mode, cbox.env and .cbox settings, warden
 credentials, MCP servers, accounts, the image, what is new), read it and
 answer from it. `cbox` commands run in a terminal on the
 host, not in this container: tell the user what to run there.'
+# Added to the note in containers that have Codex (label cbox.codex=on).
+# shellcheck disable=SC2016  # backticks are Markdown, not commands
+_CBOX_CODEX_NOTE='
+# Codex
+
+Codex, the coding agent from OpenAI, is installed here for a second opinion
+from a different model. Ask it when the user wants that ("ask Codex", "let
+Codex review this"), not on your own. It always runs read-only: it reads and
+suggests, you decide and apply.
+
+    timeout 600 codex exec --json --skip-git-repo-check -s read-only -c approval_policy="never" "<task>"
+    timeout 600 codex exec --json --skip-git-repo-check -s read-only -c approval_policy="never" resume <thread_id> "<follow-up>"
+
+- The `thread.started` line has the thread id; `item.completed` lines of
+  type `agent_message` have its answers. `resume` keeps the thread'"'"'s context.
+- It starts knowing nothing: name the files, the diff or the question.
+- Not signed in: run `codex login --device-auth` in the background and give
+  the user the link and the code it prints.
+- Quota used up or an error: tell the user, do not retry.'
 _cbox_docs_install() {
-  local name="$1" src="$_CBOX_OWN_BUILD_DIR" sum stamp tmp f
+  local name="$1" src="$_CBOX_OWN_BUILD_DIR" sum stamp tmp f note="$_CBOX_DOCS_NOTE"
   [[ -f "$src/README.md" && -d "$src/docs" ]] || return 0
-  sum=$({ printf '%s\n' "$_CBOX_DOCS_NOTE"; cat "$src/README.md" "$src"/docs/*.md "$src/CHANGELOG.md" 2>/dev/null; } | cksum | cut -d' ' -f1)
+  [[ "$(_cbox_rt_label "$name" cbox.codex)" == "on" ]] && note+=$'\n'"$_CBOX_CODEX_NOTE"
+  sum=$({ printf '%s\n' "$note"; cat "$src/README.md" "$src"/docs/*.md "$src/CHANGELOG.md" 2>/dev/null; } | cksum | cut -d' ' -f1)
   stamp="$CBOX_DATA_DIR/.docs-installed-$name"
   [[ "$(cat "$stamp" 2>/dev/null)" == "$sum" ]] && return 0
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/cbox-docs.XXXXXX") || return 0
@@ -7942,7 +8035,7 @@ _cbox_docs_install() {
   command cp "$src/README.md" "$tmp/"
   [[ -f "$src/CHANGELOG.md" ]] && command cp "$src/CHANGELOG.md" "$tmp/"
   for f in "$src"/docs/*.md; do command cp "$f" "$tmp/docs/"; done
-  printf '%s\n' "$_CBOX_DOCS_NOTE" > "$tmp/.claude-note.md"
+  printf '%s\n' "$note" > "$tmp/.claude-note.md"
   # shellcheck disable=SC2016  # expanded in the container
   if tar -c -C "$tmp" . 2>/dev/null | $_CBOX_CMD exec -i --user root "$name" sh -c '
       set -e
@@ -8432,6 +8525,7 @@ _cbox_enter() {
   if [[ "$command" != "zsh" ]]; then
     _cbox_busy_begin "checking for ${agent_bin} updates..."
     _cbox_maybe_update "$name" "$mode"
+    [[ "$mode" == "normal" ]] && _cbox_codex_update
     _cbox_busy_begin "syncing Claude config..."
     if command -v cdot >/dev/null 2>&1 && _cbox_check_companion_api cdot "$_CBOX_CDOT_API"; then
       if [[ "$agent_bin" == "claude" ]]; then
@@ -8623,6 +8717,7 @@ _cbox_enter() {
   # including stopping the container.
   CLAUDE_CODE_OAUTH_TOKEN="${_CBOX_ACCOUNT_TOKEN:-}" $_CBOX_CMD exec "${_exec_args[@]}" "$name" zsh -ic "$_run" || true
   [[ -z "${_CBOX_ACCOUNT_ALIAS:-}" ]] || _cbox_account_age_check "$_CBOX_ACCOUNT_ALIAS"
+  _cbox_codex_hint "$name" "$mode"
   trap - HUP TERM
   _cbox_awake_stop
 

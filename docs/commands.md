@@ -35,7 +35,7 @@
 
 | Command | Description |
 |---------|-------------|
-| `cbox update` | Force-update the active agent inside a running container |
+| `cbox update` | Force-update the active agent inside a running container (and Codex, with `CBOX_CODEX=1`) |
 | `cbox doctor` | Run environment diagnostics: where your settings, data and logs are, companion tool status and, on macOS, whether Apple container is up to date |
 | `cbox mcp` | Show host MCP servers and relay status |
 | `cbox mcp import` | Import MCP servers from Claude Desktop / Claude Code on the host |

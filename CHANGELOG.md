@@ -2,6 +2,10 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## Unreleased
+
+- **Codex:** with `CBOX_CODEX=1` in `cbox.env`, Claude can ask OpenAI's Codex for a second opinion, such as a review of a change. Codex only reads and suggests; Claude applies. A free ChatGPT account is enough. See "Codex as Claude's helper" in the docs.
+
 ## 2026-12-05
 
 - **Warden:** when a secure connection to an API fails at the start (as with OpenRouter behind some networks), warden's retry falls back to the older, widely supported encryption setup and notes this in its log. Needs Python 3.15 on the host.

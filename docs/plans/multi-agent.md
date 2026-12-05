@@ -1,6 +1,6 @@
 # Plan: more agents in claudebox (Codex, pi)
 
-Status: draft, updated 2026-12-06. Nothing built yet.
+Status: draft, updated 2026-12-06. Phase 1 built (`CBOX_CODEX=1`), not yet checked on a Mac.
 
 ## Goals
 
@@ -38,23 +38,24 @@ codex exec --json -s read-only -c approval_policy="never" resume <thread_id> "<f
 ### 3. Install: once, shared by all containers
 
 - About 400 MB, so not in claudebox's image (open decision 2). Users who want it there can add it to their own image additions.
-- Installed on first use into a host folder in `CBOX_DATA_DIR`, mounted into every container, like the Playwright browser cache: one copy, survives `cbox reset`.
-- Containers mount it read-only, so a container cannot change the program other containers run. Only cbox installs and updates it.
-- The daily update covers every installed agent, not only the active one. Today it updates only the active agent's package, so Codex would stay at its first version.
+- Turned on with `CBOX_CODEX=1` in `cbox.env`; installed at the next session start into `$CBOX_DATA_DIR/codex/pkg`, mounted into every normal container at `/opt/cbox-codex`: one copy, survives `cbox reset`.
+- Containers mount it read-only, so a container cannot change the program other containers run (they have sudo, so a root-owned folder would not do). Installs and updates run in a throwaway container with only that folder mounted writable.
+- A launcher (`$CBOX_DATA_DIR/codex/codex`, mounted at `/usr/local/bin/codex`) puts it on the PATH without an image change; npm's own `bin/codex` is a relative link and only works where the program is mounted.
+- Updated once a day at the first session start, and by `cbox update`.
 
 ### 4. Login: once, kept across resets
 
 - `codex login --device-auth`: the browser login's callback on `localhost:1455` cannot reach the container; device auth shows a code to enter in the browser.
-- `CODEX_HOME` points to a host folder in `CBOX_DATA_DIR`, shared by all containers like Claude's login, so a refresh in one keeps it valid for all.
+- `$CBOX_DATA_DIR/codex/login` is mounted as `~/.codex`, shared by all normal containers like Claude's login, so a refresh in one keeps it valid for all.
 - An API key through warden works instead (section "Spike findings").
 
 ### 5. Teaching Claude
 
-A skill describes when to ask Codex (second opinion, review of a diff, a different model's view), the commands above, the sandbox rule, and what to do when Codex's quota is used up: report it, do not retry. Where it ships is decided in phase 1.
+A section in the managed instructions cbox already writes (`/etc/claude-code/CLAUDE.md`), only in containers that have Codex (label `cbox.codex=on`): when to ask Codex (only when the user wants it), the commands above, the sandbox rule, how to sign in, and what to do when its quota is used up: report it, do not retry. Always loaded, so no skill is needed.
 
-### 6. Safe mode
+### 6. Safe mode (later)
 
-Codex's sign-in and API hosts on the default egress allowlist (exact list from a test with a real login), and the login folder shared like Claude's. Codex through warden stays normal mode only (open decision 4).
+Not in phase 1: safe containers get no Codex. Needed first: Codex's sign-in and API hosts for the default egress allowlist (exact list from a test with a real login), and a login shared without the whole `~/.codex` (it holds the transcripts of normal sessions, which safe mode hides), e.g. a hard-linked `auth.json` like Claude's. Codex through warden stays normal mode only (open decision 4).
 
 ## Vision: `cbox codex` and agent modules
 
@@ -121,7 +122,8 @@ Agents you start yourself run without their own sandbox, as Claude Code does tod
 | # | Step | Time | Result |
 |---|---|---|---|
 | 0 | Spike: Codex and pi in a container | done | Findings below |
-| 1 | Codex as Claude's tool | about 4 h | Shared install + login folders, daily update for all installed agents, skill, safe-mode hosts |
+| 1 | Codex as Claude's tool | built | `CBOX_CODEX=1`: shared install (read-only) + login folders, daily update, instructions for Claude; normal mode only |
+| 1b | Codex in safe mode | about 2 h | Allowlist hosts, shared `auth.json` |
 | 2 | Module refactor: claude and opencode move into `agents/` | about 4 h | No behavior change; all existing tests pass |
 | 3 | `cbox codex` | about 2 h | Codex as its own agent, on phase 1's install and login |
 | 4 | pi, basic support | about 2 h | `cbox pi`, OpenRouter |

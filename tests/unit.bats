@@ -1850,6 +1850,19 @@ _docs_install_setup() {
   [ "$(grep -c '^exec ' "$BATS_TMPDIR/runtime-calls")" -eq 2 ]
 }
 
+@test "_cbox_docs_install: the note teaches Codex only in containers that have it" {
+  _docs_install_setup
+  _cbox_rt_label() { [[ "$2" == cbox.codex ]] && echo "$LABEL"; }
+  LABEL="" _cbox_docs_install box1
+  run tar -xOf "$TARBALL" ./.claude-note.md
+  [[ "$output" != *Codex* ]]
+  # Getting Codex (a new container) changes the note, so it is copied again.
+  LABEL=on _cbox_docs_install box1
+  [ "$(grep -c '^exec ' "$BATS_TMPDIR/runtime-calls")" -eq 2 ]
+  run tar -xOf "$TARBALL" ./.claude-note.md
+  [[ "$output" == "<!-- cbox"*"/usr/share/doc/claudebox"*"# Codex"*"-s read-only"*"resume <thread_id>"* ]]
+}
+
 @test "_cbox_docs_install: the container keeps a CLAUDE.md cbox did not write" {
   _docs_install_setup
   # Run the container side for real, with its paths moved into a temp root.
@@ -2567,6 +2580,95 @@ _clean_stubs() {
 
   _cbox_create "cbox-unit-precreate" "safe"
   [ -d "$CBOX_PLAYWRIGHT_DIR" ]
+}
+
+@test "_cbox_create: CBOX_CODEX=1 mounts Codex read-only and its login writable, in normal mode only" {
+  local capture="$BATS_TMPDIR/create-codex-args"
+  cd "$BATS_TMPDIR"
+  CBOX_CODEX_DIR="$BATS_TMPDIR/codex-create"; rm -rf "$CBOX_CODEX_DIR"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+
+  rm -f "$capture"; CBOX_CODEX=1 _cbox_create "cbox-unit-codex" "normal"
+  run cat "$capture"
+  [[ "$output" == *$'--label\ncbox.codex=on'* ]]
+  [[ "$output" == *"$CBOX_CODEX_DIR/pkg:/opt/cbox-codex:ro"* ]]
+  [[ "$output" == *"$CBOX_CODEX_DIR/codex:/usr/local/bin/codex:ro"* ]]
+  [[ "$output" == *"$CBOX_CODEX_DIR/login:/home/claude/.codex"$'\n'* ]]
+  # Everything it mounts exists first, the launcher as a file.
+  [ -d "$CBOX_CODEX_DIR/pkg" ] && [ -d "$CBOX_CODEX_DIR/login" ] && [ -x "$CBOX_CODEX_DIR/codex" ]
+  [ "$(tail -n 1 "$CBOX_CODEX_DIR/codex")" = 'exec /opt/cbox-codex/bin/codex "$@"' ]
+
+  rm -f "$capture"; CBOX_CODEX=1 _cbox_create "cbox-unit-codex" "safe"
+  run cat "$capture"
+  [[ "$output" != *"cbox.codex"* && "$output" != *"$CBOX_CODEX_DIR"* ]]
+
+  rm -f "$capture"; CBOX_CODEX=0 _cbox_create "cbox-unit-codex" "normal"
+  run cat "$capture"
+  [[ "$output" != *"cbox.codex"* && "$output" != *"$CBOX_CODEX_DIR"* ]]
+}
+
+# _cbox_codex_update with a fake runtime; its calls land in $capture,
+# INSTALL=ok makes the install put a codex binary in place, INSTALL=fail fails.
+_codex_update() {
+  capture="$BATS_TMPDIR/codex-update-calls"
+  CBOX_CODEX_DIR="$BATS_TMPDIR/codex-update"
+  export TMPDIR="$BATS_TMPDIR/codex-update-tmp"; mkdir -p "$TMPDIR"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() {
+    echo "$*" >> "$capture"
+    [[ "$INSTALL" == fail ]] && { echo "npm ERR! network"; return 1; }
+    mkdir -p "$CBOX_CODEX_DIR/pkg/bin"; : > "$CBOX_CODEX_DIR/pkg/bin/codex"; chmod +x "$CBOX_CODEX_DIR/pkg/bin/codex"
+  }
+  CBOX_CODEX=1 _cbox_codex_update "$@"
+}
+
+@test "_cbox_codex_update: installs in a throwaway container with the program folder writable there only" {
+  rm -rf "$BATS_TMPDIR/codex-update" "$BATS_TMPDIR/codex-update-tmp" "$BATS_TMPDIR/codex-update-calls"
+  INSTALL=ok
+  run _codex_update
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Installing Codex (once"* ]]
+  run cat "$BATS_TMPDIR/codex-update-calls"
+  [ "$output" = "run --rm -v $BATS_TMPDIR/codex-update/pkg:/opt/cbox-codex claudebox npm install -g --prefix /opt/cbox-codex --no-fund --no-audit @openai/codex@latest" ]
+}
+
+@test "_cbox_codex_update: once a day, again with force; off without CBOX_CODEX" {
+  rm -rf "$BATS_TMPDIR/codex-update" "$BATS_TMPDIR/codex-update-tmp" "$BATS_TMPDIR/codex-update-calls"
+  INSTALL=ok
+  _codex_update; _codex_update
+  [ "$(grep -c . "$BATS_TMPDIR/codex-update-calls")" -eq 1 ]
+  _codex_update force
+  [ "$(grep -c . "$BATS_TMPDIR/codex-update-calls")" -eq 2 ]
+  # Installed, a new day: updated quietly.
+  rm -f "$BATS_TMPDIR/codex-update-tmp"/.cbox-update-codex-*
+  run _codex_update
+  [[ "$output" != *"Installing"* ]]
+  [ "$(grep -c . "$BATS_TMPDIR/codex-update-calls")" -eq 3 ]
+  rm -f "$BATS_TMPDIR/codex-update-tmp"/.cbox-update-codex-*
+  _CBOX_CMD=_fake_runtime CBOX_CODEX=0 _cbox_codex_update
+  [ "$(grep -c . "$BATS_TMPDIR/codex-update-calls")" -eq 3 ]
+}
+
+@test "_cbox_codex_update: a failed install warns, never fails the session, and is tried again next time" {
+  rm -rf "$BATS_TMPDIR/codex-update" "$BATS_TMPDIR/codex-update-tmp" "$BATS_TMPDIR/codex-update-calls"
+  INSTALL=fail
+  run _codex_update
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Could not install or update Codex"*"npm ERR! network"* ]]
+  [ -z "$(ls "$BATS_TMPDIR/codex-update-tmp")" ]
+}
+
+@test "_cbox_codex_hint: after the session, only for a normal container made without Codex" {
+  _cbox_rt_label() { echo "$LABEL"; }
+  CBOX_CODEX=1 LABEL="" run _cbox_codex_hint box normal
+  [[ "$output" == *"no Codex yet"*"cbox reset"* ]]
+  CBOX_CODEX=1 LABEL=on run _cbox_codex_hint box normal
+  [ -z "$output" ]
+  CBOX_CODEX=1 LABEL="" run _cbox_codex_hint box safe
+  [ -z "$output" ]
+  CBOX_CODEX=0 LABEL="" run _cbox_codex_hint box normal
+  [ -z "$output" ]
 }
 
 @test "_cbox_create: skips symlink targets nested inside a mounted target directory" {

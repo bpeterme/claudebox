@@ -29,10 +29,10 @@ codex exec --json -s read-only -c approval_policy="never" resume <thread_id> "<f
 - Every call runs under `timeout`: a model that keeps failing makes Codex retry for minutes.
 - A finished `exec` is the "done" signal; no pane watching and no mail.
 
-### 2. Sandbox: read-only unless Claude hands over a task
+### 2. Sandbox: read-only
 
-- Reviews and questions run with `-s read-only` (checked: a write attempt fails, no file is created).
-- `-s workspace-write` only when Claude gives Codex a task that changes files, and never while Claude edits the same files.
+- Codex always runs with `-s read-only` (checked: a write attempt fails, no file is created). It reads, runs read-only commands and suggests; Claude applies the changes.
+- So only one agent writes to the working tree, and Claude's permissions stay the one place that decides about changes.
 - This differs from `cbox codex` (below), where the container is the sandbox and Codex's own sandbox is off.
 
 ### 3. Install: once, shared by all containers
@@ -164,4 +164,4 @@ Still to check: Codex and pi in safe mode (hosts for the allowlist).
 2. **Decided:** every agent except Claude Code is installed on first use, not in claudebox's image (opencode moves out of the image too). Stage 1's shared install folder is where they go.
 3. **Codex full support (MCP relay, warden mail) for `cbox codex`?** Not needed for stage 1. Decide in phase 3.
 4. **Warden in safe mode:** safe containers start no warden, so agents that reach their model through warden run in normal mode only. Reaching warden through the tunnel, like the egress proxy, would change that but widens what safe mode can reach. Decide when phase 5 starts.
-5. **Write tasks for Codex in stage 1:** allow `workspace-write` at all, or keep Codex read-only and let Claude apply its suggestions? Leaning read-only first.
+5. **Decided (2026-12-06):** Codex stays read-only in stage 1; Claude applies its suggestions. Write tasks (`workspace-write`) can be reconsidered once stage 1 is in use.

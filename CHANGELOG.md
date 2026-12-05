@@ -2,7 +2,7 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
-## Unreleased
+## 2026-12-06
 
 - **Codex:** with `CBOX_CODEX=1` in `cbox.env`, Claude can ask OpenAI's Codex for a second opinion, such as a review of a change. Codex only reads and suggests; Claude applies. A free ChatGPT account is enough. See "Codex as Claude's helper" in the docs.
 

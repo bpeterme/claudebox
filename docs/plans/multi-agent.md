@@ -1,18 +1,62 @@
 # Plan: more agents in claudebox (Codex, pi)
 
-Status: draft, 2026-11-17. Nothing built yet.
+Status: draft, updated 2026-12-06. Nothing built yet.
 
 ## Goals
 
-- **Claude leads for now.** Later, the lead should be switchable to another agent.
-- **Agents are modules.** Adding, adapting or dropping one agent does not touch the others or cbox's core.
+- **Now: Codex as Claude's helper.** Codex runs inside the container and Claude drives it, e.g. as a reviewer from a different model. You keep working with Claude only.
+- **Vision: `cbox codex`.** Codex (and pi) as agents of their own, started like Claude, with agents as modules and a switchable lead later.
 - **Two uses:** a reviewer from a different model (catches other mistakes), and spreading work across providers and subscriptions.
-- **Sign-in:** the OpenRouter API through warden today; a Codex subscription later.
+- **Sign-in:** a ChatGPT login (the free plan works, see the findings) or an API key through warden.
 - **opencode stays.**
 
-Not in this plan: building lead switching (phase 5 gets its own plan).
+Not in this plan: building lead switching (it gets its own plan).
 
-## Design
+## Stage 1: Codex as Claude's tool
+
+### 1. How Claude talks to Codex
+
+No MCP server and no mail: Claude runs Codex from its Bash tool and reads the result.
+
+```
+codex exec --json -s read-only -c approval_policy="never" "<task>"
+codex exec --json -s read-only -c approval_policy="never" resume <thread_id> "<follow-up>"
+```
+
+- `--json` prints one event per line; `thread.started` carries the thread id, `item.completed` the answers and the commands Codex ran.
+- `resume <thread_id>` continues the same thread with its context, so Claude can ask follow-up questions.
+- `approval_policy="never"` is required: without it, `codex exec` stops at the first command that needs an approval.
+- Every call runs under `timeout`: a model that keeps failing makes Codex retry for minutes.
+- A finished `exec` is the "done" signal; no pane watching and no mail.
+
+### 2. Sandbox: read-only unless Claude hands over a task
+
+- Reviews and questions run with `-s read-only` (checked: a write attempt fails, no file is created).
+- `-s workspace-write` only when Claude gives Codex a task that changes files, and never while Claude edits the same files.
+- This differs from `cbox codex` (below), where the container is the sandbox and Codex's own sandbox is off.
+
+### 3. Install: once, shared by all containers
+
+- About 400 MB, so not in claudebox's image (open decision 2). Users who want it there can add it to their own image additions.
+- Installed on first use into a host folder in `CBOX_DATA_DIR`, mounted into every container, like the Playwright browser cache: one copy, survives `cbox reset`.
+- Containers mount it read-only, so a container cannot change the program other containers run. Only cbox installs and updates it.
+- The daily update covers every installed agent, not only the active one. Today it updates only the active agent's package, so Codex would stay at its first version.
+
+### 4. Login: once, kept across resets
+
+- `codex login --device-auth`: the browser login's callback on `localhost:1455` cannot reach the container; device auth shows a code to enter in the browser.
+- `CODEX_HOME` points to a host folder in `CBOX_DATA_DIR`, shared by all containers like Claude's login, so a refresh in one keeps it valid for all.
+- An API key through warden works instead (section "Spike findings").
+
+### 5. Teaching Claude
+
+A skill describes when to ask Codex (second opinion, review of a diff, a different model's view), the commands above, the sandbox rule, and what to do when Codex's quota is used up: report it, do not retry. Where it ships is decided in phase 1.
+
+### 6. Safe mode
+
+Codex's sign-in and API hosts on the default egress allowlist (exact list from a test with a real login), and the login folder shared like Claude's. Codex through warden stays normal mode only (open decision 4).
+
+## Vision: `cbox codex` and agent modules
 
 ### 1. One folder per agent
 
@@ -27,7 +71,7 @@ tests/agents/<name>.bats
 
 - `agent.conf` (git-config format, like `.cbox`): command name, login folders kept across resets, hosts safe mode allows, and capabilities (below).
 - `hooks.sh` (optional): functions cbox calls at fixed points, e.g. when a container is created, when config is written, at sign-in.
-- `install.sh`: how the image gets the agent.
+- `install.sh`: how the agent is installed (stage 1's shared install folder for all agents but Claude).
 - **Drop an agent** = delete its folder and its test file. **Adapt one** = edit only its folder.
 - The Homebrew formula installs `agents/` next to the dockerfile.
 
@@ -44,12 +88,7 @@ cbox's core and `/team` never ask "is this Claude?". They ask what an agent can 
 
 This is what makes lead switching possible later: an agent becomes lead-capable by gaining the capability, not by changes to the core.
 
-### 3. Sign-in
-
-- **API key (OpenRouter):** a warden http resource, as today. The key never enters the container.
-- **Codex subscription:** `codex login --device-auth` (the browser callback on localhost:1455 cannot reach the container). The login is kept in the agent's login folder, as Claude's is today. Warden routing does not apply to subscription traffic.
-
-### 4. Commands
+### 3. Commands
 
 One pattern for every agent: `cbox [<agent>] [safe|shell|…]`.
 
@@ -65,40 +104,33 @@ One pattern for every agent: `cbox [<agent>] [safe|shell|…]`.
 - Default agent, first match wins: `[container] agent =` in the project's `.cbox`, then `CBOX_AGENT` in `cbox.env`, then `claude`.
 - An agent folder named like a cbox command (`safe`, `reset`, …) is refused when it loads.
 - No picker at start: the choice rarely changes within a project.
+- `cbox codex` reuses stage 1's install and login: nothing new to sign in to.
 
-### 5. The container is the sandbox
+### 4. The container is the sandbox
 
-Agents run without their own sandbox, as Claude Code does today (its sandbox is off): Codex gets `--sandbox danger-full-access`. When an agent asks before acting (Claude's permissions, Codex's `--ask-for-approval`) stays the user's choice.
+Agents you start yourself run without their own sandbox, as Claude Code does today (its sandbox is off): Codex gets `--sandbox danger-full-access`. When an agent asks before acting (Claude's permissions, Codex's `--ask-for-approval`) stays the user's choice. Codex as Claude's tool is the exception (stage 1, section 2).
 
-### 6. Safe mode
+### 5. Workers in `/team`
 
-Agents with a subscription login work in safe mode the way Claude does: login in the container, their hosts on the egress allowlist, no MCP relay and no warden. For Codex (once there is a subscription):
-
-- its sign-in and API hosts on the default allowlist (exact list from a test with a real login);
-- `~/.codex/auth.json` shared between safe and normal containers, like Claude's `.credentials.json` (hard link), so a refresh in either keeps both valid;
-- its WebSocket connection through the egress proxy (untested; Codex falls back to HTTPS).
-
-Agents that reach their model through warden (OpenRouter) are normal mode only (open decision 4).
-
-### 7. Workers in `/team`
-
-- The `worker` command takes an agent name; the lead picks one per task, e.g. a Codex reviewer for Claude's work.
+- The `worker` command takes an agent name; the lead picks one per task.
+- Codex as a reviewer needs no worker: stage 1 covers it. Workers are for agents you want to watch in a pane, and for pi.
 - "Done" signal: warden mail for agents with `mail`; the lead watches the pane for others (pi).
 
 ## Phases
 
 | # | Step | Time | Result |
 |---|---|---|---|
-| 0 | Spike: Codex and pi in `cbox shell`, normal and safe mode | 30–60 min | Where install, sign-in, own sandbox, MCP config and egress break; findings added here |
-| 1 | Module refactor: claude and opencode move into `agents/` | about 4 h | No behavior change; all existing tests pass |
-| 2 | Codex, basic support | 2–3 h | `cbox codex`, login kept, safe mode, OpenRouter + subscription |
-| 3 | pi, basic support | about 2 h | `cbox pi`, OpenRouter |
-| 4 | Workers in `/team` (claudebox + cmux-safe-mcp) | about 3 h | Lead starts Codex/pi workers; non-Claude reviewer |
-| 5 | Lead switching | own plan | — |
+| 0 | Spike: Codex and pi in a container | done | Findings below |
+| 1 | Codex as Claude's tool | about 4 h | Shared install + login folders, daily update for all installed agents, skill, safe-mode hosts |
+| 2 | Module refactor: claude and opencode move into `agents/` | about 4 h | No behavior change; all existing tests pass |
+| 3 | `cbox codex` | about 2 h | Codex as its own agent, on phase 1's install and login |
+| 4 | pi, basic support | about 2 h | `cbox pi`, OpenRouter |
+| 5 | Workers in `/team` (claudebox + cmux-safe-mcp) | about 3 h | Lead starts pi and other workers in panes |
+| 6 | Lead switching | own plan | — |
 
-## Spike findings (phase 0, in a normal container)
+## Spike findings
 
-Versions: Codex 0.169.1, pi 0.73.1, both from npm.
+### 2026-11-17 (Codex 0.169.1, pi 0.73.1, both from npm)
 
 | | Codex | pi |
 |---|---|---|
@@ -108,27 +140,28 @@ Versions: Codex 0.169.1, pi 0.73.1, both from npm.
 | Key from env | `env_key` names the variable | reads `OPENROUTER_API_KEY` |
 | Warden's placeholder key | sent as `Bearer warden` | sent as `Bearer warden` |
 | Config folder | `CODEX_HOME` (default `~/.codex`) | `PI_CODING_AGENT_DIR` (default `~/.pi/agent`) |
-| Own sandbox | works in a normal container (read-only, no network by default); turned off anyway, see below | none |
+| Own sandbox | works in a normal container (read-only, no network by default) | none |
 | Subscription sign-in | `codex login --device-auth` | — |
 | Background network | — | update check and install ping; `PI_OFFLINE=1` turns them off |
 
-Consequences:
+- Warden's existing OpenRouter resource (`OPENROUTER_BASE_URL` + placeholder key) fits both agents; Codex needs `POST /responses` in the resource's `allow` list, and warden's template should list it too.
+- pi through warden works. Its npm package moved to `@earendil-works/pi-coding-agent`; `@mariozechner/…` is deprecated.
+- Codex through warden works after adding `POST /responses`. It warns that it has no model metadata for OpenRouter model IDs and falls back to defaults.
 
-- Warden's existing OpenRouter resource (`OPENROUTER_BASE_URL` + placeholder key) fits both agents as it is; no warden change.
-- Codex on OpenRouter depends on OpenRouter's Responses API. Still to check against the real service.
-- Codex's size argues for installing on first use, not in the image.
+### 2026-12-06 (Codex 0.174.0)
 
-Checked on the Mac through warden's OpenRouter resource:
+- **`codex mcp-server` is gone** (not in the help, not in the binary). What's left is an experimental `app-server` and `codex queue`. Stage 1 uses `codex exec` + `resume` instead.
+- **A free ChatGPT account works:** `codex login --device-auth` in a container, then `codex exec` with the plan's default model (`gpt-6-luna`). The size of the free quota is still unknown.
+- **Claude-driven thread checked end to end:** a question (8 s), a follow-up via `resume` that quoted what Codex had read in the first turn (4 s), and a write attempt under `-s read-only` that failed without creating a file. About 26k input tokens per turn, mostly cached.
+- **Model choice through OpenRouter matters:** `openai/gpt-5-mini` produced a broken tool call (arguments cut off) and kept retrying for 10 minutes. Use a Codex model (`openai/gpt-5.3-codex` or newer) and always a `timeout`.
+- Codex through warden was not retested end to end: large requests through warden failed on the test machine for reasons outside Codex (investigated separately).
 
-- pi: works. The npm package moved to `@earendil-works/pi-coding-agent`; `@mariozechner/…` is deprecated.
-- Codex: warden refused `POST /responses`, because the resource's `allow` list (as in warden's template) only has `POST /chat/completions, GET /models`. Codex needs `POST /responses` in that list; warden's template should list it too.
-- Codex after adding `POST /responses` to `allow`: works. It warns that it has no model metadata for OpenRouter model IDs and falls back to defaults; phase 2 should give it metadata for the models in use.
-
-Still to check: both agents in safe mode. A Codex subscription waits until there is one.
+Still to check: Codex and pi in safe mode (hosts for the allowlist).
 
 ## Open decisions
 
-1. **pi's "done" signal:** watch the pane (leaning) or a small `cbox-mail` command. Decide in phase 4.
-2. **Decided:** every agent except Claude Code is installed on first use, not in the image (opencode moves out of the image too).
-3. **Codex full support (MCP relay, warden mail)?** Decide after the spike.
-4. **Warden in safe mode:** safe containers start no warden, so Codex and pi (model through warden) and mail-based workers run in normal mode only. Reaching warden through the tunnel, like the egress proxy, would change that but widens what safe mode can reach. Decide when phase 4 starts.
+1. **pi's "done" signal:** watch the pane (leaning) or a small `cbox-mail` command. Decide in phase 5.
+2. **Decided:** every agent except Claude Code is installed on first use, not in claudebox's image (opencode moves out of the image too). Stage 1's shared install folder is where they go.
+3. **Codex full support (MCP relay, warden mail) for `cbox codex`?** Not needed for stage 1. Decide in phase 3.
+4. **Warden in safe mode:** safe containers start no warden, so agents that reach their model through warden run in normal mode only. Reaching warden through the tunnel, like the egress proxy, would change that but widens what safe mode can reach. Decide when phase 5 starts.
+5. **Write tasks for Codex in stage 1:** allow `workspace-write` at all, or keep Codex read-only and let Claude apply its suggestions? Leaning read-only first.

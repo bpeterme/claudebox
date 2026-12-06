@@ -61,7 +61,8 @@ fi
 _cbox_help() {
   case "${1:-}" in
     "")
-      cat <<'EOF'
+      # cbox oc only when the image has opencode (an agent of your additions).
+      { if _cbox_image_may_have opencode; then cat; else grep -v '^  cbox oc '; fi; } <<'EOF'
 cbox — Claude Code in a container that sees only this project
 
 Start a session                (combine the words in any order)
@@ -178,10 +179,6 @@ CBOX_SHARE_DIR="${CBOX_SHARE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/claudebox/shar
 # session on this host closes, and these browsers are ~660 MB we never want to
 # re-download.
 CBOX_PLAYWRIGHT_DIR="${CBOX_PLAYWRIGHT_DIR:-$CBOX_DATA_DIR/ms-playwright}"
-# Codex as Claude's helper (CBOX_CODEX=1, normal mode): the program (pkg/,
-# installed once, read-only in every container), its login (login/, shared by
-# all containers) and the launcher on the container's PATH (codex).
-CBOX_CODEX_DIR="${CBOX_CODEX_DIR:-$CBOX_DATA_DIR/codex}"
 # Host MCP servers relayed into the container (see "MCP relay" below)
 CBOX_MCP_CONFIG="${CBOX_MCP_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/claudebox/mcp.json}"
 _CBOX_MCP_RELAY="/home/claude/.local/bin/cbox-mcp-relay"
@@ -429,7 +426,6 @@ _cbox_busy_end() {
 }
 
 _cbox_agent_bin() { [[ "${CBOX_AGENT:-claude}" == "opencode" ]] && echo "opencode" || echo "claude"; }
-_cbox_agent_pkg() { [[ "${CBOX_AGENT:-claude}" == "opencode" ]] && echo "opencode-ai" || echo "@anthropic-ai/claude-code"; }
 
 _cbox_name() {
   local name
@@ -684,9 +680,9 @@ _cbox_update_args() {
 _cbox_maybe_update() {
   local name="$1" mode="${2:-normal}"
 
-  local agent_bin agent_pkg
+  local agent_bin pkgs
   agent_bin=$(_cbox_agent_bin)
-  agent_pkg=$(_cbox_agent_pkg)
+  read -ra pkgs <<<"$(_cbox_agent_pkgs)"
 
   local stamp
   stamp="${TMPDIR:-/tmp}/.cbox-update-${agent_bin}-$(date +%Y-%m-%d)"
@@ -699,10 +695,10 @@ _cbox_maybe_update() {
     _cbox_log "Updating ${agent_bin}..."
     if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
       $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
-        npm update -g --no-fund "$agent_pkg"
+        npm update -g --no-fund "${pkgs[@]}"
     else
       $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
-        npm update -g --no-fund "$agent_pkg" >/dev/null 2>&1
+        npm update -g --no-fund "${pkgs[@]}" >/dev/null 2>&1
     fi
     touch "$stamp"
   fi
@@ -729,9 +725,9 @@ _cbox_force_update() {
     fi
   fi
 
-  local agent_bin agent_pkg
+  local agent_bin pkgs
   agent_bin=$(_cbox_agent_bin)
-  agent_pkg=$(_cbox_agent_pkg)
+  read -ra pkgs <<<"$(_cbox_agent_pkgs)"
 
   local mode had_tunnel=0
   mode=$(_cbox_mode "$name")
@@ -745,8 +741,7 @@ _cbox_force_update() {
   _cbox_step "Updating ${agent_bin}..."
 
   $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
-    npm update -g --no-fund "$agent_pkg"
-  [[ "$mode" == "normal" ]] && _cbox_codex_update force
+    npm update -g --no-fund "${pkgs[@]}"
   # A tunnel started just for this goes again; a session's stays.
   (( had_tunnel )) || _cbox_tunnel_stop "$name"
   _cbox_busy_end
@@ -6409,68 +6404,71 @@ _cbox_seed_playwright() {
 }
 
 # ---------------------------------------------------------
-# Codex as Claude's helper
+# More coding agents
 # ---------------------------------------------------------
 
-# With CBOX_CODEX=1, normal containers get Codex for Claude to ask (read-only,
-# see _CBOX_CODEX_NOTE). The program is installed once per machine into
-# $CBOX_CODEX_DIR/pkg and mounted read-only, so no container can change what
-# the others run; installs and updates run in a throwaway container instead.
-# The login in $CBOX_CODEX_DIR/login is shared, like Claude's, so a refresh in
-# one container keeps it valid for all. Safe mode does not get Codex yet.
-_CBOX_CODEX_PKG=/opt/cbox-codex
+# Coding agents besides Claude Code, as command:npm-package. None is in
+# claudebox's image: you add the ones you want to yours (dockerfile.example),
+# and cbox finds them there. Installed by hand in a container, one works too
+# (cbox oc, Codex for Claude) until cbox reset, without a shared login.
+_CBOX_AGENTS="opencode:opencode-ai codex:@openai/codex"
 
-_cbox_codex_on() { [[ "${CBOX_CODEX:-0}" == "1" ]]; }
-
-# The folders and the launcher must exist before a container mounts them: the
-# runtime would create a missing one root-owned (as a folder, even for the
-# launcher). npm's own bin/codex is a relative link, so the launcher calls it
-# where the program is mounted.
-_cbox_codex_prepare() {
-  local launcher="$CBOX_CODEX_DIR/codex" want
-  mkdir -p "$CBOX_CODEX_DIR/pkg" "$CBOX_CODEX_DIR/login"
-  want=$(printf '#!/bin/sh\nexec %s/bin/codex "$@"' "$_CBOX_CODEX_PKG")
-  [[ "$(cat "$launcher" 2>/dev/null)" == "$want" ]] || printf '%s\n' "$want" > "$launcher"
-  chmod 755 "$launcher"
+# The npm package of agent $1.
+_cbox_agent_pkg_of() {
+  local a
+  for a in $_CBOX_AGENTS; do [[ "${a%%:*}" == "$1" ]] && { echo "${a#*:}"; return 0; }; done
+  return 1
 }
 
-# Installs Codex on first use and updates it once a day ($1 = force: now).
-# Never fails the session: without Codex, Claude works as before.
-_cbox_codex_update() {
-  local force="${1:-}" stamp out
-  _cbox_codex_on || return 0
-  _cbox_codex_prepare
-  stamp="${TMPDIR:-/tmp}/.cbox-update-codex-$(date +%Y-%m-%d)"
-  if [[ -x "$CBOX_CODEX_DIR/pkg/bin/codex" ]]; then
-    [[ -z "$force" && -f "$stamp" ]] && return 0
-    _cbox_busy_begin "checking for codex updates..."
-  fi
-  # One install at a time: sessions started together (e.g. by /team) would
-  # write into the same folder at once; the others go on without waiting. A
-  # lock older than 30 minutes was left by a crash.
-  local lock="$CBOX_CODEX_DIR/.installing"
-  find "$lock" -maxdepth 0 -mmin +30 -exec rmdir {} \; 2>/dev/null || true
-  mkdir "$lock" 2>/dev/null || return 0
-  [[ -x "$CBOX_CODEX_DIR/pkg/bin/codex" ]] || _cbox_step "Installing Codex (once, about 400 MB)..."
-  if out=$($_CBOX_CMD run --rm -v "$CBOX_CODEX_DIR/pkg:$_CBOX_CODEX_PKG" "$CBOX_IMAGE" \
-      npm install -g --prefix "$_CBOX_CODEX_PKG" --no-fund --no-audit @openai/codex@latest 2>&1); then
-    touch "$stamp"
-    _cbox_log "$out"
-  else
-    echo "⚠  Could not install or update Codex (tried again next session):"
-    # shellcheck disable=SC2001  # indents every line; ${//} cannot anchor per line
-    echo "$out" | tail -n 5 | sed 's/^/    /'
-  fi
-  rmdir "$lock" 2>/dev/null || true
-  return 0
+# Every agent package cbox updates: npm update skips those not installed.
+_cbox_agent_pkgs() {
+  local a list="@anthropic-ai/claude-code"
+  for a in $_CBOX_AGENTS; do list+=" ${a#*:}"; done
+  echo "$list"
 }
 
-# After the session: Codex is on, but this container was created without it.
+# The agents in cbox's image, found by `cbox rebuild` (or when the first
+# container is created from an image built before): one line, space-separated.
+_cbox_agents_file() { echo "$CBOX_DATA_DIR/.image-agents-${CBOX_IMAGE//[^A-Za-z0-9._-]/_}"; }
+
+_cbox_agents_probe() {
+  local a names=() found="" out
+  for a in $_CBOX_AGENTS; do names+=("${a%%:*}"); done
+  # shellcheck disable=SC2016  # expanded in the container
+  out=$($_CBOX_CMD run --rm "$CBOX_IMAGE" sh -c 'for a; do command -v "$a" >/dev/null && echo "$a"; done; true' sh "${names[@]}" 2>/dev/null) || return 1
+  for a in "${names[@]}"; do
+    grep -qx -- "$a" <<<"$out" && found+="${found:+ }$a"
+  done
+  mkdir -p "$CBOX_DATA_DIR"
+  printf '%s\n' "$found" > "$(_cbox_agents_file)"
+}
+
+# True when cbox's image has agent $1. With $2 = probe, an image not checked
+# yet is checked now (a throwaway container); without, it counts as absent.
+_cbox_image_has() {
+  local f
+  f=$(_cbox_agents_file)
+  if [[ ! -f "$f" ]]; then
+    [[ "${2:-}" == "probe" ]] && _cbox_agents_probe || return 1
+  fi
+  [[ " $(cat "$f" 2>/dev/null) " == *" $1 "* ]]
+}
+
+# For the help and completions: an image not checked yet (built by an older
+# cbox) may have agent $1, so its commands stay listed until it is checked.
+_cbox_image_may_have() { [[ ! -f "$(_cbox_agents_file)" ]] || _cbox_image_has "$1"; }
+
+# Codex for Claude to ask (read-only, see _CBOX_CODEX_NOTE), in normal
+# containers made from an image with Codex. Its login is shared by them all,
+# like Claude's, so one sign-in covers every project and survives cbox reset.
+_cbox_codex_login_dir() { echo "$CBOX_DATA_DIR/codex"; }
+
+# After the session: the image has Codex, but this container was made before.
 _cbox_codex_hint() {
   local name="$1" mode="$2"
-  [[ "$mode" == "normal" ]] && _cbox_codex_on || return 0
+  [[ "$mode" == "normal" ]] && _cbox_image_has codex || return 0
   [[ "$(_cbox_rt_label "$name" cbox.codex)" == "on" ]] && return 0
-  echo "ℹ  This container has no Codex yet (CBOX_CODEX=1). Recreate it when convenient: cbox reset"
+  echo "ℹ  Your image has Codex, this container not yet. Recreate it when convenient: cbox reset"
 }
 
 # ---------------------------------------------------------
@@ -7479,9 +7477,15 @@ _cbox_build_image() {
     $_CBOX_CMD build "${args[@]}" -f "$combined" -t "$CBOX_IMAGE" "$_CBOX_BUILD_DIR"
     rc=$?
     rm -f "$combined"
-    return $rc
+  else
+    $_CBOX_CMD build "${args[@]}" -t "$CBOX_IMAGE" "$_CBOX_BUILD_DIR"
+    rc=$?
   fi
-  $_CBOX_CMD build "${args[@]}" -t "$CBOX_IMAGE" "$_CBOX_BUILD_DIR"
+  # Which coding agents the new image has (opencode, codex): for the help,
+  # and for what new containers get. Unknown until the next container if this fails.
+  rm -f "$(_cbox_agents_file)"
+  (( rc == 0 )) && { _cbox_agents_probe || true; }
+  return $rc
 }
 
 # Removes the old images that rebuilds leave behind: a rebuild moves the image
@@ -7656,14 +7660,9 @@ _cbox_create() {
       -v "$CBOX_SHARE_DIR:/home/claude/share"
       -v "$CBOX_PLAYWRIGHT_DIR:/opt/ms-playwright"
     )
-    if _cbox_codex_on; then
-      _cbox_codex_prepare
-      args+=(
-        --label "cbox.codex=on"
-        -v "$CBOX_CODEX_DIR/pkg:$_CBOX_CODEX_PKG:ro"
-        -v "$CBOX_CODEX_DIR/codex:/usr/local/bin/codex:ro"
-        -v "$CBOX_CODEX_DIR/login:/home/claude/.codex"
-      )
+    if _cbox_image_has codex probe; then
+      mkdir -p "$(_cbox_codex_login_dir)"
+      args+=(--label "cbox.codex=on" -v "$(_cbox_codex_login_dir):/home/claude/.codex")
     fi
     while IFS= read -r _cm; do
       [[ -n "$_cm" ]] && args+=(-v "$_cm")
@@ -8531,7 +8530,6 @@ _cbox_enter() {
   if [[ "$command" != "zsh" ]]; then
     _cbox_busy_begin "checking for ${agent_bin} updates..."
     _cbox_maybe_update "$name" "$mode"
-    [[ "$mode" == "normal" ]] && _cbox_codex_update
     _cbox_busy_begin "syncing Claude config..."
     if command -v cdot >/dev/null 2>&1 && _cbox_check_companion_api cdot "$_CBOX_CDOT_API"; then
       if [[ "$agent_bin" == "claude" ]]; then
@@ -8684,6 +8682,12 @@ _cbox_enter() {
       _exec_args+=(-e "OPENCODE_CONFIG=$_CBOX_OPENCODE_CONFIG")
       _run="mkdir -p ${_CBOX_OPENCODE_CONFIG%/*} && print -rn -- '$_oc' | base64 -d >| $_CBOX_OPENCODE_CONFIG; $_run"
     fi
+  fi
+
+  # An agent not in this container: say how to get it, instead of zsh's
+  # "command not found".
+  if [[ "$agent_bin" != "claude" && "$command" == "$agent_bin" ]]; then
+    _run="command -v $agent_bin >/dev/null || { print -u2 -- '✘ $agent_bin is not in this container. Add it to your image (dockerfile.example, docs/image.md),'; print -u2 -- '  or try it: cbox shell, then sudo npm install -g $(_cbox_agent_pkg_of "$agent_bin")'; exit 1; }; $_run"
   fi
 
   if (( _tunnel )); then
@@ -9279,13 +9283,15 @@ _cbox_complete() {
   for w in "$@"; do
     case "$w" in safe|shell|keepalive) ;; *) only_start=0 ;; esac
   done
+  local oc=""
+  _cbox_image_may_have opencode && oc="oc"
   if (( $# > 0 && only_start )); then
-    for w in safe shell oc --keep; do [[ " $* $used " == *" $w "* ]] || echo "$w"; done
+    for w in safe shell $oc --keep; do [[ " $* $used " == *" $w "* ]] || echo "$w"; done
     return 0
   fi
   case "$*" in
     "")
-      printf '%s\n' -v --verbose --awake --no-awake --account --keep safe shell oc opencode list stop reset \
+      printf '%s\n' -v --verbose --awake --no-awake --account --keep safe shell ${oc:+oc opencode} list stop reset \
         prune rebuild update doctor mcp warden account version help
       ;;
     help)                           printf '%s\n' warden account mcp ;;

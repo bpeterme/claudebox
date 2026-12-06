@@ -51,11 +51,11 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && \
     apt-get install -y nodejs
 
 # npm doesn't fail this install if a platform-native optionalDependency
-# fails to download, so verify both binaries actually work here — otherwise
+# fails to download, so verify the binary actually works here — otherwise
 # a silently broken image only surfaces later when a container is entered.
-RUN npm install -g @anthropic-ai/claude-code opencode-ai && \
-    claude --version && \
-    opencode --version
+# Other coding agents (opencode, Codex) are yours to add: dockerfile.example.
+RUN npm install -g @anthropic-ai/claude-code && \
+    claude --version
 
 # gh CLI
 RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \

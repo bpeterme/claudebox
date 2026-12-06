@@ -10,7 +10,7 @@
 | `cbox safe` | The same, sandboxed (see [Normal and safe mode](modes.md)) |
 | `cbox shell` | A zsh shell instead of the agent, in the container's mode (a new one is normal) |
 | `cbox safe shell` | A zsh shell in a safe container |
-| `cbox oc` | opencode instead of Claude Code; also before other commands, e.g. `cbox oc update` |
+| `cbox oc` | opencode instead of Claude Code, once you added it to your image ([more coding agents](image.md#your-own-additions-to-the-image)) |
 
 **Options for a start**
 
@@ -35,7 +35,7 @@
 
 | Command | Description |
 |---------|-------------|
-| `cbox update` | Force-update the active agent inside a running container (and Codex, with `CBOX_CODEX=1`) |
+| `cbox update` | Force-update the coding agents inside a running container |
 | `cbox doctor` | Run environment diagnostics: where your settings, data and logs are, companion tool status and, on macOS, whether Apple container is up to date |
 | `cbox mcp` | Show host MCP servers and relay status |
 | `cbox mcp import` | Import MCP servers from Claude Desktop / Claude Code on the host |

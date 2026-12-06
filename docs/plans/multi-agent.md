@@ -1,6 +1,6 @@
 # Plan: more agents in claudebox (Codex, pi)
 
-Status: draft, updated 2026-12-06. Phase 1 built (`CBOX_CODEX=1`), not yet checked on a Mac.
+Status: draft, updated 2026-12-06. Phase 1 built (Codex from your image), not yet checked on a Mac.
 
 ## Goals
 
@@ -35,18 +35,19 @@ codex exec --json -s read-only -c approval_policy="never" resume <thread_id> "<f
 - So only one agent writes to the working tree, and Claude's permissions stay the one place that decides about changes.
 - This differs from `cbox codex` (below), where the container is the sandbox and Codex's own sandbox is off.
 
-### 3. Install: once, shared by all containers
+### 3. Install: in your image, found by cbox
 
-- About 400 MB, so not in claudebox's image (open decision 2). Users who want it there can add it to their own image additions.
-- Turned on with `CBOX_CODEX=1` in `cbox.env`; installed at the next session start into `$CBOX_DATA_DIR/codex/pkg`, mounted into every normal container at `/opt/cbox-codex`: one copy, survives `cbox reset`.
-- Containers mount it read-only, so a container cannot change the program other containers run (they have sudo, so a root-owned folder would not do). Installs and updates run in a throwaway container with only that folder mounted writable.
-- A launcher (`$CBOX_DATA_DIR/codex/codex`, mounted at `/usr/local/bin/codex`) puts it on the PATH without an image change; npm's own `bin/codex` is a relative link and only works where the program is mounted.
-- Updated once a day at the first session start, and by `cbox update`.
+- **No setting.** An agent is on when your image has it, off when not. Claude Code is the only agent in claudebox's image; opencode moved out. `dockerfile.example` (installed next to `cbox.env.example`) has commented-out lines for opencode, Codex and Playwright, to copy into your additions dockerfile (`CBOX_BUILD_DIR`).
+- **Found at `cbox rebuild`:** a throwaway container runs `command -v` for every agent cbox knows; the result is kept in `$CBOX_DATA_DIR/.image-agents-<image>`. An image built before (or elsewhere) is checked when the first container is created from it.
+- **What follows from it:** `cbox help` and the completions show `cbox oc` only when the image has opencode; normal containers from an image with Codex get Codex's shared login and Claude's Codex instructions (label `cbox.codex=on`); a container made before Codex was in the image gets a `cbox reset` hint after its session.
+- **Updates:** the daily update (and `cbox update`) runs `npm update -g` for every agent cbox knows; npm skips the ones not installed. So each container updates its own copy, as Claude Code always did.
+- **Installed by hand in a container** (by you or Claude): works until `cbox reset`, also `cbox oc`, but without the shared login and without help entries. An agent missing from the container says how to add it instead of "command not found".
+- **Discarded:** a shared install folder mounted read-only into every container, turned on by `CBOX_CODEX=1` (built first on 2026-12-06, replaced the same day). It saved disk space but needed a setting, a throwaway install container, a lock and a launcher.
 
 ### 4. Login: once, kept across resets
 
 - `codex login --device-auth`: the browser login's callback on `localhost:1455` cannot reach the container; device auth shows a code to enter in the browser.
-- `$CBOX_DATA_DIR/codex/login` is mounted as `~/.codex`, shared by all normal containers like Claude's login, so a refresh in one keeps it valid for all.
+- `$CBOX_DATA_DIR/codex` is mounted as `~/.codex`, shared by all normal containers from an image with Codex, like Claude's login, so a refresh in one keeps it valid for all.
 - An API key through warden works instead (section "Spike findings").
 
 ### 5. Teaching Claude
@@ -63,8 +64,8 @@ Not in phase 1: safe containers get no Codex. Needed first: Codex's sign-in and 
 
 ```
 agents/
-  claude/    agent.conf  hooks.sh  install.sh
-  opencode/  agent.conf  hooks.sh  install.sh
+  claude/    agent.conf  hooks.sh
+  opencode/  agent.conf  hooks.sh
   codex/     ...
   pi/        ...
 tests/agents/<name>.bats
@@ -72,7 +73,7 @@ tests/agents/<name>.bats
 
 - `agent.conf` (git-config format, like `.cbox`): command name, login folders kept across resets, hosts safe mode allows, and capabilities (below).
 - `hooks.sh` (optional): functions cbox calls at fixed points, e.g. when a container is created, when config is written, at sign-in.
-- `install.sh`: how the agent is installed (stage 1's shared install folder for all agents but Claude).
+- No `install.sh`: agents come from the user's image (stage 1, section 3); `agent.conf` names the command and npm package cbox looks for and updates.
 - **Drop an agent** = delete its folder and its test file. **Adapt one** = edit only its folder.
 - The Homebrew formula installs `agents/` next to the dockerfile.
 
@@ -101,11 +102,11 @@ One pattern for every agent: `cbox [<agent>] [safe|shell|…]`.
 | `cbox pi shell` | a shell in the container pi uses |
 | `cbox oc` | opencode (`oc` is an alias its module declares) |
 
-- Agent names come from the `agents/*/` folders, as do tab completions; no agent has its own branch in cbox's command handling (today `oc` is hard-coded).
+- Agent names come from the `agents/*/` folders; help and tab completions show an agent's commands only when the image has it (as `cbox oc` does since stage 1). No agent has its own branch in cbox's command handling (today `oc` is hard-coded).
 - Default agent, first match wins: `[container] agent =` in the project's `.cbox`, then `CBOX_AGENT` in `cbox.env`, then `claude`.
 - An agent folder named like a cbox command (`safe`, `reset`, …) is refused when it loads.
 - No picker at start: the choice rarely changes within a project.
-- `cbox codex` reuses stage 1's install and login: nothing new to sign in to.
+- `cbox codex` reuses stage 1's login: nothing new to sign in to. Like `cbox oc`, it also runs an agent installed by hand in the container.
 
 ### 4. The container is the sandbox
 
@@ -122,10 +123,10 @@ Agents you start yourself run without their own sandbox, as Claude Code does tod
 | # | Step | Time | Result |
 |---|---|---|---|
 | 0 | Spike: Codex and pi in a container | done | Findings below |
-| 1 | Codex as Claude's tool | built | `CBOX_CODEX=1`: shared install (read-only) + login folders, daily update, instructions for Claude; normal mode only |
+| 1 | Codex as Claude's tool | built | Agents from your image (`dockerfile.example`), opencode out of claudebox's image, shared Codex login, daily update of all agents, instructions for Claude; normal mode only |
 | 1b | Codex in safe mode | about 2 h | Allowlist hosts, shared `auth.json` |
 | 2 | Module refactor: claude and opencode move into `agents/` | about 4 h | No behavior change; all existing tests pass |
-| 3 | `cbox codex` | about 2 h | Codex as its own agent, on phase 1's install and login |
+| 3 | `cbox codex` | about 2 h | Codex as its own agent, on phase 1's detection and login |
 | 4 | pi, basic support | about 2 h | `cbox pi`, OpenRouter |
 | 5 | Workers in `/team` (claudebox + cmux-safe-mcp) | about 3 h | Lead starts pi and other workers in panes |
 | 6 | Lead switching | own plan | — |
@@ -163,7 +164,7 @@ Still to check: Codex and pi in safe mode (hosts for the allowlist).
 ## Open decisions
 
 1. **pi's "done" signal:** watch the pane (leaning) or a small `cbox-mail` command. Decide in phase 5.
-2. **Decided:** every agent except Claude Code is installed on first use, not in claudebox's image (opencode moves out of the image too). Stage 1's shared install folder is where they go.
+2. **Decided (2026-12-06):** every agent except Claude Code comes from the user's own image, not claudebox's (opencode moved out); no settings per agent. `dockerfile.example` lists them commented out.
 3. **Codex full support (MCP relay, warden mail) for `cbox codex`?** Not needed for stage 1. Decide in phase 3.
 4. **Warden in safe mode:** safe containers start no warden, so agents that reach their model through warden run in normal mode only. Reaching warden through the tunnel, like the egress proxy, would change that but widens what safe mode can reach. Decide when phase 5 starts.
 5. **Decided (2026-12-06):** Codex stays read-only in stage 1; Claude applies its suggestions. Write tasks (`workspace-write`) can be reconsidered once stage 1 is in use.

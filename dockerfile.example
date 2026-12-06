@@ -1,0 +1,23 @@
+# Your own additions to claudebox's image. To use them:
+#   1. Copy this file into a folder of its own, named `dockerfile`.
+#   2. Set CBOX_BUILD_DIR to that folder in ~/.config/claudebox/cbox.env.
+#   3. Uncomment what you want, then run `cbox rebuild`.
+#   4. Run `cbox reset` in each project that should get it.
+# cbox puts these lines on top of claudebox's own dockerfile (docs/image.md).
+FROM claudebox
+
+USER root
+
+# More coding agents. cbox finds them in the image and updates them daily.
+
+# opencode: start it with `cbox oc`
+# RUN npm install -g opencode-ai && opencode --version
+
+# Codex: Claude can ask it for a second opinion (docs/codex.md)
+# RUN npm install -g @openai/codex && codex --version
+
+# Playwright + Chromium (about 1.3 GB). Without it, the first project that
+# needs a browser downloads it into a cache shared by all containers.
+# RUN uv run --no-project --with playwright python -m playwright install --with-deps chromium
+
+USER claude

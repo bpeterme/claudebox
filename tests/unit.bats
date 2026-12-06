@@ -55,6 +55,9 @@ PL
   unset CBOX_FOLDER_ASK CBOX_FOLDER_ALLOW
   # shellcheck source=/dev/null
   source "$CBOX_SH"
+  # An image without other coding agents, already checked: no test probes it
+  # by accident. Tests of the agents write their own list.
+  : > "$(_cbox_agents_file)"
   # The tests fake the runtime; on a Mac without Apple's `container` the real
   # check would refuse every safe container. Tests of the refusal override it.
   _cbox_mask_supported() { return 0; }
@@ -2323,7 +2326,7 @@ _clean_stubs() {
 }
 
 # ---------------------------------------------------------------------------
-# _cbox_agent_bin / _cbox_agent_pkg
+# _cbox_agent_bin / _cbox_agent_pkgs
 # ---------------------------------------------------------------------------
 
 @test "_cbox_agent_bin: returns claude by default" {
@@ -2345,17 +2348,11 @@ _clean_stubs() {
   [ "$output" = "opencode" ]
 }
 
-@test "_cbox_agent_pkg: returns claude package by default" {
-  unset CBOX_AGENT
-  run _cbox_agent_pkg
-  [ "$status" -eq 0 ]
-  [ "$output" = "@anthropic-ai/claude-code" ]
-}
-
-@test "_cbox_agent_pkg: returns opencode-ai when CBOX_AGENT=opencode" {
-  CBOX_AGENT=opencode run _cbox_agent_pkg
-  [ "$status" -eq 0 ]
-  [ "$output" = "opencode-ai" ]
+@test "_cbox_agent_pkgs: Claude Code and every other agent cbox knows" {
+  [ "$(_cbox_agent_pkgs)" = "@anthropic-ai/claude-code opencode-ai @openai/codex" ]
+  [ "$(_cbox_agent_pkg_of codex)" = "@openai/codex" ]
+  run _cbox_agent_pkg_of nope
+  [ "$status" -eq 1 ]
 }
 
 # ---------------------------------------------------------------------------
@@ -2582,105 +2579,102 @@ _clean_stubs() {
   [ -d "$CBOX_PLAYWRIGHT_DIR" ]
 }
 
-@test "_cbox_create: CBOX_CODEX=1 mounts Codex read-only and its login writable, in normal mode only" {
-  local capture="$BATS_TMPDIR/create-codex-args"
-  cd "$BATS_TMPDIR"
-  CBOX_CODEX_DIR="$BATS_TMPDIR/codex-create"; rm -rf "$CBOX_CODEX_DIR"
+@test "_cbox_create: an image with Codex gives normal containers its shared login, safe ones nothing" {
+  local capture="$BATS_TMPDIR/create-codex-args" login="$CBOX_DATA_DIR/codex"
+  cd "$BATS_TMPDIR"; rm -rf "$login"
   _CBOX_CMD=_fake_runtime
   _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
 
-  rm -f "$capture"; CBOX_CODEX=1 _cbox_create "cbox-unit-codex" "normal"
+  echo "opencode codex" > "$(_cbox_agents_file)"
+  rm -f "$capture"; _cbox_create "cbox-unit-codex" "normal"
   run cat "$capture"
   [[ "$output" == *$'--label\ncbox.codex=on'* ]]
-  [[ "$output" == *"$CBOX_CODEX_DIR/pkg:/opt/cbox-codex:ro"* ]]
-  [[ "$output" == *"$CBOX_CODEX_DIR/codex:/usr/local/bin/codex:ro"* ]]
-  [[ "$output" == *"$CBOX_CODEX_DIR/login:/home/claude/.codex"$'\n'* ]]
-  # Everything it mounts exists first, the launcher as a file.
-  [ -d "$CBOX_CODEX_DIR/pkg" ] && [ -d "$CBOX_CODEX_DIR/login" ] && [ -x "$CBOX_CODEX_DIR/codex" ]
-  [ "$(tail -n 1 "$CBOX_CODEX_DIR/codex")" = 'exec /opt/cbox-codex/bin/codex "$@"' ]
+  [[ "$output" == *$'\n'"$login:/home/claude/.codex"$'\n'* ]]
+  [ -d "$login" ]   # exists first: the runtime would make it root-owned
 
-  rm -f "$capture"; CBOX_CODEX=1 _cbox_create "cbox-unit-codex" "safe"
+  rm -f "$capture"; _cbox_create "cbox-unit-codex" "safe"
   run cat "$capture"
-  [[ "$output" != *"cbox.codex"* && "$output" != *"$CBOX_CODEX_DIR"* ]]
+  [[ "$output" != *"cbox.codex"* && "$output" != *"/home/claude/.codex"* ]]
 
-  rm -f "$capture"; CBOX_CODEX=0 _cbox_create "cbox-unit-codex" "normal"
+  echo "opencode" > "$(_cbox_agents_file)"
+  rm -f "$capture"; _cbox_create "cbox-unit-codex" "normal"
   run cat "$capture"
-  [[ "$output" != *"cbox.codex"* && "$output" != *"$CBOX_CODEX_DIR"* ]]
+  [[ "$output" != *"cbox.codex"* && "$output" != *"/home/claude/.codex"* ]]
 }
 
-# _cbox_codex_update with a fake runtime; its calls land in $capture,
-# INSTALL=ok makes the install put a codex binary in place, INSTALL=fail fails.
-_codex_update() {
-  capture="$BATS_TMPDIR/codex-update-calls"
-  CBOX_CODEX_DIR="$BATS_TMPDIR/codex-update"
-  export TMPDIR="$BATS_TMPDIR/codex-update-tmp"; mkdir -p "$TMPDIR"
+@test "_cbox_create: an image not checked yet is checked once, in a throwaway container" {
+  local capture="$BATS_TMPDIR/create-probe-args"
+  cd "$BATS_TMPDIR"; rm -f "$capture" "$(_cbox_agents_file)"
   _CBOX_CMD=_fake_runtime
   _fake_runtime() {
     echo "$*" >> "$capture"
-    [[ "$INSTALL" == fail ]] && { echo "npm ERR! network"; return 1; }
-    mkdir -p "$CBOX_CODEX_DIR/pkg/bin"; : > "$CBOX_CODEX_DIR/pkg/bin/codex"; chmod +x "$CBOX_CODEX_DIR/pkg/bin/codex"
+    [[ "$1 $2" == "run --rm" ]] && printf '%s\n' "Pulling nothing" codex
+    return 0
   }
-  CBOX_CODEX=1 _cbox_codex_update "$@"
+  _cbox_create "cbox-unit-probe" "normal"
+  _cbox_create "cbox-unit-probe" "normal"
+  [ "$(grep -c '^run --rm claudebox sh -c ' "$capture")" -eq 1 ]
+  grep -q 'run --rm claudebox sh -c .* sh opencode codex$' "$capture"
+  [ "$(cat "$(_cbox_agents_file)")" = "codex" ]   # only agent names count
+  grep -q 'cbox.codex=on' "$capture"
 }
 
-@test "_cbox_codex_update: installs in a throwaway container with the program folder writable there only" {
-  rm -rf "$BATS_TMPDIR/codex-update" "$BATS_TMPDIR/codex-update-tmp" "$BATS_TMPDIR/codex-update-calls"
-  INSTALL=ok
-  run _codex_update
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"Installing Codex (once"* ]]
-  run cat "$BATS_TMPDIR/codex-update-calls"
-  [ "$output" = "run --rm -v $BATS_TMPDIR/codex-update/pkg:/opt/cbox-codex claudebox npm install -g --prefix /opt/cbox-codex --no-fund --no-audit @openai/codex@latest" ]
+@test "_cbox_image_has: without a check, an unchecked image counts as having none" {
+  rm -f "$(_cbox_agents_file)"
+  _CBOX_CMD=false
+  run _cbox_image_has opencode
+  [ "$status" -eq 1 ]
+  [ ! -e "$(_cbox_agents_file)" ]
+  # A failed check leaves nothing behind, so the next one tries again.
+  run _cbox_image_has opencode probe
+  [ "$status" -eq 1 ]
+  [ ! -e "$(_cbox_agents_file)" ]
+  echo "opencode codex" > "$(_cbox_agents_file)"
+  _cbox_image_has opencode && _cbox_image_has codex
+  run _cbox_image_has code
+  [ "$status" -eq 1 ]
 }
 
-@test "_cbox_codex_update: once a day, again with force; off without CBOX_CODEX" {
-  rm -rf "$BATS_TMPDIR/codex-update" "$BATS_TMPDIR/codex-update-tmp" "$BATS_TMPDIR/codex-update-calls"
-  INSTALL=ok
-  _codex_update; _codex_update
-  [ "$(grep -c . "$BATS_TMPDIR/codex-update-calls")" -eq 1 ]
-  _codex_update force
-  [ "$(grep -c . "$BATS_TMPDIR/codex-update-calls")" -eq 2 ]
-  # Installed, a new day: updated quietly.
-  rm -f "$BATS_TMPDIR/codex-update-tmp"/.cbox-update-codex-*
-  run _codex_update
-  [[ "$output" != *"Installing"* ]]
-  [ "$(grep -c . "$BATS_TMPDIR/codex-update-calls")" -eq 3 ]
-  rm -f "$BATS_TMPDIR/codex-update-tmp"/.cbox-update-codex-*
-  _CBOX_CMD=_fake_runtime CBOX_CODEX=0 _cbox_codex_update
-  [ "$(grep -c . "$BATS_TMPDIR/codex-update-calls")" -eq 3 ]
+@test "_cbox_agents_probe: finds the agents with their commands in the image (real shell)" {
+  local bin="$BATS_TMPDIR/probe-bin"; rm -rf "$bin"; mkdir -p "$bin"
+  printf '#!/bin/sh\n' > "$bin/codex"; chmod +x "$bin/codex"
+  # The runtime runs the image's command here, with only codex on the PATH.
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { shift 4; PATH="$bin" /bin/sh "$@"; }
+  _cbox_agents_probe
+  [ "$(cat "$(_cbox_agents_file)")" = "codex" ]
 }
 
-@test "_cbox_codex_update: a failed install warns, never fails the session, and is tried again next time" {
-  rm -rf "$BATS_TMPDIR/codex-update" "$BATS_TMPDIR/codex-update-tmp" "$BATS_TMPDIR/codex-update-calls"
-  INSTALL=fail
-  run _codex_update
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"Could not install or update Codex"*"npm ERR! network"* ]]
-  [ -z "$(ls "$BATS_TMPDIR/codex-update-tmp")" ]
+@test "_cbox_build_image: checks the new image's agents; a failed build forgets the old list" {
+  local capture="$BATS_TMPDIR/build-probe"; rm -f "$capture"
+  _CBOX_BUILD_DIR="$_CBOX_OWN_BUILD_DIR"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() {
+    echo "$*" >> "$capture"
+    [[ "$1" == build ]] && return "${BUILD_RC:-0}"
+    echo opencode
+  }
+  echo "codex" > "$(_cbox_agents_file)"
+  BUILD_RC=0 _cbox_build_image
+  [ "$(cat "$(_cbox_agents_file)")" = "opencode" ]
+  run grep -c '^run --rm ' "$capture"
+  [ "$output" = "1" ]
+  BUILD_RC=1 run _cbox_build_image
+  [ "$status" -eq 1 ]
+  [ ! -e "$(_cbox_agents_file)" ]
 }
 
-@test "_cbox_codex_update: one install at a time; a lock left by a crash is cleared after 30 minutes" {
-  rm -rf "$BATS_TMPDIR/codex-update" "$BATS_TMPDIR/codex-update-tmp" "$BATS_TMPDIR/codex-update-calls"
-  INSTALL=ok
-  mkdir -p "$BATS_TMPDIR/codex-update/.installing"
-  run _codex_update
-  [ "$status" -eq 0 ]
-  [ ! -e "$BATS_TMPDIR/codex-update-calls" ]
-  touch -t "$(date -d '-31 minutes' +%Y%m%d%H%M 2>/dev/null || date -v-31M +%Y%m%d%H%M)" "$BATS_TMPDIR/codex-update/.installing"
-  _codex_update
-  [ "$(grep -c . "$BATS_TMPDIR/codex-update-calls")" -eq 1 ]
-  [ ! -e "$BATS_TMPDIR/codex-update/.installing" ]
-}
-
-@test "_cbox_codex_hint: after the session, only for a normal container made without Codex" {
+@test "_cbox_codex_hint: after the session, only for a normal container made before Codex was in the image" {
   _cbox_rt_label() { echo "$LABEL"; }
-  CBOX_CODEX=1 LABEL="" run _cbox_codex_hint box normal
-  [[ "$output" == *"no Codex yet"*"cbox reset"* ]]
-  CBOX_CODEX=1 LABEL=on run _cbox_codex_hint box normal
+  echo "codex" > "$(_cbox_agents_file)"
+  LABEL="" run _cbox_codex_hint box normal
+  [[ "$output" == *"Your image has Codex, this container not yet"*"cbox reset"* ]]
+  LABEL=on run _cbox_codex_hint box normal
   [ -z "$output" ]
-  CBOX_CODEX=1 LABEL="" run _cbox_codex_hint box safe
+  LABEL="" run _cbox_codex_hint box safe
   [ -z "$output" ]
-  CBOX_CODEX=0 LABEL="" run _cbox_codex_hint box normal
+  : > "$(_cbox_agents_file)"
+  LABEL="" run _cbox_codex_hint box normal
   [ -z "$output" ]
 }
 
@@ -4169,7 +4163,8 @@ _update() {
   MODE=normal READY=0
   run _update
   run cat "$BATS_TMPDIR/update-egress"
-  [ "$output" = "exec --user root ubox npm update -g --no-fund @anthropic-ai/claude-code" ]
+  # Every agent: npm skips those not in the container.
+  [ "$output" = "exec --user root ubox npm update -g --no-fund @anthropic-ai/claude-code opencode-ai @openai/codex" ]
 }
 
 @test "_cbox_enter: a safe container from an older cbox gets a reset hint naming what it lacks" {
@@ -4201,6 +4196,25 @@ _update() {
   run cat "$BATS_TMPDIR/enter-egress"
   [[ "$output" == *"safe-claude ebox"* ]]
   [[ "$output" == *"-e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 "* ]]
+}
+
+@test "_cbox_enter: an agent missing from the container says how to get it, not 'command not found'" {
+  MODE=normal EGRESS="" LOGIN="" CMD=opencode CBOX_AGENT=opencode
+  export TMPDIR="$BATS_TMPDIR/enter-oc-tmp"; mkdir -p "$TMPDIR"
+  run _enter_safe
+  run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
+  [[ "$output" == *"command -v opencode >/dev/null || {"*"sudo npm install -g opencode-ai'; exit 1; }; "*"opencode" ]]
+  # The guard itself, in the container's shell: it prints both lines and stops.
+  local guard="${output#*command -v opencode}"; guard="command -v opencode${guard%%; exit 1; \}*}; exit 1; }"
+  if command -v zsh >/dev/null; then
+    run zsh -fc "PATH=/nonexistent; $guard; echo STARTED"
+    [ "$status" -eq 1 ]
+    [[ "$output" == "✘ opencode is not in this container. Add it to your image"*$'\n'"  or try it: cbox shell, then sudo npm install -g opencode-ai" ]]
+  fi
+  # Claude Code is always in the image: no guard.
+  CMD=claude CBOX_AGENT=claude run _enter_safe
+  run grep -c 'command -v claude' "$BATS_TMPDIR/enter-egress"
+  [ "$output" = "0" ]
 }
 
 @test "_cbox_enter: normal sessions get no proxy" {
@@ -5507,6 +5521,21 @@ PY
   [[ "$output" != *".config/claudebox/mcp.json"* ]]
 }
 
+@test "help: cbox oc only when the image has opencode" {
+  run _cbox_help
+  [[ "$output" != *"cbox oc"* && "$output" == *"cbox shell "* ]]
+  echo "codex opencode" > "$(_cbox_agents_file)"
+  run _cbox_help
+  [[ "$output" == *"  cbox oc                      opencode instead of Claude Code"* ]]
+  [ "$(_cbox_complete | grep -cx 'oc\|opencode')" -eq 2 ]
+  : > "$(_cbox_agents_file)"
+  [ "$(_cbox_complete | grep -cx 'oc\|opencode')" -eq 0 ]
+  # An image from an older cbox, not checked yet: still listed.
+  rm "$(_cbox_agents_file)"
+  [[ "$(_cbox_help)" == *"cbox oc"* ]]
+  [ "$(_cbox_complete | grep -cx 'oc\|opencode')" -eq 2 ]
+}
+
 @test "help: one page, no screen clearing; topics; a short answer to unknown ones" {
   clear() { echo CLEARED; }
   run _cbox_help
@@ -5691,6 +5720,8 @@ _system_down_stubs() {
 }
 
 @test "_cbox_complete: after start words, the ones not used yet" {
+  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell --keep " ]
+  echo "opencode" > "$(_cbox_agents_file)"
   [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell oc --keep " ]
   [ "$(_cbox_complete oc shell | tr '\n' ' ')" = "safe --keep " ]
   [ "$(_cbox_complete --keep safe shell | tr '\n' ' ')" = "oc " ]

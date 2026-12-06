@@ -83,17 +83,21 @@ _cbox_codex_login_link() {
 }
 
 # A safe container's config.toml: a copy of the shared one, renewed when that
-# (or what cbox adds) changes. Analytics and plugins go off unless your config
-# says otherwise: their hosts (ab.chatgpt.com; the plugin download from
-# *.oaiusercontent.com) are not on safe mode's allow list, so every session
-# would ask about them. Safe mode has no MCP servers, which plugins bring too.
-_CBOX_CODEX_SAFE_CONFIG_VERSION=2
+# (or what cbox adds) changes. Analytics, plugins and Codex's own update check
+# go off unless your config says otherwise: their hosts (ab.chatgpt.com; the
+# plugin download from *.oaiusercontent.com; api.github.com or npm) are not on
+# safe mode's allow list, so every session would ask about them. Safe mode has
+# no MCP servers, which plugins bring too.
+_CBOX_CODEX_SAFE_CONFIG_VERSION=3
 _cbox_codex_safe_config() {
   local src="$1/config.toml" dst="$2/config.toml" stamp="$CBOX_DATA_DIR/.safe-codex-config-$3" sum
   sum=$({ cat "$src" 2>/dev/null || true; echo "cbox $_CBOX_CODEX_SAFE_CONFIG_VERSION"; } | cksum)
   [[ -f "$dst" && ! -L "$dst" && "$(cat "$stamp" 2>/dev/null)" == "$sum" ]] && return 0
   rm -rf "${dst:?}"
   {
+    # A top-level key: before any table.
+    grep -qE '^[[:space:]]*check_for_update_on_startup[[:space:]]*=' "$src" 2>/dev/null ||
+      echo "check_for_update_on_startup = false  # cbox: updates come from cbox"
     # plugins = false: at the top, or in your [features] table (TOML allows a table once).
     if grep -qE '^[[:space:]]*(features[[:space:]]*\.[[:space:]]*)?plugins[[:space:]]*=' "$src" 2>/dev/null; then
       cat "$src"

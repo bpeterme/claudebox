@@ -3021,7 +3021,7 @@ _cbox_agent_claude_start
   grep -q sk-test "$home/login/auth.json"
 }
 
-@test "_cbox_codex_safe_config: a copy of the shared config, analytics and plugins off unless set, renewed on change" {
+@test "_cbox_codex_safe_config: a copy of the shared config, analytics, plugins and update check off unless set, renewed on change" {
   local shared="$BATS_TMPDIR/cx-shared" safe="$BATS_TMPDIR/cx-safe"
   rm -rf "$shared" "$safe" "$CBOX_DATA_DIR/.safe-codex-config-box"; mkdir -p "$shared" "$safe"
   printf 'model = "m1"' > "$shared/config.toml"   # no newline at the end
@@ -3029,6 +3029,7 @@ _cbox_agent_claude_start
   grep -qx 'model = "m1"' "$safe/config.toml"
   grep -qx '\[analytics\]' "$safe/config.toml" && grep -qx 'enabled = false' "$safe/config.toml"
   grep -q '^features.plugins = false' "$safe/config.toml"
+  [ "$(head -n 1 "$safe/config.toml" | cut -d' ' -f1-3)" = 'check_for_update_on_startup = false' ]
   # A copy from an older cbox (stamp without cbox's version, no plugins line) is renewed.
   printf 'model = "m1"\n' > "$safe/config.toml"; cksum < "$shared/config.toml" > "$CBOX_DATA_DIR/.safe-codex-config-box"
   _cbox_codex_safe_config "$shared" "$safe" box
@@ -3049,6 +3050,9 @@ _cbox_agent_claude_start
   printf '[features]\nplugins = true\n' > "$shared/config.toml"
   _cbox_codex_safe_config "$shared" "$safe" box
   [ "$(grep -c plugins "$safe/config.toml")" -eq 1 ] && grep -q 'plugins = true' "$safe/config.toml"
+  printf 'check_for_update_on_startup = true\n' > "$shared/config.toml"
+  _cbox_codex_safe_config "$shared" "$safe" box
+  [ "$(grep -c check_for_update "$safe/config.toml")" -eq 1 ] && grep -q 'startup = true' "$safe/config.toml"
   # A link planted in its place is replaced, never written through.
   rm "$safe/config.toml"; ln -s "$BATS_TMPDIR/cx-victim" "$safe/config.toml"; rm -f "$BATS_TMPDIR/cx-victim"
   _cbox_codex_safe_config "$shared" "$safe" box

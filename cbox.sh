@@ -9163,9 +9163,13 @@ _cbox_doctor_inline() {
 
   echo "Active agent: $(_cbox_agent_bin) (CBOX_AGENT=${CBOX_AGENT:-claude})"
   local _a _shown
-  _shown=$(_cbox_agent_shown | tr '\n' ' ')
+  _shown=$(_cbox_agent_shown | paste -sd, - | sed 's/,/, /g')
   if [[ -d "$(_cbox_agents_dir)" ]]; then
-    echo "ℹ other agents in the image: ${_shown:-none} (see dockerfile.example)"
+    if [[ -n "$_shown" ]]; then
+      echo "ℹ other agents in the image: $_shown"
+    else
+      echo "ℹ other agents in the image: none (to add one, see dockerfile.example)"
+    fi
   else
     echo "✘ other agents unavailable: cbox's agents folder is missing ($(_cbox_shown "$(_cbox_agents_dir)")); reinstall claudebox"
   fi

@@ -2439,6 +2439,15 @@ _cbox_agent_claude_start
   [[ "$(_cbox_doctor_inline 2>/dev/null)" == *"✘ other agents unavailable: cbox's agents folder is missing"* ]]
 }
 
+@test "doctor: names the other agents found in the image; the example only when there are none" {
+  echo "codex opencode" > "$(_cbox_agents_file)"
+  run _cbox_doctor_inline
+  [ "$(grep 'other agents in the image' <<<"$output")" = "ℹ other agents in the image: codex, opencode" ]
+  : > "$(_cbox_agents_file)"
+  run _cbox_doctor_inline
+  [[ "$output" == *"ℹ other agents in the image: none (to add one, see dockerfile.example)"* ]]
+}
+
 @test "agents: a folder named claude is ignored with a warning" {
   _agents_copy
   mkdir "$AGENTS/claude"; printf '[agent]\n\tcommand = x\n' > "$AGENTS/claude/agent.conf"

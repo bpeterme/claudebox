@@ -2422,6 +2422,32 @@ _agents_copy() {
   [[ "$(_cbox_help)" == *"cbox codex                   Codex instead of Claude Code"* && "$(_cbox_help)" != *"cbox oc"* ]]
 }
 
+@test "agents: Claude Code is built in; without the agents folder cbox still knows it (an older Homebrew formula)" {
+  run bash -c "source '$CBOX_SH'; _CBOX_AGENTS_DIR=/nonexistent; unset \"\${!_CBOX_AGENT_CONF_@}\"
+    _cbox_agent_names; _cbox_agent_word claude; _cbox_agent_conf claude title; _cbox_agent_pkgs
+    _cbox_agent_can claude account && echo account; declare -F _cbox_agent_claude_create _cbox_agent_claude_start
+    _cbox_agent_extras | wc -l"
+  [ "$output" = "claude
+claude
+Claude Code
+@anthropic-ai/claude-code
+account
+_cbox_agent_claude_create
+_cbox_agent_claude_start
+0" ] || { echo "$output"; false; }
+  _CBOX_AGENTS_DIR=/nonexistent
+  [[ "$(_cbox_doctor_inline 2>/dev/null)" == *"✘ other agents unavailable: cbox's agents folder is missing"* ]]
+}
+
+@test "agents: a folder named claude is ignored with a warning" {
+  _agents_copy
+  mkdir "$AGENTS/claude"; printf '[agent]\n\tcommand = x\n' > "$AGENTS/claude/agent.conf"
+  run _cbox_agent_names
+  [[ "$output" == *"agents/claude ignored"* ]]
+  [ "$(_cbox_agent_names 2>/dev/null | tr '\n' ' ')" = "claude codex opencode " ]
+  [ "$(_cbox_agent_conf claude command)" = "claude" ]
+}
+
 @test "agents: a new folder is an agent: help, completion, start command, hooks" {
   _agents_copy
   mkdir "$AGENTS/pi"

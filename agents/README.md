@@ -1,7 +1,10 @@
 # Coding agents
 
-One folder per agent that cbox can start. cbox reads every `agents/<name>/` at
-start; the folder name is the agent's name (`cbox <name>`, `CBOX_AGENT=<name>`).
+One folder per agent that cbox can start besides Claude Code. Claude Code is
+built into cbox.sh (its agent.conf and hooks, with the same keys and names as
+below), so cbox works even without this folder. cbox reads every
+`agents/<name>/` at start; the folder name is the agent's name (`cbox <name>`,
+`CBOX_AGENT=<name>`).
 Delete a folder to drop an agent; change one by editing only its folder. Its
 tests are in `tests/unit.bats` (search for the agent's name).
 
@@ -19,7 +22,6 @@ git-config format, like `.cbox`:
 	egress       = opencode.ai models.dev # hosts safe mode allows for it
 	modes        = normal safe            # where it may start (default: both)
 	capabilities = mcp                    # see below
-	builtin      = true                   # in claudebox's own image (claude only)
 	home         = .config/opencode:config  # its folders, see below (one line each)
 	home         = .local/share/opencode:data
 	mac          = ~/.config/opencode     # its folders on the Mac (one line each)
@@ -45,7 +47,7 @@ Capabilities are what cbox asks instead of the agent's name:
 | `voice` | voice mode (PulseAudio through the tunnel) |
 | `account` | saved accounts (`cbox account`, `--account`) |
 
-A name must not be a cbox command or start word (`safe`, `shell`, `reset`, …):
+A name must not be `claude`, a cbox command or a start word (`safe`, `shell`, `reset`, …):
 such a folder is ignored with a warning.
 
 ## hooks.sh

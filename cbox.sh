@@ -6427,20 +6427,30 @@ _cbox_seed_playwright() {
 # More coding agents
 # ---------------------------------------------------------
 
-# The agents cbox can start: one folder each in agents/ (see agents/README.md),
-# next to claudebox's dockerfile. Claude Code is in claudebox's image; you add
-# the others to yours (dockerfile.example), and cbox finds them there.
+# The agents cbox can start. Claude Code is built in: it is in claudebox's
+# image, and cbox works without anything else. The others have one folder each
+# in agents/ (see agents/README.md), next to claudebox's dockerfile; you add
+# them to your image (dockerfile.example), and cbox finds them there.
 # Installed by hand in a container, one works too until cbox reset.
 _CBOX_AGENTS_DIR="$_CBOX_OWN_BUILD_DIR/agents"
 _cbox_agents_dir() { echo "$_CBOX_AGENTS_DIR"; }
 
+# Claude Code's agent.conf, built in (the keys of agents/README.md).
+_CBOX_CLAUDE_CONF='agent.title=Claude Code
+agent.command=claude
+agent.package=@anthropic-ai/claude-code
+agent.capabilities=mcp mail voice account
+agent.builtin=true
+agent.mac=~/.claude'
+
 # Words an agent folder may not take: cbox's commands and start words.
-_CBOX_AGENT_RESERVED=" safe shell keepalive list stop reset prune rebuild update doctor mcp warden account version help cdot flux "
+_CBOX_AGENT_RESERVED=" claude safe shell keepalive list stop reset prune rebuild update doctor mcp warden account version help cdot flux "
 
 # The agents' names, claude first; a folder with a reserved or odd name is
 # left out with a warning.
 _cbox_agent_names() {
   local d n others=()
+  echo claude
   for d in "$(_cbox_agents_dir)"/*/agent.conf; do
     [[ -f "$d" ]] || continue
     n=${d%/agent.conf}; n=${n##*/}
@@ -6448,7 +6458,7 @@ _cbox_agent_names() {
       echo "⚠  agents/$n ignored: its name is a cbox command or not a plain word" >&2
       continue
     fi
-    [[ "$n" == claude ]] && echo claude || others+=("$n")
+    others+=("$n")
   done
   [[ ${#others[@]} -eq 0 ]] || printf '%s\n' "${others[@]}"
 }
@@ -6464,7 +6474,9 @@ _cbox_agent_extras() {
 # Key $2 of agent $1's agent.conf (read once per agent). Fails when unset.
 _cbox_agent_conf() {
   local var="_CBOX_AGENT_CONF_${1//-/_}" line
-  if [[ -z "${!var+x}" ]]; then
+  if [[ -z "${!var+x}" && "$1" == "claude" ]]; then
+    printf -v "$var" '%s' "$_CBOX_CLAUDE_CONF"
+  elif [[ -z "${!var+x}" ]]; then
     printf -v "$var" '%s' "$(git config -f "$(_cbox_agents_dir)/$1/agent.conf" --list 2>/dev/null)"
   fi
   while IFS= read -r line; do
@@ -6544,9 +6556,93 @@ _cbox_agent_hook() {
 
 for _f in "$(_cbox_agents_dir)"/*/hooks.sh; do
   # shellcheck source=/dev/null
-  [[ -f "$_f" ]] && . "$_f"
+  [[ "$_f" != */claude/hooks.sh && -f "$_f" ]] && . "$_f"
 done
 unset _f
+
+# Claude Code's hooks (built in, like its agent.conf above; see agents/README.md).
+
+# Every container has Claude Code: its settings file, the shared Claude folder
+# and the account .cbox pins (afterwards a change asks).
+_cbox_agent_claude_create() {
+  local name="$1" mode="$2"
+  _cbox_generate_claude_json "$name" "$mode"
+  _cbox_seed_claude_dir
+  mkdir -p "$CBOX_CLAUDE_DIR/projects"
+  _cbox_account_pin_set "$name" "$(_cbox_project_account)"
+  args+=(-v "$CBOX_DATA_DIR/.claude-$name.json:/home/claude/.claude.json")
+}
+
+# The saved account this session uses (cbox account).
+_cbox_agent_claude_prepare() {
+  _cbox_account_start "$1" "$3"
+}
+
+_cbox_agent_claude_start() {
+  local name="$1" mode="$2" command="$3"
+  # The account's token (cbox account). Docker takes the value from its
+  # environment, not from its arguments, which other users can read on
+  # Linux; macOS shows a process's arguments only to its own user.
+  if [[ -n "${_CBOX_ACCOUNT_TOKEN:-}" ]]; then
+    if [[ "$_CBOX_RUNTIME" == "docker" ]]; then
+      _exec_args+=(-e CLAUDE_CODE_OAUTH_TOKEN)
+    else
+      _exec_args+=(-e "CLAUDE_CODE_OAUTH_TOKEN=$_CBOX_ACCOUNT_TOKEN")
+    fi
+    # The account's name (not secret), e.g. for a statusline.
+    _exec_args+=(-e "CBOX_ACCOUNT=$_CBOX_ACCOUNT_ALIAS")
+    # Account names are [A-Za-z0-9._-] (_cbox_account_valid_name).
+    _run="mkdir -p ${_CBOX_ACCOUNT_MARK%/*} && print -r -- '$_CBOX_ACCOUNT_ALIAS' >| $_CBOX_ACCOUNT_MARK; $_run"
+  else
+    _run="rm -f $_CBOX_ACCOUNT_MARK; $_run"
+  fi
+  [[ "$mode" != "safe" ]] && _cbox_mcp_relay_start "$name"
+  _cbox_generate_claude_json "$name" "$mode" "$_warden_mcp"
+  # Safe sessions: WebFetch without Claude Code's question; a host not on the
+  # allow list is asked about on the host instead. Safe sessions have no mail,
+  # so this is the only --settings then.
+  if [[ "$mode" == "safe" && "$command" == "claude" ]]; then
+    local _safe_settings
+    _safe_settings=$(_cbox_safe_settings_json | base64 | tr -d '\n')
+    _run="mkdir -p ${_CBOX_SAFE_SETTINGS%/*} && print -rn -- '$_safe_settings' | base64 -d >| $_CBOX_SAFE_SETTINGS; $_run --settings $_CBOX_SAFE_SETTINGS"
+  fi
+  # Mail wakes the idle agent: hooks of cbox's own settings file, next to
+  # (not in) the user's settings.json.
+  if [[ -n "$_warden_mail" && "$command" == "claude" ]]; then
+    local _hooks
+    _hooks=$(_cbox_mail_hooks_json | base64 | tr -d '\n')
+    _run="mkdir -p ${_CBOX_MAIL_HOOKS%/*} && print -rn -- '$_hooks' | base64 -d >| $_CBOX_MAIL_HOOKS; $_run --settings $_CBOX_MAIL_HOOKS"
+  fi
+  return 0
+}
+
+_cbox_agent_claude_ready() {
+  _cbox_claude_wrapper_install "$1"
+}
+
+# Claude's config and, outside safe mode, the project's history through cdot.
+_cbox_agent_claude_pull() {
+  local name="$1" mode="$2"
+  if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
+    _cbox_cdot _pull
+    [[ "$mode" != "safe" ]] && _cbox_cdot _pull-history "$name"
+  else
+    _cbox_cdot _pull >/dev/null 2>&1
+    [[ "$mode" != "safe" ]] && _cbox_cdot _pull-history "$name" >/dev/null 2>&1
+  fi
+  return 0
+}
+
+_cbox_agent_claude_push() {
+  _cbox_cdot_push _push
+  _cbox_cdot_push _push-history "$1"
+}
+
+_cbox_agent_claude_doctor() {
+  [[ -d "$CBOX_CLAUDE_DIR" ]] \
+    && echo "✔ Claude config dir exists ($CBOX_CLAUDE_DIR)" \
+    || echo "✘ Claude config dir missing ($CBOX_CLAUDE_DIR)"
+}
 
 # The agents in cbox's image, found by `cbox rebuild` (or when the first
 # container is created from an image built before): one line, space-separated.
@@ -9066,7 +9162,11 @@ _cbox_doctor_inline() {
   echo "Active agent: $(_cbox_agent_bin) (CBOX_AGENT=${CBOX_AGENT:-claude})"
   local _a _shown
   _shown=$(_cbox_agent_shown | tr '\n' ' ')
-  echo "ℹ other agents in the image: ${_shown:-none} (see dockerfile.example)"
+  if [[ -d "$(_cbox_agents_dir)" ]]; then
+    echo "ℹ other agents in the image: ${_shown:-none} (see dockerfile.example)"
+  else
+    echo "✘ other agents unavailable: cbox's agents folder is missing ($(_cbox_shown "$(_cbox_agents_dir)")); reinstall claudebox"
+  fi
 
   _cbox_agent_hook claude doctor
 

@@ -1,14 +1,116 @@
 # Codex's hooks (see agents/README.md). Sourced by cbox.sh.
 # shellcheck shell=bash disable=SC2154  # args: cbox's
 
-# Its folder (home in agent.conf) holds the login, shared by all normal
-# containers like Claude's: one sign-in covers every project, as Claude's
-# helper and as `cbox codex`. The label gives Claude its instructions for
+# Its folder (home in agent.conf) is shared by all normal containers like
+# Claude's: one sign-in covers every project, as Claude's helper and as
+# `cbox codex`. A safe container gets a folder of its own instead (its
+# sessions stay there, as Claude's do) plus the shared login only: login/,
+# where auth.json lives alone. The label gives Claude its instructions for
 # asking Codex (note below).
 _cbox_agent_codex_create() {
-  local mode="$2"
-  [[ "$mode" == "normal" ]] || return 0
+  local name="$1" mode="$2" safe
   args+=(--label "cbox.codex=on")
+  [[ "$mode" == "safe" ]] || return 0
+  # The mount points exist first: the runtime would make them root-owned.
+  safe=$(_cbox_codex_safe_dir "$name")
+  mkdir -p "$safe/login"
+  args+=(-v "$safe:/home/claude/.codex")
+  if _cbox_codex_login_shared; then
+    mkdir -p "$(_cbox_codex_dir)/login"
+    args+=(-v "$(_cbox_codex_dir)/login:/home/claude/.codex/login")
+  fi
+}
+
+# Codex's shared folder on this computer (home in agent.conf), and a safe
+# container's own.
+_cbox_codex_dir() { _cbox_agent_homes codex 2>/dev/null | head -n 1 | sed 's/:[^:]*$//'; }
+_cbox_codex_safe_dir() { echo "$CBOX_DATA_DIR/safe-codex/$1"; }
+
+# True when the shared folder may hold the login for safe containers too: not
+# when it is (part of) the Codex folder of your Mac, which cbox leaves alone.
+_cbox_codex_login_shared() {
+  local dir
+  dir=$(_cbox_codex_dir)
+  [[ -n "$dir" ]] && ! _cbox_mac_owner "$dir" "$(_cbox_mac_agent_paths)" >/dev/null
+}
+
+# Before every session in a container with Codex: its auth.json becomes a link
+# to login/auth.json, in the shared folder and in a safe container's own.
+# Codex replaces the file when it saves a login (it refuses a hard link, the
+# way safe mode shares Claude's) but follows a link, so a refresh in any
+# container reaches all of them. A safe container's config.toml is a copy of
+# the shared one (see _cbox_codex_safe_config).
+_cbox_agent_codex_before() {
+  local name="$1" mode="$2" dirs=() safe
+  [[ "$(_cbox_rt_label "$name" cbox.codex)" == "on" ]] || return 0
+  dirs=("$(_cbox_codex_dir)")
+  if [[ "$mode" == "safe" ]]; then
+    safe=$(_cbox_codex_safe_dir "$name")
+    [[ -d "$safe" ]] || return 0
+    dirs+=("$safe")
+    _cbox_codex_safe_config "${dirs[0]}" "$safe" "$name"
+  fi
+  _cbox_codex_login_shared || return 0
+  _cbox_codex_login_link "${dirs[@]}"
+}
+
+# Makes auth.json in each folder given a link to login/ of the first one. A
+# plain auth.json is a login made since (Codex writes one after a logout and
+# a new sign-in): the newest of them and login/auth.json is kept there, the
+# others go. login/ is writable from safe containers, so only a plain file
+# counts there; anything else in its place is removed.
+_cbox_codex_login_link() {
+  local login="$1/login" d f newest=""
+  mkdir -p "$login"
+  chmod 700 "$login"
+  f="$login/auth.json"
+  if [[ -L "$f" || ( -e "$f" && ! -f "$f" ) ]]; then
+    rm -rf "${f:?}"
+  fi
+  [[ -f "$f" ]] && newest="$f"
+  for d in "$@"; do
+    f="$d/auth.json"
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    [[ -z "$newest" || "$f" -nt "$newest" ]] && newest="$f"
+  done
+  [[ -n "$newest" && "$newest" != "$login/auth.json" ]] && mv -f "$newest" "$login/auth.json"
+  for d in "$@"; do
+    f="$d/auth.json"
+    [[ -L "$f" && "$(readlink "$f")" == "login/auth.json" ]] && continue
+    rm -rf "${f:?}"
+    ln -s login/auth.json "$f"
+  done
+}
+
+# A safe container's config.toml: a copy of the shared one, renewed when that
+# (or what cbox adds) changes. Analytics, plugins and Codex's own update check
+# go off unless your config says otherwise: their hosts (ab.chatgpt.com; the
+# plugin download from *.oaiusercontent.com; api.github.com or npm) are not on
+# safe mode's allow list, so every session would ask about them. Safe mode has
+# no MCP servers, which plugins bring too.
+_CBOX_CODEX_SAFE_CONFIG_VERSION=3
+_cbox_codex_safe_config() {
+  local src="$1/config.toml" dst="$2/config.toml" stamp="$CBOX_DATA_DIR/.safe-codex-config-$3" sum
+  sum=$({ cat "$src" 2>/dev/null || true; echo "cbox $_CBOX_CODEX_SAFE_CONFIG_VERSION"; } | cksum)
+  [[ -f "$dst" && ! -L "$dst" && "$(cat "$stamp" 2>/dev/null)" == "$sum" ]] && return 0
+  rm -rf "${dst:?}"
+  {
+    # A top-level key: before any table.
+    grep -qE '^[[:space:]]*check_for_update_on_startup[[:space:]]*=' "$src" 2>/dev/null ||
+      echo "check_for_update_on_startup = false  # cbox: updates come from cbox"
+    # plugins = false: at the top, or in your [features] table (TOML allows a table once).
+    if grep -qE '^[[:space:]]*(features[[:space:]]*\.[[:space:]]*)?plugins[[:space:]]*=' "$src" 2>/dev/null; then
+      cat "$src"
+    elif grep -qE '^[[:space:]]*\[features\]' "$src" 2>/dev/null; then
+      awk '{ print } /^[[:space:]]*\[features\]/ && !done { print "plugins = false  # cbox: safe mode has no plugins"; done = 1 }' "$src"
+    else
+      echo "features.plugins = false  # cbox: safe mode has no plugins"
+      if [[ -f "$src" ]]; then cat "$src"; fi
+    fi
+    grep -qE '^[[:space:]]*(\[analytics\]|analytics[[:space:]]*[.=])' "$src" 2>/dev/null ||
+      printf '\n# cbox: safe mode sends no usage data\n[analytics]\nenabled = false\n'
+  } > "$dst"
+  echo "$sum" > "$stamp"
 }
 
 # Codex's own sign-in sends the browser back to http://127.0.0.1:1455 —
@@ -19,9 +121,10 @@ _cbox_agent_codex_create() {
 _CBOX_CODEX_LOGIN_PORT=1455
 
 _cbox_agent_codex_start() {
-  local name="$1" command="$3" _i
+  local name="$1" mode="$2" command="$3" _i
   [[ "$command" == "codex" ]] || return 0
-  _cbox_codex_mcp "$name"
+  # Safe mode has no MCP servers, as for Claude Code.
+  [[ "$mode" == "safe" ]] || _cbox_codex_mcp "$name"
   local pidfile="$CBOX_DATA_DIR/.codex-login-$name.pid"
   local logfile="$CBOX_DATA_DIR/.codex-login-$name.log"
   _cbox_codex_login_stop "$name"
@@ -154,9 +257,9 @@ PY
 
 # After the session: the image has Codex, but this container was made before.
 _cbox_agent_codex_after() {
-  local name="$1" mode="$2"
+  local name="$1"
   _cbox_codex_login_stop "$name"
-  [[ "$mode" == "normal" ]] && _cbox_image_has codex || return 0
+  _cbox_image_has codex || return 0
   [[ "$(_cbox_rt_label "$name" cbox.codex)" == "on" ]] && return 0
   echo "ℹ  Your image has Codex, this container not yet. Recreate it when convenient: cbox reset"
 }

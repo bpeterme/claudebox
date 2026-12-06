@@ -2,6 +2,13 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## 2026-12-07
+
+- **Codex in safe mode:** Claude can ask Codex in safe containers too, and `cbox safe codex` starts it there, with the same login as in normal mode. Safe mode lets Codex reach only OpenAI; Codex loads no plugins there and leaves update checks to cbox. Run `cbox reset` in a safe project to get it.
+- **Safe mode updates the agents without asking:** the day's first start no longer asks about `registry.npmjs.org`; npm is open for that container only while cbox's update runs, and only when no other session uses it.
+- **Safe containers get cbox's docs again:** the copy failed there (no right to change file owners), so Claude in a safe container did not know where cbox's documentation is or how to ask Codex.
+- Safe sessions no longer start with Node's warning that its proxy support (`EnvHttpProxyAgent`) is experimental.
+
 ## 2026-12-06
 
 - **Rules for MCP servers, for every agent:** a warden resource can now limit an MCP server from `mcp.json` to certain tools, allow calls only with certain argument values (`require = events_create calendar=Work`), or ask you on the Mac before certain calls (`ask`) — no script needed. When plain rules are not enough, a check script of yours (the same format as a Claude Code hook) can decide; it lives in warden's own folder, out of every container's reach. `cbox warden tools <resource>` shows a server's tools and their arguments. The rules hold for Claude Code, opencode and Codex alike, and nothing in the container can get around them. See "MCP servers" under Credentials in the docs.

@@ -1,6 +1,6 @@
 # Plan: more agents in claudebox (Codex, pi)
 
-Status: draft, updated 2026-12-06. Phases 1–3 built (agents from your image, agent folders, `cbox codex`), not yet checked on a Mac.
+Status: updated 2026-12-06. Phases 0–3 done, released (main 6e5560b) and checked on a Mac. Phase 1b built on dev, not yet checked on a Mac. Next: 4 (pi), 5 (workers in `/team`); 6 needs its own plan.
 
 ## Goals
 
@@ -54,9 +54,15 @@ codex exec --json -s read-only -c approval_policy="never" resume <thread_id> "<f
 
 A section in the managed instructions cbox already writes (`/etc/claude-code/CLAUDE.md`), only in containers that have Codex (label `cbox.codex=on`): when to ask Codex (only when the user wants it), the commands above, the sandbox rule, how to sign in, and what to do when its quota is used up: report it, do not retry. Always loaded, so no skill is needed.
 
-### 6. Safe mode (later)
+### 6. Safe mode (phase 1b)
 
-Not in phase 1: safe containers get no Codex. Needed first: Codex's sign-in and API hosts for the default egress allowlist (exact list from a test with a real login), and a login shared without the whole `~/.codex` (it holds the transcripts of normal sessions, which safe mode hides), e.g. a hard-linked `auth.json` like Claude's. Codex through warden stays normal mode only (open decision 4).
+- **Hosts:** `chatgpt.com` (the model API with a ChatGPT login), `auth.openai.com` (sign-in, token refresh), `api.openai.com` (API key). Measured with a logging proxy (Codex 0.174.0): a turn reaches `chatgpt.com` and `ab.chatgpt.com`; the latter is analytics and stays off the list. Codex is Claude's helper, so its hosts count in every session of a container whose image has it (capability `helper`), not only in `cbox safe codex`.
+- **Analytics off:** `[analytics] enabled = false` in the safe container's `config.toml` (checked: no more `ab.chatgpt.com`), unless the user's own config sets analytics. Otherwise every session would raise the egress dialog.
+- **Plugins off:** `features.plugins = false` the same way (in the user's `[features]` table if there is one). Codex 0.174.0 downloads its curated plugins from `*.oaiusercontent.com` (several Azure regions) on each start; measured: gone with plugins off. Safe mode has no MCP servers, which plugins bring too.
+- **Login, not by hard link:** Codex saves `auth.json` by replacing it and refuses a hard-linked file ("atomic credential replacement does not support hard-linked files"). It follows a symlink and keeps it. So the login lives alone in `~/.config/claudebox/.codex/login/auth.json`; `auth.json` in the shared folder and in each safe container's own folder (`$CBOX_DATA_DIR/safe-codex/<container>`) is a link to `login/auth.json`. Safe containers mount only `login/`, so the shared folder's sessions stay hidden. At every session start (new hook `before`), a plain `auth.json` (a sign-in after a logout) is the newest login and moves into `login/`; anything but a plain file in `login/` is removed, since safe containers can write there.
+- **Config:** the safe folder's `config.toml` is a copy of the shared one, renewed when that changes.
+- **Not in safe mode:** MCP servers (as for Claude Code) and models through warden (open decision 4).
+- If the shared folder is the Mac's own Codex folder, cbox leaves it alone: no shared login for safe containers.
 
 ## Vision: `cbox codex` and agent modules
 
@@ -122,10 +128,10 @@ Agents you start yourself run without their own sandbox, as Claude Code does tod
 | # | Step | Time | Result |
 |---|---|---|---|
 | 0 | Spike: Codex and pi in a container | done | Findings below |
-| 1 | Codex as Claude's tool | built | Agents from your image (`dockerfile.example`), opencode out of claudebox's image, shared Codex login, daily update of all agents, instructions for Claude; normal mode only |
-| 1b | Codex in safe mode | about 2 h | Allowlist hosts, shared `auth.json` |
-| 2 | Module refactor: claude, opencode and codex in `agents/` | built | Core asks agent.conf and hooks, never an agent's name; one rule for a missing agent: stop with the fix |
-| 3 | `cbox codex` | built | Codex as its own agent (normal mode, sandbox off), on phase 1's detection and login; no MCP relay or mail yet |
+| 1 | Codex as Claude's tool | done | Agents from your image (`dockerfile.example`), opencode out of claudebox's image, shared Codex login, daily update of all agents, instructions for Claude; normal mode only |
+| 1b | Codex in safe mode | built | Allowlist hosts (also for Claude's helper), login shared through a link into `login/`, analytics off; `cbox safe codex` |
+| 2 | Module refactor: claude, opencode and codex in `agents/` | done | Core asks agent.conf and hooks, never an agent's name; one rule for a missing agent: stop with the fix |
+| 3 | `cbox codex` | done | Codex as its own agent (normal mode, sandbox off), on phase 1's detection and login; browser sign-in through a host bridge on `127.0.0.1:1455`; the Mac's and warden's MCP servers |
 | 4 | pi, basic support | about 2 h | `cbox pi`, OpenRouter |
 | 5 | Workers in `/team` (claudebox + cmux-safe-mcp) | about 3 h | Lead starts pi and other workers in panes |
 | 6 | Lead switching | own plan | — |
@@ -158,13 +164,13 @@ Agents you start yourself run without their own sandbox, as Claude Code does tod
 - **Model choice through OpenRouter matters:** `openai/gpt-5-mini` produced a broken tool call (arguments cut off) and kept retrying for 10 minutes. Use a Codex model (`openai/gpt-5.3-codex` or newer) and always a `timeout`.
 - Codex through warden was not retested end to end: large requests through warden failed on the test machine for reasons outside Codex (investigated separately).
 
-Still to check: Codex and pi in safe mode (hosts for the allowlist).
+Still to check: pi in safe mode (hosts for the allowlist). Codex: see section 6 of stage 1.
 
 ## Open decisions
 
 1. **pi's "done" signal:** watch the pane (leaning) or a small `cbox-mail` command. Decide in phase 5.
 2. **Decided (2026-12-06):** every agent except Claude Code comes from the user's own image, not claudebox's (opencode moved out); no settings per agent. `dockerfile.example` lists them commented out.
-3. **Codex full support (MCP relay, warden mail) for `cbox codex`?** Not in phase 3: Codex's MCP config lives in `~/.codex/config.toml`, which all normal containers share, so a per-session server list needs another way in (e.g. `-c mcp_servers…` on its command line). Decide when `cbox codex` is in use.
+3. **Decided (2026-12-06): `cbox codex` gets the MCP servers too.** Codex's `~/.codex/config.toml` is shared by all normal containers, so cbox passes each session's servers (the Mac's relay and warden's) as `-c mcp_servers.<name>={…}` on Codex's command line instead.
 6. **Decided (2026-12-06): one rule for every agent, no fallback.** An agent that is missing from the container, not allowed in the mode, or unknown stops the start with how to fix it, whether named at the start (`cbox oc`) or set as `CBOX_AGENT`. `cbox claude` starts Claude Code by name.
 4. **Warden in safe mode:** safe containers start no warden, so agents that reach their model through warden run in normal mode only. Reaching warden through the tunnel, like the egress proxy, would change that but widens what safe mode can reach. Decide when phase 5 starts.
 5. **Decided (2026-12-06):** Codex stays read-only in stage 1; Claude applies its suggestions. Write tasks (`workspace-write`) can be reconsidered once stage 1 is in use.

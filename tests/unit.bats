@@ -1647,6 +1647,16 @@ _share_setup() {
   [ "$status" -eq 0 ]
 }
 
+@test "_cbox_container_has_sessions: the tunnel's container side is no session" {
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '    1     0 init  /sbin/init\n   40     0 python3 python3 /home/claude/.local/bin/cbox-tunnel serve egress=tcp:127.0.0.1:3128\n  900     0 ps  ps -eo\n'; }
+  run _cbox_container_has_sessions "myproject"
+  [ "$status" -eq 1 ]
+  _fake_runtime() { printf '    1     0 init  /sbin/init\n   40     0 python3 python3 /home/claude/.local/bin/cbox-tunnel serve egress=tcp:127.0.0.1:3128\n   41     0 node  node /usr/bin/codex\n'; }
+  run _cbox_container_has_sessions "myproject"
+  [ "$status" -eq 0 ]
+}
+
 @test "_cbox_container_has_sessions: returns 0 when another exec session is attached" {
   _CBOX_CMD=_fake_runtime
   _fake_runtime() { printf '    1     0 tail\n  134     0 claude\n  900     0 ps\n'; }
@@ -2511,6 +2521,20 @@ _cbox_agent_claude_start
   [[ " ${_CBOX_WARDEN_ENV[*]} " == *" CBOX_AGENT_EGRESS= "* ]]
 }
 
+@test "agents: a helper's hosts (Codex for Claude) count in every session when the image has it" {
+  local codex="chatgpt.com auth.openai.com api.openai.com"
+  echo "opencode codex" > "$(_cbox_agents_file)"
+  [ "$(CBOX_AGENT=claude _cbox_agent_egress)" = "$codex" ]
+  [ "$(CBOX_AGENT=oc _cbox_agent_egress)" = "opencode.ai models.dev $codex" ]
+  [ "$(CBOX_AGENT=codex _cbox_agent_egress)" = "$codex" ]   # once, as the session's agent
+  echo "opencode" > "$(_cbox_agents_file)"
+  [ -z "$(CBOX_AGENT=claude _cbox_agent_egress)" ]
+  # A change of these hosts replaces a running tunnel.
+  local before; before=$(_cbox_tunnel_id box)
+  echo "codex" > "$(_cbox_agents_file)"
+  [ "$(_cbox_tunnel_id box)" != "$before" ]
+}
+
 @test "_cbox_create: opencode's folders after ~/.config; one shared from the Mac takes its place" {
   local capture="$BATS_TMPDIR/create-oc-homes" cfg="$HOME/.config/claudebox"
   cd "$BATS_TMPDIR"; rm -rf "$capture" "$cfg/.opencode"
@@ -2851,9 +2875,10 @@ _cbox_agent_claude_start
   [ -d "$CBOX_PLAYWRIGHT_DIR" ]
 }
 
-@test "_cbox_create: an image with Codex gives normal containers its shared login, safe ones nothing" {
+@test "_cbox_create: an image with Codex gives normal containers its shared folder, safe ones their own plus the login" {
   local capture="$BATS_TMPDIR/create-codex-args" login="$HOME/.config/claudebox/.codex"
-  cd "$BATS_TMPDIR"; rm -rf "$login"
+  local safe="$CBOX_DATA_DIR/safe-codex/cbox-unit-codex"
+  cd "$BATS_TMPDIR"; rm -rf "$login" "$safe"
   _CBOX_CMD=_fake_runtime
   _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
 
@@ -2866,7 +2891,17 @@ _cbox_agent_claude_start
 
   rm -f "$capture"; _cbox_create "cbox-unit-codex" "safe"
   run cat "$capture"
-  [[ "$output" != *"cbox.codex"* && "$output" != *"/home/claude/.codex"* ]]
+  [[ "$output" == *$'--label\ncbox.codex=on'* ]]
+  [[ "$output" == *$'\n'"$safe:/home/claude/.codex"$'\n'* ]]
+  [[ "$output" == *$'\n'"$login/login:/home/claude/.codex/login"$'\n'* ]]
+  [[ "$output" != *$'\n'"$login:/home/claude/.codex"$'\n'* ]]   # not the shared folder: its sessions
+  [ -d "$safe/login" ] && [ -d "$login/login" ]
+
+  # The shared folder is your Mac's Codex folder: no login for safe containers.
+  rm -f "$capture"
+  ( _cbox_mac_agent_paths() { printf '%s\tCodex\n' "$login"; }; _cbox_create "cbox-unit-codex" "safe" )
+  run cat "$capture"
+  [[ "$output" == *$'\n'"$safe:/home/claude/.codex"$'\n'* && "$output" != *"/home/claude/.codex/login"* ]]
 
   echo "opencode" > "$(_cbox_agents_file)"
   rm -f "$capture"; _cbox_create "cbox-unit-codex" "normal"
@@ -2944,18 +2979,117 @@ _cbox_agent_claude_start
   [ ! -e "$(_cbox_agents_file)" ]
 }
 
-@test "_cbox_agent_codex_after: after the session, only for a normal container made before Codex was in the image" {
+@test "_cbox_agent_codex_after: after the session, only for a container made before Codex was in the image" {
   _cbox_rt_label() { echo "$LABEL"; }
   echo "codex" > "$(_cbox_agents_file)"
   LABEL="" run _cbox_agent_codex_after box normal
   [[ "$output" == *"Your image has Codex, this container not yet"*"cbox reset"* ]]
-  LABEL=on run _cbox_agent_codex_after box normal
-  [ -z "$output" ]
   LABEL="" run _cbox_agent_codex_after box safe
+  [[ "$output" == *"cbox reset"* ]]
+  LABEL=on run _cbox_agent_codex_after box safe
   [ -z "$output" ]
   : > "$(_cbox_agents_file)"
   LABEL="" run _cbox_agent_codex_after box normal
   [ -z "$output" ]
+}
+
+@test "_cbox_codex_login_link: auth.json becomes a link into login/, the newest plain login wins" {
+  local shared="$BATS_TMPDIR/cx-shared" safe="$BATS_TMPDIR/cx-safe"
+  rm -rf "$shared" "$safe"; mkdir -p "$shared" "$safe"
+  # First run: the shared folder's own login moves into login/.
+  echo old > "$shared/auth.json"
+  _cbox_codex_login_link "$shared" "$safe"
+  [ "$(cat "$shared/login/auth.json")" = old ]
+  [ "$(readlink "$shared/auth.json")" = login/auth.json ]
+  [ "$(readlink "$safe/auth.json")" = login/auth.json ]
+  [ "$(stat -c %a "$shared/login" 2>/dev/null || stat -f %Lp "$shared/login")" = 700 ]
+  # A sign-in after a logout in the safe container (a plain file, newer) wins.
+  rm "$safe/auth.json"; echo new > "$safe/auth.json"; touch -d '+1 minute' "$safe/auth.json" 2>/dev/null || touch -t "$(date -v+1M +%Y%m%d%H%M 2>/dev/null)" "$safe/auth.json"
+  _cbox_codex_login_link "$shared" "$safe"
+  [ "$(cat "$shared/login/auth.json")" = new ] && [ -L "$safe/auth.json" ]
+  # An older plain file goes; login/auth.json stays.
+  rm "$shared/auth.json"; echo stale > "$shared/auth.json"; touch -t 202001010000 "$shared/auth.json"
+  _cbox_codex_login_link "$shared" "$safe"
+  [ "$(cat "$shared/login/auth.json")" = new ] && [ -L "$shared/auth.json" ]
+  # login/ is writable from safe containers: a link planted there is removed.
+  rm "$shared/login/auth.json"; ln -s /etc/hostname "$shared/login/auth.json"
+  _cbox_codex_login_link "$shared" "$safe"
+  [ ! -e "$shared/login/auth.json" ] && [ ! -L "$shared/login/auth.json" ]
+  [ "$(readlink "$safe/auth.json")" = login/auth.json ]
+  # Nothing to keep: the links wait for the first sign-in.
+  rm -rf "$shared" "$safe"; mkdir -p "$shared" "$safe"
+  _cbox_codex_login_link "$shared" "$safe"
+  [ "$(readlink "$shared/auth.json")" = login/auth.json ] && [ -d "$shared/login" ]
+}
+
+@test "_cbox_codex_login_link: Codex keeps the link when it saves a login (real codex)" {
+  command -v codex >/dev/null || skip "codex not installed"
+  local home="$HOME/cx-real"; rm -rf "$home"; mkdir -p "$home"
+  _cbox_codex_login_link "$home"
+  printf 'sk-test\n' | CODEX_HOME="$home" timeout 30 codex login --with-api-key >/dev/null 2>&1
+  [ "$(readlink "$home/auth.json")" = login/auth.json ]
+  grep -q sk-test "$home/login/auth.json"
+}
+
+@test "_cbox_codex_safe_config: a copy of the shared config, analytics, plugins and update check off unless set, renewed on change" {
+  local shared="$BATS_TMPDIR/cx-shared" safe="$BATS_TMPDIR/cx-safe"
+  rm -rf "$shared" "$safe" "$CBOX_DATA_DIR/.safe-codex-config-box"; mkdir -p "$shared" "$safe"
+  printf 'model = "m1"' > "$shared/config.toml"   # no newline at the end
+  _cbox_codex_safe_config "$shared" "$safe" box
+  grep -qx 'model = "m1"' "$safe/config.toml"
+  grep -qx '\[analytics\]' "$safe/config.toml" && grep -qx 'enabled = false' "$safe/config.toml"
+  grep -q '^features.plugins = false' "$safe/config.toml"
+  [ "$(head -n 1 "$safe/config.toml" | cut -d' ' -f1-3)" = 'check_for_update_on_startup = false' ]
+  # A copy from an older cbox (stamp without cbox's version, no plugins line) is renewed.
+  printf 'model = "m1"\n' > "$safe/config.toml"; cksum < "$shared/config.toml" > "$CBOX_DATA_DIR/.safe-codex-config-box"
+  _cbox_codex_safe_config "$shared" "$safe" box
+  grep -q '^features.plugins = false' "$safe/config.toml"
+  # The container's own changes stay while the shared one is unchanged.
+  echo '# mine' >> "$safe/config.toml"
+  _cbox_codex_safe_config "$shared" "$safe" box
+  grep -q '# mine' "$safe/config.toml"
+  # A change there renews it; your own analytics setting is kept as is.
+  printf 'model = "m2"\n[analytics]\nenabled = true\n' > "$shared/config.toml"
+  _cbox_codex_safe_config "$shared" "$safe" box
+  [ "$(grep -c analytics "$safe/config.toml")" -eq 1 ] && grep -q 'enabled = true' "$safe/config.toml"
+  # Your [features] table gets the plugins line; your own plugins setting stays.
+  printf '[features]\nfoo = true\n' > "$shared/config.toml"
+  _cbox_codex_safe_config "$shared" "$safe" box
+  [ "$(grep -c '^\[features\]' "$safe/config.toml")" -eq 1 ] && grep -q '^plugins = false' "$safe/config.toml"
+  ! grep -q '^features\.' "$safe/config.toml"
+  printf '[features]\nplugins = true\n' > "$shared/config.toml"
+  _cbox_codex_safe_config "$shared" "$safe" box
+  [ "$(grep -c plugins "$safe/config.toml")" -eq 1 ] && grep -q 'plugins = true' "$safe/config.toml"
+  printf 'check_for_update_on_startup = true\n' > "$shared/config.toml"
+  _cbox_codex_safe_config "$shared" "$safe" box
+  [ "$(grep -c check_for_update "$safe/config.toml")" -eq 1 ] && grep -q 'startup = true' "$safe/config.toml"
+  # A link planted in its place is replaced, never written through.
+  rm "$safe/config.toml"; ln -s "$BATS_TMPDIR/cx-victim" "$safe/config.toml"; rm -f "$BATS_TMPDIR/cx-victim"
+  _cbox_codex_safe_config "$shared" "$safe" box
+  [ ! -L "$safe/config.toml" ] && [ ! -e "$BATS_TMPDIR/cx-victim" ]
+  # No shared config: analytics and plugins off only.
+  rm "$shared/config.toml"
+  _cbox_codex_safe_config "$shared" "$safe" box
+  grep -q 'enabled = false' "$safe/config.toml" && grep -q '^features.plugins = false' "$safe/config.toml"
+}
+
+@test "_cbox_agent_codex_before: links the login in the shared folder, and in a safe container's own" {
+  local shared="$HOME/.config/claudebox/.codex" safe="$CBOX_DATA_DIR/safe-codex/box"
+  rm -rf "$shared" "$safe"; mkdir -p "$shared" "$safe"
+  _cbox_rt_label() { echo "$LABEL"; }
+  echo login > "$shared/auth.json"
+  LABEL="" _cbox_agent_codex_before box normal
+  [ -f "$shared/auth.json" ] && [ ! -L "$shared/auth.json" ]   # no Codex in this container
+  LABEL=on _cbox_agent_codex_before box normal
+  [ "$(readlink "$shared/auth.json")" = login/auth.json ] && [ ! -e "$safe/auth.json" ]
+  LABEL=on _cbox_agent_codex_before box safe
+  [ "$(readlink "$safe/auth.json")" = login/auth.json ] && [ -f "$safe/config.toml" ]
+  # Your Mac's Codex folder is left alone.
+  rm -rf "$shared" "$safe"; mkdir -p "$shared" "$safe"; echo login > "$shared/auth.json"
+  _cbox_mac_agent_paths() { printf '%s\tCodex\n' "$shared"; }
+  LABEL=on _cbox_agent_codex_before box safe
+  [ ! -L "$shared/auth.json" ] && [ ! -e "$safe/auth.json" ]
+  grep -q 'enabled = false' "$safe/config.toml"   # its config is still the safe copy
 }
 
 @test "_cbox_create: skips symlink targets nested inside a mounted target directory" {
@@ -4951,6 +5085,8 @@ _enter_safe() {
   [[ "$output" == *"-e HTTPS_PROXY=http://127.0.0.1:3128 "* ]]
   [[ "$output" == *"-e http_proxy=http://127.0.0.1:3128 "* ]]
   [[ "$output" == *"-e NO_PROXY=localhost,127.0.0.1,::1 "* ]]
+  # Node's warning about its proxy support stays quiet; the image's NODE_OPTIONS stay.
+  [[ "$output" == *'NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--disable-warning=UNDICI-EHPA"'* ]]
 }
 
 @test "_cbox_enter: the agent starts only after the proxy's listener is up" {
@@ -4970,12 +5106,20 @@ _enter_safe() {
 }
 
 # _cbox_maybe_update for container ubox in $MODE; READY decides whether the
-# proxy comes up. Runtime calls and tunnel starts land in $capture.
+# proxy comes up; SESSIONS=1, another session runs in the container. Runtime
+# calls and tunnel starts land in $capture; npm notes whether npm was open.
 _update() {
   capture="$BATS_TMPDIR/update-egress"; rm -f "$capture"
   export TMPDIR="$BATS_TMPDIR/update-tmp"; rm -rf "$TMPDIR"; mkdir -p "$TMPDIR"
+  CBOX_WARDEN_DIR="$BATS_TMPDIR/update-warden"; rm -rf "$CBOX_WARDEN_DIR"
   _CBOX_CMD=_fake_runtime
-  _fake_runtime() { echo "$*" >> "$capture"; }
+  _fake_runtime() {
+    [[ "$*" == *" ps "* ]] && { printf '1 0 sleep\n40 0 python3 python3 /home/claude/.local/bin/cbox-tunnel serve egress=tcp:127.0.0.1:3128\n'
+                                [[ "${SESSIONS:-}" == 1 ]] && printf '42 0 zsh zsh\n'; return 0; }
+    echo "$*" >> "$capture"
+    [[ "$*" == *"npm update"* ]] && echo "window: $(cat "$CBOX_WARDEN_DIR/egress-update/ubox" 2>/dev/null)" >> "$capture"
+    return 0
+  }
   _cbox_tunnel_start() { echo "tunnel $*" >> "$capture"; }
   _cbox_egress_ready() { [[ "$READY" == 1 ]]; }
   _cbox_maybe_update ubox "$MODE"
@@ -4986,6 +5130,18 @@ _update() {
   run _update
   run cat "$BATS_TMPDIR/update-egress"
   [[ "$output" == "tunnel ubox on"*"exec --user root -e HTTPS_PROXY=http://127.0.0.1:3128 "*"ubox npm update"* ]]
+  # npm is open for this container while the update runs, and closed after.
+  [[ "$output" == *"window: registry.npmjs.org" ]]
+  [ ! -e "$CBOX_WARDEN_DIR/egress-update/ubox" ]
+}
+
+@test "_cbox_maybe_update: safe, with another session running: no update, no question, tried again next start" {
+  MODE=safe READY=1 SESSIONS=1
+  run _update
+  run grep -c "npm update" "$BATS_TMPDIR/update-egress"
+  [ "$output" = "0" ]
+  [ ! -e "$BATS_TMPDIR/update-warden/egress-update/ubox" ]
+  [ -z "$(ls "$BATS_TMPDIR/update-tmp")" ]
 }
 
 @test "_cbox_maybe_update: without the proxy a safe container skips the update instead of hanging" {
@@ -5002,7 +5158,8 @@ _update() {
   run _update
   run cat "$BATS_TMPDIR/update-egress"
   # Every agent: npm skips those not in the container.
-  [ "$output" = "exec --user root ubox npm update -g --no-fund @anthropic-ai/claude-code @openai/codex opencode-ai" ]
+  [ "$output" = "exec --user root ubox npm update -g --no-fund @anthropic-ai/claude-code @openai/codex opencode-ai
+window: " ]
 }
 
 @test "_cbox_enter: a safe container from an older cbox gets a reset hint naming what it lacks" {
@@ -5066,7 +5223,7 @@ _update() {
 # A free port for the sign-in bridge tests
 _free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 
-@test "_cbox_enter: cbox codex starts Codex with its sandbox off, in normal mode only" {
+@test "_cbox_enter: cbox codex starts Codex with its sandbox off, in both modes; safe mode without MCP servers" {
   EGRESS="" LOGIN="" CMD=codex CBOX_AGENT=codex _CBOX_AGENT_NAMED=1
   export TMPDIR="$BATS_TMPDIR/enter-codex-tmp"; mkdir -p "$TMPDIR"
   _CBOX_CODEX_LOGIN_PORT=$(_free_port)
@@ -5076,9 +5233,14 @@ _free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1"
   [[ "$output" == *"; codex --sandbox danger-full-access" ]]
   grep -q '^listening' "$CBOX_DATA_DIR"/.codex-login-*.log   # the sign-in bridge ran
   ! ls "$CBOX_DATA_DIR"/.codex-login-*.pid 2>/dev/null       # and stopped after the session
+  # Every session start runs each agent's before hook (login links).
+  _cbox_agent_codex_before() { echo "before $*" >> "$BATS_TMPDIR/enter-before"; }
+  rm -f "$BATS_TMPDIR/enter-before"
   MODE=safe EGRESS=allowlist LOGIN=shared run _enter_safe
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"✘ Codex does not run in safe mode yet. Claude Code instead: cbox safe claude"* ]]
+  [ "$status" -eq 0 ]
+  run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
+  [[ "$output" == *"; codex --sandbox danger-full-access" && "$output" != *_cbox_cx* ]]
+  [[ "$(cat "$BATS_TMPDIR/enter-before")" == "before "*" safe" ]]
 }
 
 @test "_cbox_agent_codex_start: the browser's sign-in callback on the Mac reaches Codex in the container" {
@@ -5336,6 +5498,31 @@ pypi.org 443 None
 asked a.test:443 b.test:443 c.test:443 d.test:443 d.test:443 e.test:8443 e.test:443
 file b.test
 next session None blocked" ] || { echo "$output"; false; }
+}
+
+@test "egress: cbox's update file opens its hosts without a question, only while fresh" {
+  local d="$BATS_TMPDIR/egress-upd"; rm -rf "$d"; mkdir -p "$d/egress-update"
+  echo registry.npmjs.org > "$d/egress-update/ubox"
+  run _egress_py '
+import os, sys, time
+d = sys.argv[1]
+asked = []
+e = Egress("ubox", "", egress_allow_file(d, "ubox"), lambda b, s: asked.append(s) or "deny", "",
+           egress_update_file(d, "ubox"))
+print(e.check("registry.npmjs.org", 443), e.check("other.test", 443))
+other = Egress("obox", "", egress_allow_file(d, "obox"), lambda b, s: "deny", "", egress_update_file(d, "obox"))
+print("other box", other.check("registry.npmjs.org", 443))
+old = time.time() - EGRESS_UPDATE_SECONDS - 5
+os.utime(egress_update_file(d, "ubox"), (old, old))
+e.denied.clear()
+print("stale", e.check("registry.npmjs.org", 443))
+print("asked", " ".join(asked))
+' "$d"
+  output=$(grep -v "^[0-9-]* [0-9:]* egress" <<<"$output")
+  [ "$output" = "None denied
+other box denied
+stale denied
+asked other.test:443 registry.npmjs.org:443" ] || { echo "$output"; false; }
 }
 
 @test "egress: one question per host at a time; past the cap, no question" {

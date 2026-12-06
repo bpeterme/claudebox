@@ -46,6 +46,7 @@ Capabilities are what cbox asks instead of the agent's name:
 | `mail` | reports through warden mail |
 | `voice` | voice mode (PulseAudio through the tunnel) |
 | `account` | saved accounts (`cbox account`, `--account`) |
+| `helper` | works inside other agents' sessions (Codex for Claude): its `egress` hosts count in every session of a container whose image has it |
 
 A name must not be `claude`, a cbox command or a start word (`safe`, `shell`, `reset`, …):
 such a folder is ignored with a warning.
@@ -58,6 +59,7 @@ Each runs inside cbox's own functions and may change their variables:
 | Hook | When | May change |
 |---|---|---|
 | `create <container> <mode>` | a container is created; for every agent its image has | `args` (the runtime's arguments) |
+| `before <container> <mode>` | session start, early; for every agent | — |
 | `prepare <container> <mode> <command>` | session start, early; non-zero ends the start | — |
 | `start <container> <mode> <command>` | session start, after warden | `_run`, `_exec_args` |
 | `ready <container>` | just before the session | — |

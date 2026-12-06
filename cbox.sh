@@ -693,6 +693,19 @@ _cbox_update_args() {
   _cbox_tunnel_start "$name" on
   _cbox_egress_ready "$name" || return 1
   while IFS= read -r _a; do _CBOX_UPDATE_ARGS+=("$_a"); done < <(_cbox_proxy_args)
+  # npm in the image has no NODE_OPTIONS of its own; keep Node's proxy warning out.
+  _CBOX_UPDATE_ARGS+=(-e "NODE_OPTIONS=--disable-warning=UNDICI-EHPA")
+}
+
+# Safe mode: npm is not on the allow list. While cbox's own update runs and no
+# other session uses the container, the proxy lets it through without asking
+# (see egress_update_file). open succeeds only then; close always.
+_cbox_update_npm_window() {
+  local name="$1" action="$2" _file="$CBOX_WARDEN_DIR/egress-update/$1" _rc=0
+  if [[ "$action" == close ]]; then rm -f "$_file"; return 0; fi
+  _cbox_container_has_sessions "$name" || _rc=$?
+  (( _rc == 1 )) || return 1
+  mkdir -p "${_file%/*}" && chmod 700 "${_file%/*}" && echo "registry.npmjs.org" > "$_file"
 }
 
 _cbox_maybe_update() {
@@ -710,6 +723,12 @@ _cbox_maybe_update() {
       echo "⚠  Skipped the ${agent_bin} update: the container cannot reach npm this session"
       return 0
     fi
+    # Safe and another session runs: no update without asking, so none now;
+    # the next start tries again.
+    if [[ "$mode" == "safe" ]] && ! _cbox_update_npm_window "$name" open; then
+      _cbox_log "Skipped the ${agent_bin} update: another session uses the container"
+      return 0
+    fi
     _cbox_log "Updating ${agent_bin}..."
     if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
       $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
@@ -718,6 +737,7 @@ _cbox_maybe_update() {
       $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
         npm update -g --no-fund "${pkgs[@]}" >/dev/null 2>&1
     fi
+    [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" close
     touch "$stamp"
   fi
 }
@@ -758,8 +778,11 @@ _cbox_force_update() {
 
   _cbox_step "Updating ${agent_bin}..."
 
+  # Safe: no question about npm unless another session runs (then it asks).
+  [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" open
   $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
     npm update -g --no-fund "${pkgs[@]}"
+  [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" close
   # A tunnel started just for this goes again; a session's stays.
   (( had_tunnel )) || _cbox_tunnel_stop "$name"
   _cbox_busy_end
@@ -884,15 +907,17 @@ _cbox_session_hangup() {
 # Asks the container itself whether any exec session is still attached.
 # Exec'd processes run with PPID 0 (PID 1 is the runtime's init); the probe's
 # own `ps` and the command that keeps the container running (`tail`, also
-# with PPID 0 in containers without an init) are excluded. Returns 0 if a session is active,
+# with PPID 0 in containers without an init) are excluded, and so is the tunnel's
+# container side (cbox-tunnel serve: an exec too, but no session). Returns 0 if a session is active,
 # 1 if none, 2 if the probe failed (caller must not treat that as "none").
 # Marker files alone can outlive their session (interrupted cbox in a
 # still-open shell, or macOS PID reuse), so this is the ground truth.
 _cbox_container_has_sessions() {
   local out
-  out=$($_CBOX_CMD exec "$1" ps -eo pid=,ppid=,comm= 2>/dev/null) || return 2
+  out=$($_CBOX_CMD exec "$1" ps -eo pid=,ppid=,comm=,args= 2>/dev/null) || return 2
   [[ -n "$out" ]] || return 2
-  awk '$2 == 0 && $1 != 1 && $3 != "ps" && $3 != "tail" { found = 1 } END { exit !found }' <<<"$out"
+  awk '$2 == 0 && $1 != 1 && $3 != "ps" && $3 != "tail" && !/cbox-tunnel serve/ { found = 1 }
+       END { exit !found }' <<<"$out"
 }
 
 # ---------------------------------------------------------
@@ -2818,10 +2843,10 @@ _cbox_tunnel_pid() {
 
 # Identifies the code at both ends: a tunnel started by another cbox version is
 # replaced, so host and container always speak the same frames. A changed
-# egress allow list, prompt setting or agent replaces it too.
+# egress allow list, prompt setting, agent or agent hosts replace it too.
 _cbox_tunnel_id() {
   { _cbox_warden_py; _cbox_tunnel_py
-    echo "$1:${CBOX_EGRESS_ALLOW:-}:${CBOX_EGRESS_PROMPT:-on}:${CBOX_AGENT:-claude}"; } | cksum | cut -d' ' -f1
+    echo "$1:${CBOX_EGRESS_ALLOW:-}:${CBOX_EGRESS_PROMPT:-on}:${CBOX_AGENT:-claude}:$(_cbox_agent_egress)"; } | cksum | cut -d' ' -f1
 }
 
 # Installs the container side and starts the host side for the container,
@@ -6176,6 +6201,17 @@ def egress_allow_file(d, box):
     return os.path.join(d, "egress-allow", box)
 
 
+def egress_update_file(d, box):
+    """Hosts cbox's own agent update may reach in container box while it runs
+    (written by cbox on the host, before and after the update). In the warden
+    folder: never mounted. A file older than EGRESS_UPDATE_SECONDS is ignored,
+    so one left behind by a crash opens nothing."""
+    return os.path.join(d, "egress-update", box)
+
+
+EGRESS_UPDATE_SECONDS = 15 * 60
+
+
 def egress_shown(host, port):
     """The allow-list entry for host:port: ports 80 and 443 go without."""
     return host if port in (80, 443) else f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
@@ -6227,16 +6263,28 @@ class Egress:
     "Always" file, and the answers given while its tunnel runs (that is, until
     its last session closes)."""
 
-    def __init__(self, box, extra, allow_file, ask, agent_hosts=""):
-        self.box, self.allow_file, self.ask = box, allow_file, ask
+    def __init__(self, box, extra, allow_file, ask, agent_hosts="", update_file=None):
+        self.box, self.allow_file, self.ask, self.update_file = box, allow_file, ask, update_file
         self.rules = egress_rules(extra, agent_hosts)
         self.session, self.denied, self.waiting = set(), set(), {}
         self.lock = threading.Lock()
         self.one_dialog = threading.Lock()
 
-    def saved(self):
+    def updating(self):
+        """The hosts cbox's agent update may reach right now (see egress_update_file)."""
+        if not self.update_file:
+            return []
         try:
-            with open(self.allow_file) as f:
+            if time.time() - os.stat(self.update_file).st_mtime > EGRESS_UPDATE_SECONDS:
+                return []
+        except OSError:
+            return []
+        return self.saved(self.update_file)
+
+    def saved(self, path=None):
+        path = path or self.allow_file
+        try:
+            with open(path) as f:
                 lines = [line.split("#", 1)[0].strip() for line in f]
         except OSError:
             return []
@@ -6245,7 +6293,7 @@ class Egress:
             try:
                 rules.append(split_hostport(entry))
             except ValueError as e:
-                say(f"egress: {self.allow_file}: entry ignored — {e}")
+                say(f"egress: {path}: entry ignored — {e}")
         return rules
 
     def save(self, shown):
@@ -6255,7 +6303,8 @@ class Egress:
 
     def check(self, host, port):
         """None when allowed, else why not: "blocked", "denied" or "busy"."""
-        if egress_allowed(self.rules, host, port) or egress_allowed(self.saved(), host, port):
+        if (egress_allowed(self.rules, host, port) or egress_allowed(self.saved(), host, port)
+                or egress_allowed(self.updating(), host, port)):
             return None
         shown = egress_shown(host, port)
         with self.lock:
@@ -6469,7 +6518,8 @@ def cmd_tunnel(d, runtime, box, script, pidfile, pulse="", egress=""):
     rules = None
     if egress == "on":
         rules = Egress(box, os.environ.get("CBOX_EGRESS_ALLOW", ""), egress_allow_file(d, box),
-                       egress_dialog(), os.environ.get("CBOX_AGENT_EGRESS", ""))
+                       egress_dialog(), os.environ.get("CBOX_AGENT_EGRESS", ""),
+                       egress_update_file(d, box))
         specs.append(f"egress=tcp:127.0.0.1:{EGRESS_PORT}")
     fails = 0
     while True:
@@ -6979,7 +7029,7 @@ _cbox_warden_env() {
     "CBOX_SSH_DIR=${CBOX_SSH_DIR:-}" "CBOX_ZSHRC=${CBOX_ZSHRC:-}"
     "CBOX_EGRESS_ALLOW=${CBOX_EGRESS_ALLOW:-}" "CBOX_EGRESS_PROMPT=${CBOX_EGRESS_PROMPT:-on}"
     "CBOX_AGENT=${CBOX_AGENT:-claude}" "CBOX_KEYCHAIN=${CBOX_KEYCHAIN:-}"
-    "CBOX_AGENT_EGRESS=$(_cbox_agent_conf "$(_cbox_agent_bin)" egress || true)"
+    "CBOX_AGENT_EGRESS=$(_cbox_agent_egress)"
     "CBOX_AGENT_HOMES=$(_cbox_agent_home_dirs)"
     "CBOX_VERBOSE=${CBOX_VERBOSE:-0}" "CBOX_MCP_CONFIG=$CBOX_MCP_CONFIG"
     "CBOX_SHARED_CONFIG_PATHS=$(_cbox_shared_config_names | sed "s|^|${XDG_CONFIG_HOME:-$HOME/.config}/|")"
@@ -7431,6 +7481,22 @@ _cbox_agent_home_dirs() {
 
 # True when agent $1 has capability $2 (mcp, mail, voice, account).
 _cbox_agent_can() { [[ " $(_cbox_agent_conf "$1" capabilities) " == *" $2 "* ]]; }
+
+# The hosts safe mode allows for agents (egress in agent.conf): the session
+# agent's, and those of helpers (capability helper, e.g. Codex for Claude) the
+# image has, since they run inside any agent's session.
+_cbox_agent_egress() {
+  local IFS=$' \t\n' a bin hosts=() more=()
+  bin=$(_cbox_agent_bin)
+  read -ra hosts <<<"$(_cbox_agent_conf "$bin" egress || true)"
+  for a in $(_cbox_agent_extras); do
+    if [[ "$a" != "$bin" ]] && _cbox_agent_can "$a" helper && _cbox_image_has "$a"; then
+      read -ra more <<<"$(_cbox_agent_conf "$a" egress || true)"
+      hosts+=(${more[@]+"${more[@]}"})
+    fi
+  done
+  echo "${hosts[*]}"
+}
 
 # The agent a word names (its name or alias), e.g. oc -> opencode.
 _cbox_agent_word() {
@@ -9239,15 +9305,17 @@ _cbox_docs_install() {
   if tar -c -C "$tmp" . 2>/dev/null | $_CBOX_CMD exec -i --user root "$name" sh -c '
       set -e
       d=/usr/share/doc/claudebox
-      rm -rf "$d.new"; mkdir -p "$d.new"; tar -x -C "$d.new"
+      # --no-same-owner: a safe container has no CAP_CHOWN, even for root.
+      rm -rf "$d.new"; mkdir -p "$d.new"; tar -x --no-same-owner -C "$d.new"
       rm -rf "$d"; mv "$d.new" "$d"
       mkdir -p /etc/claude-code; f=/etc/claude-code/CLAUDE.md
       if [ ! -e "$f" ] || head -n 1 "$f" | grep -q "^<!-- cbox"; then cp "$d/.claude-note.md" "$f"; fi' \
-      >/dev/null 2>&1; then
+      >/dev/null 2>"$tmp.err"; then
     printf '%s\n' "$sum" > "$stamp"
   else
-    _cbox_log "⚠  Could not copy claudebox's docs into the container"
+    _cbox_log "⚠  Could not copy claudebox's docs into the container: $(tail -n 1 "$tmp.err" 2>/dev/null)"
   fi
+  rm -f "$tmp.err"
   rm -rf "$tmp"
   return 0
 }
@@ -9817,6 +9885,8 @@ _cbox_enter() {
   if [[ -n "${_CBOX_ACCOUNT_ONCE:-}" ]] && ! _cbox_agent_can "$agent_bin" account; then
     echo "ℹ  --account applies to Claude Code only; $(_cbox_agent_conf "$agent_bin" title) keeps its own login."
   fi
+  local _a
+  for _a in $(_cbox_agent_names); do _cbox_agent_hook "$_a" before "$name" "$mode"; done
   _cbox_agent_hook "$agent_bin" prepare "$name" "$mode" "$command" || return 1
   # Several agents can share a container: say so before one more would not fit.
   _run="$(_cbox_low_memory_note); $_run"
@@ -9830,6 +9900,9 @@ _cbox_enter() {
     while IFS= read -r _p; do _exec_args+=("$_p"); done < <(_cbox_proxy_args)
     # Telemetry and error reports would only be blocked by the proxy.
     _exec_args+=(-e "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+    # Node's proxy support (NODE_USE_ENV_PROXY) warns that it is experimental
+    # at every start of a Node agent; keep the image's NODE_OPTIONS.
+    _run="export NODE_OPTIONS=\"\${NODE_OPTIONS:+\$NODE_OPTIONS }--disable-warning=UNDICI-EHPA\"; $_run"
     # Containers made by an older cbox lack what their labels name.
     local _login _records
     _login=$(_cbox_rt_label "$name" cbox.safe-login)
@@ -9917,7 +9990,6 @@ _cbox_enter() {
   CLAUDE_CODE_OAUTH_TOKEN="${_CBOX_ACCOUNT_TOKEN:-}" $_CBOX_CMD exec "${_exec_args[@]}" "$name" zsh -ic "$_run" || true
   [[ -z "${_CBOX_ACCOUNT_ALIAS:-}" ]] || _cbox_account_age_check "$_CBOX_ACCOUNT_ALIAS"
   # After the session: what each agent in the image would tell you.
-  local _a
   for _a in $(_cbox_agent_names); do _cbox_agent_hook "$_a" after "$name" "$mode"; done
   _cbox_readonly_note "$name"
   _cbox_old_path_note

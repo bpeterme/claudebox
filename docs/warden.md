@@ -153,7 +153,9 @@ ask     = events_update                # a dialog on this Mac, each time
 *A guard*, when plain rules are not enough: a script of yours that decides each
 call. It lives in warden's own folder, `guards` next to the resources file,
 which no container can see (`cbox warden edit` creates it, `cbox warden list`
-shows it). The resource names the file, nothing else:
+shows it). To keep your guards in a dotfiles repo, make `guards` a link to a
+folder there; if a container can see where it really is, warden stays off, as
+for the resources file. The resource names the file, nothing else:
 
 ```ini
 guard = events_update|events_delete check-event.py

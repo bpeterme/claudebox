@@ -4757,11 +4757,14 @@ def container_mounts(d, extra=()):
 
 
 def exposure(d, extra=()):
-    """(path, mount) when the warden dir or its resources file is visible inside
-    a container, else None. A container that can edit them could point a
-    resource at its own server and receive the secret, so warden then stays off."""
+    """(path, mount) when the warden dir, its resources file or its guards
+    folder is visible inside a container, else None. A container that can edit
+    them could point a resource at its own server and receive the secret, or
+    change a guard that runs on the host, so warden then stays off. Each is
+    checked where it really is, so a link into a mounted folder counts."""
     mounts = container_mounts(d, extra)
-    for target in (os.path.realpath(d), os.path.realpath(paths(d)["resources"])):
+    for target in (os.path.realpath(d), os.path.realpath(paths(d)["resources"]),
+                   os.path.realpath(paths(d)["guards"])):
         for m in mounts:
             if target == m or target.startswith(m.rstrip("/") + "/"):
                 return target, m

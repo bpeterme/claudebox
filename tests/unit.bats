@@ -1098,6 +1098,25 @@ _warden_relocate() {
   [[ "$output" == *"warden is off"*" 503" ]]
 }
 
+@test "warden guard: off when the guards folder links into a mounted dir; a link elsewhere is fine" {
+  _warden_setup
+  local outside="$BATS_TMPDIR/wguards-outside"
+  rm -rf "$outside" "$CBOX_SHARE_DIR/guards"; mkdir -p "$outside" "$CBOX_SHARE_DIR/guards"
+  ln -s "$outside" "$CBOX_WARDEN_DIR/guards"
+  run _warden_env
+  local ok_status=$status ok_err; ok_err=$(cat "$WT/stderr")
+  _cbox_warden_broker_stop
+  rm "$CBOX_WARDEN_DIR/guards"; ln -s "$CBOX_SHARE_DIR/guards" "$CBOX_WARDEN_DIR/guards"
+  run _warden_env
+  broker=$(_cbox_warden_broker_pid || true)
+  _warden_teardown
+  rm -rf "$CBOX_SHARE_DIR/guards"
+  [ "$ok_status" -eq 0 ] && [[ "$ok_err" != *"warden is off"* ]]
+  [ -z "$output" ]
+  [ -z "$broker" ]
+  [[ "$(cat "$WT/stderr")" == *"warden is off: $CBOX_SHARE_DIR/guards is visible inside containers"* ]] || { cat "$WT/stderr"; false; }
+}
+
 @test "warden guard: off when the warden dir itself is inside a mounted dir" {
   _warden_setup
   local res; res=$(cat "$CBOX_WARDEN_DIR/resources")

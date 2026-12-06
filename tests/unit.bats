@@ -5063,7 +5063,9 @@ _free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1"
 @test "_cbox_agent_codex_start: the browser's sign-in callback on the Mac reaches Codex in the container" {
   command -v curl >/dev/null || skip "curl missing"
   _CBOX_CODEX_LOGIN_PORT=$(_free_port)
-  # Codex's listener "in the container": answers the callback with the query it got
+  # Codex's listener "in the container", on a port of its own (never assume
+  # the bridge's port + 1 is free): answers the callback with the query it got
+  local codex_port; codex_port=$(_free_port)
   python3 -c '
 import http.server, sys
 class H(http.server.BaseHTTPRequestHandler):
@@ -5072,19 +5074,25 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
         self.wfile.write(body)
     def log_message(self, *a): pass
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[1]) + 1), H).serve_forever()' "$_CBOX_CODEX_LOGIN_PORT" &
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()' "$codex_port" &
   local codex_pid=$!
-  # The runtime runs the relay "in the container": here, against port + 1
+  local _i
+  for _i in $(seq 50); do
+    python3 -c 'import socket,sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 1)' "$codex_port" 2>/dev/null && break
+    sleep 0.1
+  done
+  # The runtime runs the relay "in the container": here, against Codex's port
   local rt="$BATS_TMPDIR/codex-login-rt"
   printf '#!/bin/sh\n[ "$1 $2" = "exec -i" ] || exit 1\nshift 4\nexec python3 -c "$(printf %%s "$2" | sed "s/, %s))/, %s))/")"\n' \
-    "$_CBOX_CODEX_LOGIN_PORT" "$((_CBOX_CODEX_LOGIN_PORT + 1))" > "$rt"
+    "$_CBOX_CODEX_LOGIN_PORT" "$codex_port" > "$rt"
   chmod +x "$rt"
   _CBOX_CMD="$rt" run _cbox_agent_codex_start box normal codex
   [ "$status" -eq 0 ] && [ -z "$output" ]
   [ -s "$CBOX_DATA_DIR/.codex-login-box.pid" ]
   run curl -s --max-time 10 "http://127.0.0.1:$_CBOX_CODEX_LOGIN_PORT/auth/callback?code=abc&state=xyz"
   kill "$codex_pid"
-  [ "$output" = "signed in: /auth/callback?code=abc&state=xyz" ]
+  [ "$output" = "signed in: /auth/callback?code=abc&state=xyz" ] || {
+    echo "curl: $status '$output'"; echo "--- bridge log"; cat "$CBOX_DATA_DIR/.codex-login-box.log"; false; }
   _cbox_codex_login_stop box
   [ ! -e "$CBOX_DATA_DIR/.codex-login-box.pid" ]
   sleep 0.3

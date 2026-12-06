@@ -9307,11 +9307,12 @@ _cbox_docs_install() {
       rm -rf "$d"; mv "$d.new" "$d"
       mkdir -p /etc/claude-code; f=/etc/claude-code/CLAUDE.md
       if [ ! -e "$f" ] || head -n 1 "$f" | grep -q "^<!-- cbox"; then cp "$d/.claude-note.md" "$f"; fi' \
-      >/dev/null 2>&1; then
+      >/dev/null 2>"$tmp.err"; then
     printf '%s\n' "$sum" > "$stamp"
   else
-    _cbox_log "⚠  Could not copy claudebox's docs into the container"
+    _cbox_log "⚠  Could not copy claudebox's docs into the container: $(tail -n 1 "$tmp.err" 2>/dev/null)"
   fi
+  rm -f "$tmp.err"
   rm -rf "$tmp"
   return 0
 }
@@ -9896,6 +9897,9 @@ _cbox_enter() {
     while IFS= read -r _p; do _exec_args+=("$_p"); done < <(_cbox_proxy_args)
     # Telemetry and error reports would only be blocked by the proxy.
     _exec_args+=(-e "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+    # Node's proxy support (NODE_USE_ENV_PROXY) warns that it is experimental
+    # at every start of a Node agent; keep the image's NODE_OPTIONS.
+    _run="export NODE_OPTIONS=\"\${NODE_OPTIONS:+\$NODE_OPTIONS }--disable-warning=UNDICI-EHPA\"; $_run"
     # Containers made by an older cbox lack what their labels name.
     local _login _records
     _login=$(_cbox_rt_label "$name" cbox.safe-login)

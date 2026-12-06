@@ -5085,6 +5085,8 @@ _enter_safe() {
   [[ "$output" == *"-e HTTPS_PROXY=http://127.0.0.1:3128 "* ]]
   [[ "$output" == *"-e http_proxy=http://127.0.0.1:3128 "* ]]
   [[ "$output" == *"-e NO_PROXY=localhost,127.0.0.1,::1 "* ]]
+  # Node's warning about its proxy support stays quiet; the image's NODE_OPTIONS stay.
+  [[ "$output" == *'NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--disable-warning=UNDICI-EHPA"'* ]]
 }
 
 @test "_cbox_enter: the agent starts only after the proxy's listener is up" {

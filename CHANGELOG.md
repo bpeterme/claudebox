@@ -4,7 +4,7 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-06
 
-- **Codex in safe mode:** Claude can ask Codex in safe containers too, and `cbox safe codex` starts it there, with the same login as in normal mode. Safe mode lets Codex reach only OpenAI. Run `cbox reset` in a safe project to get it.
+- **Codex in safe mode:** Claude can ask Codex in safe containers too, and `cbox safe codex` starts it there, with the same login as in normal mode. Safe mode lets Codex reach only OpenAI, and Codex loads no plugins there. Run `cbox reset` in a safe project to get it.
 
 ## 2026-12-06
 

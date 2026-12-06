@@ -83,15 +83,26 @@ _cbox_codex_login_link() {
 }
 
 # A safe container's config.toml: a copy of the shared one, renewed when that
-# changes. Analytics goes off unless your config says otherwise: its host is
-# not on safe mode's allow list, so every session would ask about it.
+# (or what cbox adds) changes. Analytics and plugins go off unless your config
+# says otherwise: their hosts (ab.chatgpt.com; the plugin download from
+# *.oaiusercontent.com) are not on safe mode's allow list, so every session
+# would ask about them. Safe mode has no MCP servers, which plugins bring too.
+_CBOX_CODEX_SAFE_CONFIG_VERSION=2
 _cbox_codex_safe_config() {
   local src="$1/config.toml" dst="$2/config.toml" stamp="$CBOX_DATA_DIR/.safe-codex-config-$3" sum
-  sum=$({ cat "$src" 2>/dev/null || true; } | cksum)
+  sum=$({ cat "$src" 2>/dev/null || true; echo "cbox $_CBOX_CODEX_SAFE_CONFIG_VERSION"; } | cksum)
   [[ -f "$dst" && ! -L "$dst" && "$(cat "$stamp" 2>/dev/null)" == "$sum" ]] && return 0
   rm -rf "${dst:?}"
   {
-    if [[ -f "$src" ]]; then cat "$src"; fi
+    # plugins = false: at the top, or in your [features] table (TOML allows a table once).
+    if grep -qE '^[[:space:]]*(features[[:space:]]*\.[[:space:]]*)?plugins[[:space:]]*=' "$src" 2>/dev/null; then
+      cat "$src"
+    elif grep -qE '^[[:space:]]*\[features\]' "$src" 2>/dev/null; then
+      awk '{ print } /^[[:space:]]*\[features\]/ && !done { print "plugins = false  # cbox: safe mode has no plugins"; done = 1 }' "$src"
+    else
+      echo "features.plugins = false  # cbox: safe mode has no plugins"
+      if [[ -f "$src" ]]; then cat "$src"; fi
+    fi
     grep -qE '^[[:space:]]*(\[analytics\]|analytics[[:space:]]*[.=])' "$src" 2>/dev/null ||
       printf '\n# cbox: safe mode sends no usage data\n[analytics]\nenabled = false\n'
   } > "$dst"

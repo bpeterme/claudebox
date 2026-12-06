@@ -693,6 +693,8 @@ _cbox_update_args() {
   _cbox_tunnel_start "$name" on
   _cbox_egress_ready "$name" || return 1
   while IFS= read -r _a; do _CBOX_UPDATE_ARGS+=("$_a"); done < <(_cbox_proxy_args)
+  # npm in the image has no NODE_OPTIONS of its own; keep Node's proxy warning out.
+  _CBOX_UPDATE_ARGS+=(-e "NODE_OPTIONS=--disable-warning=UNDICI-EHPA")
 }
 
 # Safe mode: npm is not on the allow list. While cbox's own update runs and no
@@ -9303,7 +9305,8 @@ _cbox_docs_install() {
   if tar -c -C "$tmp" . 2>/dev/null | $_CBOX_CMD exec -i --user root "$name" sh -c '
       set -e
       d=/usr/share/doc/claudebox
-      rm -rf "$d.new"; mkdir -p "$d.new"; tar -x -C "$d.new"
+      # --no-same-owner: a safe container has no CAP_CHOWN, even for root.
+      rm -rf "$d.new"; mkdir -p "$d.new"; tar -x --no-same-owner -C "$d.new"
       rm -rf "$d"; mv "$d.new" "$d"
       mkdir -p /etc/claude-code; f=/etc/claude-code/CLAUDE.md
       if [ ! -e "$f" ] || head -n 1 "$f" | grep -q "^<!-- cbox"; then cp "$d/.claude-note.md" "$f"; fi' \

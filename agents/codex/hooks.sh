@@ -11,6 +11,16 @@ _cbox_agent_codex_create() {
   args+=(--label "cbox.codex=on")
 }
 
+# Session start: Codex's own sign-in calls back to 127.0.0.1 in the container,
+# which the Mac's browser cannot reach. Not signed in yet: sign in with a
+# device code first (a link and a code), then Codex starts as usual.
+_cbox_agent_codex_start() {
+  local command="$3"
+  [[ "$command" == "codex" ]] || return 0
+  _run='codex login status >/dev/null 2>&1 || { print "ℹ  Sign in to Codex once: open the link below and enter the code."; codex login --device-auth || print "✘  Not signed in. If OpenAI refused the code, turn on device code sign-in for Codex in your ChatGPT security settings, then: cbox codex"; }; '"$_run"
+  return 0
+}
+
 # After the session: the image has Codex, but this container was made before.
 _cbox_agent_codex_after() {
   local name="$1" mode="$2"

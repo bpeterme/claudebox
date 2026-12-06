@@ -9,7 +9,9 @@ Claude can ask Codex, OpenAI's coding agent, for a second opinion: a review of a
    RUN npm install -g @openai/codex && codex --version
    ```
 2. Run `cbox rebuild`, then `cbox reset` in each project that should get Codex. A container made before the rebuild has no Codex: after its session, cbox says so.
-3. Sign in once: ask Claude to sign Codex in. It runs `codex login --device-auth` and shows you a link and a code. Open the link, sign in to your ChatGPT account and enter the code. A free ChatGPT account works, with a small usage allowance.
+3. Sign in once: run `cbox codex`, or ask Claude to sign Codex in. Either shows you a link and a code (`codex login --device-auth`). Open the link, sign in to your ChatGPT account and enter the code. A free ChatGPT account works, with a small usage allowance. If OpenAI refuses the code, turn on device code sign-in for Codex in your ChatGPT security settings first.
+
+   Codex's usual sign-in (the browser opening `http://127.0.0.1:1455/…`) does not work in a container: that address is the container itself, which your Mac's browser cannot reach.
 
 The login is kept in `~/.config/claudebox/.codex` and shared by all your containers, so one sign-in covers every project and survives `cbox reset`.
 

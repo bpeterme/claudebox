@@ -4484,10 +4484,30 @@ _update() {
   MODE=normal run _enter_safe
   [ "$status" -eq 0 ]
   run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
-  [[ "$output" == *"; codex --sandbox danger-full-access" ]]
+  [[ "$output" == *"; codex login status >/dev/null 2>&1 || { "*"codex login --device-auth || print "*"; codex --sandbox danger-full-access" ]]
   MODE=safe EGRESS=allowlist LOGIN=shared run _enter_safe
   [ "$status" -eq 1 ]
   [[ "$output" == *"✘ Codex does not run in safe mode yet. Claude Code instead: cbox safe claude"* ]]
+}
+
+@test "_cbox_agent_codex_start: signs in with a device code first, only when Codex is not signed in (real zsh)" {
+  command -v zsh >/dev/null || skip "zsh missing"
+  local bin="$BATS_TMPDIR/codex-login-bin"; rm -rf "$bin"; mkdir -p "$bin"
+  printf '#!/bin/sh\necho "codex $*" >> "%s/calls"\n[ "$1 $2" = "login status" ] && exit "${SIGNED_OUT:-0}"\nexit 0\n' "$bin" > "$bin/codex"
+  chmod +x "$bin/codex"
+  local _run="codex --sandbox danger-full-access"
+  _cbox_agent_codex_start box normal codex
+  SIGNED_OUT=1 PATH="$bin:$PATH" zsh -fc "$_run"
+  [ "$(cat "$bin/calls")" = "codex login status
+codex login --device-auth
+codex --sandbox danger-full-access" ]
+  rm "$bin/calls"
+  SIGNED_OUT=0 PATH="$bin:$PATH" zsh -fc "$_run"
+  [ "$(cat "$bin/calls")" = "codex login status
+codex --sandbox danger-full-access" ]
+  # Another command in a Codex session (cbox codex <command>): left alone
+  _run="ls"; _cbox_agent_codex_start box normal ls
+  [ "$_run" = "ls" ]
 }
 
 @test "_cbox_enter: normal sessions get no proxy" {

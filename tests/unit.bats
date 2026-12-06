@@ -2511,6 +2511,20 @@ _cbox_agent_claude_start
   [[ " ${_CBOX_WARDEN_ENV[*]} " == *" CBOX_AGENT_EGRESS= "* ]]
 }
 
+@test "agents: a helper's hosts (Codex for Claude) count in every session when the image has it" {
+  local codex="chatgpt.com auth.openai.com api.openai.com"
+  echo "opencode codex" > "$(_cbox_agents_file)"
+  [ "$(CBOX_AGENT=claude _cbox_agent_egress)" = "$codex" ]
+  [ "$(CBOX_AGENT=oc _cbox_agent_egress)" = "opencode.ai models.dev $codex" ]
+  [ "$(CBOX_AGENT=codex _cbox_agent_egress)" = "$codex" ]   # once, as the session's agent
+  echo "opencode" > "$(_cbox_agents_file)"
+  [ -z "$(CBOX_AGENT=claude _cbox_agent_egress)" ]
+  # A change of these hosts replaces a running tunnel.
+  local before; before=$(_cbox_tunnel_id box)
+  echo "codex" > "$(_cbox_agents_file)"
+  [ "$(_cbox_tunnel_id box)" != "$before" ]
+}
+
 @test "_cbox_create: opencode's folders after ~/.config; one shared from the Mac takes its place" {
   local capture="$BATS_TMPDIR/create-oc-homes" cfg="$HOME/.config/claudebox"
   cd "$BATS_TMPDIR"; rm -rf "$capture" "$cfg/.opencode"
@@ -2851,9 +2865,10 @@ _cbox_agent_claude_start
   [ -d "$CBOX_PLAYWRIGHT_DIR" ]
 }
 
-@test "_cbox_create: an image with Codex gives normal containers its shared login, safe ones nothing" {
+@test "_cbox_create: an image with Codex gives normal containers its shared folder, safe ones their own plus the login" {
   local capture="$BATS_TMPDIR/create-codex-args" login="$HOME/.config/claudebox/.codex"
-  cd "$BATS_TMPDIR"; rm -rf "$login"
+  local safe="$CBOX_DATA_DIR/safe-codex/cbox-unit-codex"
+  cd "$BATS_TMPDIR"; rm -rf "$login" "$safe"
   _CBOX_CMD=_fake_runtime
   _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
 
@@ -2866,7 +2881,17 @@ _cbox_agent_claude_start
 
   rm -f "$capture"; _cbox_create "cbox-unit-codex" "safe"
   run cat "$capture"
-  [[ "$output" != *"cbox.codex"* && "$output" != *"/home/claude/.codex"* ]]
+  [[ "$output" == *$'--label\ncbox.codex=on'* ]]
+  [[ "$output" == *$'\n'"$safe:/home/claude/.codex"$'\n'* ]]
+  [[ "$output" == *$'\n'"$login/login:/home/claude/.codex/login"$'\n'* ]]
+  [[ "$output" != *$'\n'"$login:/home/claude/.codex"$'\n'* ]]   # not the shared folder: its sessions
+  [ -d "$safe/login" ] && [ -d "$login/login" ]
+
+  # The shared folder is your Mac's Codex folder: no login for safe containers.
+  rm -f "$capture"
+  ( _cbox_mac_agent_paths() { printf '%s\tCodex\n' "$login"; }; _cbox_create "cbox-unit-codex" "safe" )
+  run cat "$capture"
+  [[ "$output" == *$'\n'"$safe:/home/claude/.codex"$'\n'* && "$output" != *"/home/claude/.codex/login"* ]]
 
   echo "opencode" > "$(_cbox_agents_file)"
   rm -f "$capture"; _cbox_create "cbox-unit-codex" "normal"
@@ -2944,18 +2969,100 @@ _cbox_agent_claude_start
   [ ! -e "$(_cbox_agents_file)" ]
 }
 
-@test "_cbox_agent_codex_after: after the session, only for a normal container made before Codex was in the image" {
+@test "_cbox_agent_codex_after: after the session, only for a container made before Codex was in the image" {
   _cbox_rt_label() { echo "$LABEL"; }
   echo "codex" > "$(_cbox_agents_file)"
   LABEL="" run _cbox_agent_codex_after box normal
   [[ "$output" == *"Your image has Codex, this container not yet"*"cbox reset"* ]]
-  LABEL=on run _cbox_agent_codex_after box normal
-  [ -z "$output" ]
   LABEL="" run _cbox_agent_codex_after box safe
+  [[ "$output" == *"cbox reset"* ]]
+  LABEL=on run _cbox_agent_codex_after box safe
   [ -z "$output" ]
   : > "$(_cbox_agents_file)"
   LABEL="" run _cbox_agent_codex_after box normal
   [ -z "$output" ]
+}
+
+@test "_cbox_codex_login_link: auth.json becomes a link into login/, the newest plain login wins" {
+  local shared="$BATS_TMPDIR/cx-shared" safe="$BATS_TMPDIR/cx-safe"
+  rm -rf "$shared" "$safe"; mkdir -p "$shared" "$safe"
+  # First run: the shared folder's own login moves into login/.
+  echo old > "$shared/auth.json"
+  _cbox_codex_login_link "$shared" "$safe"
+  [ "$(cat "$shared/login/auth.json")" = old ]
+  [ "$(readlink "$shared/auth.json")" = login/auth.json ]
+  [ "$(readlink "$safe/auth.json")" = login/auth.json ]
+  [ "$(stat -c %a "$shared/login" 2>/dev/null || stat -f %Lp "$shared/login")" = 700 ]
+  # A sign-in after a logout in the safe container (a plain file, newer) wins.
+  rm "$safe/auth.json"; echo new > "$safe/auth.json"; touch -d '+1 minute' "$safe/auth.json" 2>/dev/null || touch -t "$(date -v+1M +%Y%m%d%H%M 2>/dev/null)" "$safe/auth.json"
+  _cbox_codex_login_link "$shared" "$safe"
+  [ "$(cat "$shared/login/auth.json")" = new ] && [ -L "$safe/auth.json" ]
+  # An older plain file goes; login/auth.json stays.
+  rm "$shared/auth.json"; echo stale > "$shared/auth.json"; touch -t 202001010000 "$shared/auth.json"
+  _cbox_codex_login_link "$shared" "$safe"
+  [ "$(cat "$shared/login/auth.json")" = new ] && [ -L "$shared/auth.json" ]
+  # login/ is writable from safe containers: a link planted there is removed.
+  rm "$shared/login/auth.json"; ln -s /etc/hostname "$shared/login/auth.json"
+  _cbox_codex_login_link "$shared" "$safe"
+  [ ! -e "$shared/login/auth.json" ] && [ ! -L "$shared/login/auth.json" ]
+  [ "$(readlink "$safe/auth.json")" = login/auth.json ]
+  # Nothing to keep: the links wait for the first sign-in.
+  rm -rf "$shared" "$safe"; mkdir -p "$shared" "$safe"
+  _cbox_codex_login_link "$shared" "$safe"
+  [ "$(readlink "$shared/auth.json")" = login/auth.json ] && [ -d "$shared/login" ]
+}
+
+@test "_cbox_codex_login_link: Codex keeps the link when it saves a login (real codex)" {
+  command -v codex >/dev/null || skip "codex not installed"
+  local home="$HOME/cx-real"; rm -rf "$home"; mkdir -p "$home"
+  _cbox_codex_login_link "$home"
+  printf 'sk-test\n' | CODEX_HOME="$home" timeout 30 codex login --with-api-key >/dev/null 2>&1
+  [ "$(readlink "$home/auth.json")" = login/auth.json ]
+  grep -q sk-test "$home/login/auth.json"
+}
+
+@test "_cbox_codex_safe_config: a copy of the shared config, analytics off unless set, renewed on change" {
+  local shared="$BATS_TMPDIR/cx-shared" safe="$BATS_TMPDIR/cx-safe"
+  rm -rf "$shared" "$safe" "$CBOX_DATA_DIR/.safe-codex-config-box"; mkdir -p "$shared" "$safe"
+  printf 'model = "m1"' > "$shared/config.toml"   # no newline at the end
+  _cbox_codex_safe_config "$shared" "$safe" box
+  [ "$(head -n 1 "$safe/config.toml")" = 'model = "m1"' ]
+  grep -qx '\[analytics\]' "$safe/config.toml" && grep -qx 'enabled = false' "$safe/config.toml"
+  # The container's own changes stay while the shared one is unchanged.
+  echo '# mine' >> "$safe/config.toml"
+  _cbox_codex_safe_config "$shared" "$safe" box
+  grep -q '# mine' "$safe/config.toml"
+  # A change there renews it; your own analytics setting is kept as is.
+  printf 'model = "m2"\n[analytics]\nenabled = true\n' > "$shared/config.toml"
+  _cbox_codex_safe_config "$shared" "$safe" box
+  [ "$(grep -c analytics "$safe/config.toml")" -eq 1 ] && grep -q 'enabled = true' "$safe/config.toml"
+  # A link planted in its place is replaced, never written through.
+  rm "$safe/config.toml"; ln -s "$BATS_TMPDIR/cx-victim" "$safe/config.toml"; rm -f "$BATS_TMPDIR/cx-victim"
+  _cbox_codex_safe_config "$shared" "$safe" box
+  [ ! -L "$safe/config.toml" ] && [ ! -e "$BATS_TMPDIR/cx-victim" ]
+  # No shared config: analytics off only.
+  rm "$shared/config.toml"
+  _cbox_codex_safe_config "$shared" "$safe" box
+  grep -q 'enabled = false' "$safe/config.toml"
+}
+
+@test "_cbox_agent_codex_before: links the login in the shared folder, and in a safe container's own" {
+  local shared="$HOME/.config/claudebox/.codex" safe="$CBOX_DATA_DIR/safe-codex/box"
+  rm -rf "$shared" "$safe"; mkdir -p "$shared" "$safe"
+  _cbox_rt_label() { echo "$LABEL"; }
+  echo login > "$shared/auth.json"
+  LABEL="" _cbox_agent_codex_before box normal
+  [ -f "$shared/auth.json" ] && [ ! -L "$shared/auth.json" ]   # no Codex in this container
+  LABEL=on _cbox_agent_codex_before box normal
+  [ "$(readlink "$shared/auth.json")" = login/auth.json ] && [ ! -e "$safe/auth.json" ]
+  LABEL=on _cbox_agent_codex_before box safe
+  [ "$(readlink "$safe/auth.json")" = login/auth.json ] && [ -f "$safe/config.toml" ]
+  # Your Mac's Codex folder is left alone.
+  rm -rf "$shared" "$safe"; mkdir -p "$shared" "$safe"; echo login > "$shared/auth.json"
+  _cbox_mac_agent_paths() { printf '%s\tCodex\n' "$shared"; }
+  LABEL=on _cbox_agent_codex_before box safe
+  [ ! -L "$shared/auth.json" ] && [ ! -e "$safe/auth.json" ]
+  grep -q 'enabled = false' "$safe/config.toml"   # its config is still the safe copy
 }
 
 @test "_cbox_create: skips symlink targets nested inside a mounted target directory" {
@@ -5066,7 +5173,7 @@ _update() {
 # A free port for the sign-in bridge tests
 _free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 
-@test "_cbox_enter: cbox codex starts Codex with its sandbox off, in normal mode only" {
+@test "_cbox_enter: cbox codex starts Codex with its sandbox off, in both modes; safe mode without MCP servers" {
   EGRESS="" LOGIN="" CMD=codex CBOX_AGENT=codex _CBOX_AGENT_NAMED=1
   export TMPDIR="$BATS_TMPDIR/enter-codex-tmp"; mkdir -p "$TMPDIR"
   _CBOX_CODEX_LOGIN_PORT=$(_free_port)
@@ -5076,9 +5183,14 @@ _free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1"
   [[ "$output" == *"; codex --sandbox danger-full-access" ]]
   grep -q '^listening' "$CBOX_DATA_DIR"/.codex-login-*.log   # the sign-in bridge ran
   ! ls "$CBOX_DATA_DIR"/.codex-login-*.pid 2>/dev/null       # and stopped after the session
+  # Every session start runs each agent's before hook (login links).
+  _cbox_agent_codex_before() { echo "before $*" >> "$BATS_TMPDIR/enter-before"; }
+  rm -f "$BATS_TMPDIR/enter-before"
   MODE=safe EGRESS=allowlist LOGIN=shared run _enter_safe
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"✘ Codex does not run in safe mode yet. Claude Code instead: cbox safe claude"* ]]
+  [ "$status" -eq 0 ]
+  run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
+  [[ "$output" == *"; codex --sandbox danger-full-access" && "$output" != *_cbox_cx* ]]
+  [[ "$(cat "$BATS_TMPDIR/enter-before")" == "before "*" safe" ]]
 }
 
 @test "_cbox_agent_codex_start: the browser's sign-in callback on the Mac reaches Codex in the container" {

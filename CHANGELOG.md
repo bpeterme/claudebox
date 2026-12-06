@@ -2,6 +2,10 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## Unreleased
+
+- **Codex in safe mode:** Claude can ask Codex in safe containers too, and `cbox safe codex` starts it there, with the same login as in normal mode. Safe mode lets Codex reach only OpenAI. Run `cbox reset` in a safe project to get it.
+
 ## 2026-12-06
 
 - **Rules for MCP servers, for every agent:** a warden resource can now limit an MCP server from `mcp.json` to certain tools, allow calls only with certain argument values (`require = events_create calendar=Work`), or ask you on the Mac before certain calls (`ask`) — no script needed. When plain rules are not enough, a check script of yours (the same format as a Claude Code hook) can decide; it lives in warden's own folder, out of every container's reach. `cbox warden tools <resource>` shows a server's tools and their arguments. The rules hold for Claude Code, opencode and Codex alike, and nothing in the container can get around them. See "MCP servers" under Credentials in the docs.

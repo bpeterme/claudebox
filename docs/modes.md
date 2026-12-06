@@ -22,6 +22,7 @@ A safe container has no network of its own: Docker gives it none, and Apple's ru
 Allowed by default:
 
 - Claude and its sign-in: `api.anthropic.com`, `claude.ai`, `console.anthropic.com`, `platform.claude.com`; in an opencode session (`cbox oc safe`) also `opencode.ai`, `models.dev`
+- Codex, when your image has it (see [Codex](codex.md)): `chatgpt.com`, `auth.openai.com`, `api.openai.com`
 - hosts that only serve downloads: `codeload.github.com`, `*.githubusercontent.com`, `pypi.org`, `files.pythonhosted.org`
 
 When a safe container wants any other host, your Mac asks:

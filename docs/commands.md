@@ -11,7 +11,7 @@
 | `cbox shell` | A zsh shell instead of the agent, in the container's mode (a new one is normal) |
 | `cbox safe shell` | A zsh shell in a safe container |
 | `cbox oc` | opencode instead of Claude Code, once you added it to your image ([more coding agents](image.md#your-own-additions-to-the-image)) |
-| `cbox codex` | Codex instead of Claude Code (normal mode), once you added it to your image; see [Codex](codex.md) |
+| `cbox codex` | Codex instead of Claude Code (`cbox safe codex` in safe mode), once you added it to your image; see [Codex](codex.md) |
 
 `cbox help` lists only the agents your image has. An agent that is not in the container (named at the start or set as `CBOX_AGENT`) stops the start and says how to add it. `cbox claude` starts Claude Code when `CBOX_AGENT` names another agent.
 

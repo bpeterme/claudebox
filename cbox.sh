@@ -2818,10 +2818,10 @@ _cbox_tunnel_pid() {
 
 # Identifies the code at both ends: a tunnel started by another cbox version is
 # replaced, so host and container always speak the same frames. A changed
-# egress allow list, prompt setting or agent replaces it too.
+# egress allow list, prompt setting, agent or agent hosts replace it too.
 _cbox_tunnel_id() {
   { _cbox_warden_py; _cbox_tunnel_py
-    echo "$1:${CBOX_EGRESS_ALLOW:-}:${CBOX_EGRESS_PROMPT:-on}:${CBOX_AGENT:-claude}"; } | cksum | cut -d' ' -f1
+    echo "$1:${CBOX_EGRESS_ALLOW:-}:${CBOX_EGRESS_PROMPT:-on}:${CBOX_AGENT:-claude}:$(_cbox_agent_egress)"; } | cksum | cut -d' ' -f1
 }
 
 # Installs the container side and starts the host side for the container,
@@ -6979,7 +6979,7 @@ _cbox_warden_env() {
     "CBOX_SSH_DIR=${CBOX_SSH_DIR:-}" "CBOX_ZSHRC=${CBOX_ZSHRC:-}"
     "CBOX_EGRESS_ALLOW=${CBOX_EGRESS_ALLOW:-}" "CBOX_EGRESS_PROMPT=${CBOX_EGRESS_PROMPT:-on}"
     "CBOX_AGENT=${CBOX_AGENT:-claude}" "CBOX_KEYCHAIN=${CBOX_KEYCHAIN:-}"
-    "CBOX_AGENT_EGRESS=$(_cbox_agent_conf "$(_cbox_agent_bin)" egress || true)"
+    "CBOX_AGENT_EGRESS=$(_cbox_agent_egress)"
     "CBOX_AGENT_HOMES=$(_cbox_agent_home_dirs)"
     "CBOX_VERBOSE=${CBOX_VERBOSE:-0}" "CBOX_MCP_CONFIG=$CBOX_MCP_CONFIG"
     "CBOX_SHARED_CONFIG_PATHS=$(_cbox_shared_config_names | sed "s|^|${XDG_CONFIG_HOME:-$HOME/.config}/|")"
@@ -7431,6 +7431,22 @@ _cbox_agent_home_dirs() {
 
 # True when agent $1 has capability $2 (mcp, mail, voice, account).
 _cbox_agent_can() { [[ " $(_cbox_agent_conf "$1" capabilities) " == *" $2 "* ]]; }
+
+# The hosts safe mode allows for agents (egress in agent.conf): the session
+# agent's, and those of helpers (capability helper, e.g. Codex for Claude) the
+# image has, since they run inside any agent's session.
+_cbox_agent_egress() {
+  local IFS=$' \t\n' a bin hosts=() more=()
+  bin=$(_cbox_agent_bin)
+  read -ra hosts <<<"$(_cbox_agent_conf "$bin" egress || true)"
+  for a in $(_cbox_agent_extras); do
+    if [[ "$a" != "$bin" ]] && _cbox_agent_can "$a" helper && _cbox_image_has "$a"; then
+      read -ra more <<<"$(_cbox_agent_conf "$a" egress || true)"
+      hosts+=(${more[@]+"${more[@]}"})
+    fi
+  done
+  echo "${hosts[*]}"
+}
 
 # The agent a word names (its name or alias), e.g. oc -> opencode.
 _cbox_agent_word() {
@@ -9817,6 +9833,8 @@ _cbox_enter() {
   if [[ -n "${_CBOX_ACCOUNT_ONCE:-}" ]] && ! _cbox_agent_can "$agent_bin" account; then
     echo "ℹ  --account applies to Claude Code only; $(_cbox_agent_conf "$agent_bin" title) keeps its own login."
   fi
+  local _a
+  for _a in $(_cbox_agent_names); do _cbox_agent_hook "$_a" before "$name" "$mode"; done
   _cbox_agent_hook "$agent_bin" prepare "$name" "$mode" "$command" || return 1
   # Several agents can share a container: say so before one more would not fit.
   _run="$(_cbox_low_memory_note); $_run"
@@ -9917,7 +9935,6 @@ _cbox_enter() {
   CLAUDE_CODE_OAUTH_TOKEN="${_CBOX_ACCOUNT_TOKEN:-}" $_CBOX_CMD exec "${_exec_args[@]}" "$name" zsh -ic "$_run" || true
   [[ -z "${_CBOX_ACCOUNT_ALIAS:-}" ]] || _cbox_account_age_check "$_CBOX_ACCOUNT_ALIAS"
   # After the session: what each agent in the image would tell you.
-  local _a
   for _a in $(_cbox_agent_names); do _cbox_agent_hook "$_a" after "$name" "$mode"; done
   _cbox_readonly_note "$name"
   _cbox_old_path_note

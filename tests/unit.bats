@@ -2426,7 +2426,7 @@ _agents_copy() {
   run bash -c "source '$CBOX_SH'; _CBOX_AGENTS_DIR=/nonexistent; unset \"\${!_CBOX_AGENT_CONF_@}\"
     _cbox_agent_names; _cbox_agent_word claude; _cbox_agent_conf claude title; _cbox_agent_pkgs
     _cbox_agent_can claude account && echo account; declare -F _cbox_agent_claude_create _cbox_agent_claude_start
-    _cbox_agent_extras | wc -l"
+    _cbox_agent_extras | wc -l | tr -d ' '"
   [ "$output" = "claude
 claude
 Claude Code

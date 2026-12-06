@@ -11,19 +11,140 @@ _cbox_agent_codex_create() {
   args+=(--label "cbox.codex=on")
 }
 
-# Session start: Codex's own sign-in calls back to 127.0.0.1 in the container,
-# which the Mac's browser cannot reach. Not signed in yet: sign in with a
-# device code first (a link and a code), then Codex starts as usual.
+# Codex's own sign-in sends the browser back to http://127.0.0.1:1455 —
+# on the Mac, while Codex listens in the container. While a Codex session
+# runs, cbox listens there on the Mac and hands each connection into the
+# container (one `exec -i` per connection), to Codex's listener. Only that
+# port, only from the Mac itself, and it ends with the session.
+_CBOX_CODEX_LOGIN_PORT=1455
+
 _cbox_agent_codex_start() {
-  local command="$3"
+  local name="$1" command="$3" _i
   [[ "$command" == "codex" ]] || return 0
-  _run='codex login status >/dev/null 2>&1 || { print "ℹ  Sign in to Codex once: open the link below and enter the code."; codex login --device-auth || print "✘  Not signed in. If OpenAI refused the code, turn on device code sign-in for Codex in your ChatGPT security settings, then: cbox codex"; }; '"$_run"
+  local pidfile="$CBOX_DATA_DIR/.codex-login-$name.pid"
+  local logfile="$CBOX_DATA_DIR/.codex-login-$name.log"
+  _cbox_codex_login_stop "$name"
+  mkdir -p "$CBOX_DATA_DIR"
+  : > "$logfile"
+  ( python3 -c "$(_cbox_codex_login_py)" "$_CBOX_CMD" "$name" "$$" "$_CBOX_CODEX_LOGIN_PORT" \
+      </dev/null >"$logfile" 2>&1 &
+    echo $! > "$pidfile" )
+  # Wait until it listens, or has given up (the port is taken).
+  for ((_i = 0; _i < 25; _i++)); do
+    grep -q '^listening' "$logfile" 2>/dev/null && return 0
+    kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null || break
+    sleep 0.2
+  done
+  if grep -q '^port in use' "$logfile" 2>/dev/null; then
+    echo "ℹ  Codex's browser sign-in is busy (another Codex session holds port $_CBOX_CODEX_LOGIN_PORT). Signed in already? Then ignore this."
+  else
+    echo "⚠  Codex's browser sign-in is unavailable this session — see $logfile"
+  fi
+  rm -f "$pidfile"
   return 0
+}
+
+_cbox_codex_login_stop() {
+  local pidfile="$CBOX_DATA_DIR/.codex-login-$1.pid" pid
+  pid=$(cat "$pidfile" 2>/dev/null) || return 0
+  [[ -n "$pid" ]] && kill "$pid" 2>/dev/null
+  rm -f "$pidfile"
+  return 0
+}
+
+# The bridge: runs on the Mac (python3), ends when the cbox that started it
+# ends. Each connection gets a relay in the container that connects to
+# Codex's listener there and copies bytes both ways.
+_cbox_codex_login_py() {
+  cat <<'PY'
+import os, socket, subprocess, sys, threading
+
+runtime, name, owner, port = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+
+RELAY = f"""
+import socket, sys, threading
+c = socket.create_connection(("127.0.0.1", {port}))
+def up():
+    while True:
+        b = sys.stdin.buffer.read1(65536)
+        if not b:
+            break
+        c.sendall(b)
+    try:
+        c.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+threading.Thread(target=up, daemon=True).start()
+while True:
+    b = c.recv(65536)
+    if not b:
+        break
+    sys.stdout.buffer.write(b)
+    sys.stdout.buffer.flush()
+"""
+
+def alive():
+    try:
+        os.kill(owner, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+def serve(conn):
+    p = subprocess.Popen([runtime, "exec", "-i", name, "python3", "-c", RELAY],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL)
+    def up():
+        try:
+            while True:
+                b = conn.recv(65536)
+                if not b:
+                    break
+                p.stdin.write(b)
+                p.stdin.flush()
+        except OSError:
+            pass
+        try:
+            p.stdin.close()
+        except OSError:
+            pass
+    threading.Thread(target=up, daemon=True).start()
+    try:
+        while True:
+            b = p.stdout.read1(65536)
+            if not b:
+                break
+            conn.sendall(b)
+    except OSError:
+        pass
+    conn.close()
+    p.wait()
+
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    s.bind(("127.0.0.1", port))
+except OSError:
+    print("port in use", flush=True)
+    sys.exit(3)
+s.listen(8)
+s.settimeout(1)
+print("listening", flush=True)
+while alive():
+    try:
+        conn, _ = s.accept()
+    except socket.timeout:
+        continue
+    threading.Thread(target=serve, args=(conn,), daemon=True).start()
+PY
 }
 
 # After the session: the image has Codex, but this container was made before.
 _cbox_agent_codex_after() {
   local name="$1" mode="$2"
+  _cbox_codex_login_stop "$name"
   [[ "$mode" == "normal" ]] && _cbox_image_has codex || return 0
   [[ "$(_cbox_rt_label "$name" cbox.codex)" == "on" ]] && return 0
   echo "ℹ  Your image has Codex, this container not yet. Recreate it when convenient: cbox reset"

@@ -4478,36 +4478,68 @@ _update() {
   [ "$output" = "0" ]
 }
 
+# A free port for the sign-in bridge tests
+_free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+
 @test "_cbox_enter: cbox codex starts Codex with its sandbox off, in normal mode only" {
   EGRESS="" LOGIN="" CMD=codex CBOX_AGENT=codex _CBOX_AGENT_NAMED=1
   export TMPDIR="$BATS_TMPDIR/enter-codex-tmp"; mkdir -p "$TMPDIR"
+  _CBOX_CODEX_LOGIN_PORT=$(_free_port)
   MODE=normal run _enter_safe
   [ "$status" -eq 0 ]
   run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
-  [[ "$output" == *"; codex login status >/dev/null 2>&1 || { "*"codex login --device-auth || print "*"; codex --sandbox danger-full-access" ]]
+  [[ "$output" == *"; codex --sandbox danger-full-access" ]]
+  grep -q '^listening' "$CBOX_DATA_DIR"/.codex-login-*.log   # the sign-in bridge ran
+  ! ls "$CBOX_DATA_DIR"/.codex-login-*.pid 2>/dev/null       # and stopped after the session
   MODE=safe EGRESS=allowlist LOGIN=shared run _enter_safe
   [ "$status" -eq 1 ]
   [[ "$output" == *"✘ Codex does not run in safe mode yet. Claude Code instead: cbox safe claude"* ]]
 }
 
-@test "_cbox_agent_codex_start: signs in with a device code first, only when Codex is not signed in (real zsh)" {
-  command -v zsh >/dev/null || skip "zsh missing"
-  local bin="$BATS_TMPDIR/codex-login-bin"; rm -rf "$bin"; mkdir -p "$bin"
-  printf '#!/bin/sh\necho "codex $*" >> "%s/calls"\n[ "$1 $2" = "login status" ] && exit "${SIGNED_OUT:-0}"\nexit 0\n' "$bin" > "$bin/codex"
-  chmod +x "$bin/codex"
-  local _run="codex --sandbox danger-full-access"
-  _cbox_agent_codex_start box normal codex
-  SIGNED_OUT=1 PATH="$bin:$PATH" zsh -fc "$_run"
-  [ "$(cat "$bin/calls")" = "codex login status
-codex login --device-auth
-codex --sandbox danger-full-access" ]
-  rm "$bin/calls"
-  SIGNED_OUT=0 PATH="$bin:$PATH" zsh -fc "$_run"
-  [ "$(cat "$bin/calls")" = "codex login status
-codex --sandbox danger-full-access" ]
-  # Another command in a Codex session (cbox codex <command>): left alone
-  _run="ls"; _cbox_agent_codex_start box normal ls
-  [ "$_run" = "ls" ]
+@test "_cbox_agent_codex_start: the browser's sign-in callback on the Mac reaches Codex in the container" {
+  command -v curl >/dev/null || skip "curl missing"
+  _CBOX_CODEX_LOGIN_PORT=$(_free_port)
+  # Codex's listener "in the container": answers the callback with the query it got
+  python3 -c '
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = ("signed in: " + self.path).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1]) + 1), H).serve_forever()' "$_CBOX_CODEX_LOGIN_PORT" &
+  local codex_pid=$!
+  # The runtime runs the relay "in the container": here, against port + 1
+  local rt="$BATS_TMPDIR/codex-login-rt"
+  printf '#!/bin/sh\n[ "$1 $2" = "exec -i" ] || exit 1\nshift 4\nexec python3 -c "$(printf %%s "$2" | sed "s/, %s))/, %s))/")"\n' \
+    "$_CBOX_CODEX_LOGIN_PORT" "$((_CBOX_CODEX_LOGIN_PORT + 1))" > "$rt"
+  chmod +x "$rt"
+  _CBOX_CMD="$rt" run _cbox_agent_codex_start box normal codex
+  [ "$status" -eq 0 ] && [ -z "$output" ]
+  [ -s "$CBOX_DATA_DIR/.codex-login-box.pid" ]
+  run curl -s --max-time 10 "http://127.0.0.1:$_CBOX_CODEX_LOGIN_PORT/auth/callback?code=abc&state=xyz"
+  kill "$codex_pid"
+  [ "$output" = "signed in: /auth/callback?code=abc&state=xyz" ]
+  _cbox_codex_login_stop box
+  [ ! -e "$CBOX_DATA_DIR/.codex-login-box.pid" ]
+  sleep 0.3
+  run curl -s --max-time 2 "http://127.0.0.1:$_CBOX_CODEX_LOGIN_PORT/"
+  [ "$status" -ne 0 ]   # gone with the session
+}
+
+@test "_cbox_agent_codex_start: a port another session holds gets one line; other commands get no bridge" {
+  _CBOX_CODEX_LOGIN_PORT=$(_free_port)
+  python3 -c 'import socket,sys,time; s=socket.socket(); s.bind(("127.0.0.1",int(sys.argv[1]))); s.listen(); time.sleep(30)' "$_CBOX_CODEX_LOGIN_PORT" &
+  local holder=$!
+  sleep 0.3
+  run _cbox_agent_codex_start box normal codex
+  kill "$holder"
+  [ "$status" -eq 0 ]
+  [[ "$output" == "ℹ  Codex's browser sign-in is busy (another Codex session holds port $_CBOX_CODEX_LOGIN_PORT)."* ]]
+  [ ! -e "$CBOX_DATA_DIR/.codex-login-box.pid" ]
+  run _cbox_agent_codex_start box normal ls
+  [ -z "$output" ] && [ ! -e "$CBOX_DATA_DIR/.codex-login-box.pid" ]
 }
 
 @test "_cbox_enter: normal sessions get no proxy" {

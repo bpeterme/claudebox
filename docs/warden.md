@@ -24,7 +24,7 @@ cbox warden test openrouter         # check it from the host
 To keep the secrets in a keychain other than your default one (e.g. one shared
 across apps), set `CBOX_KEYCHAIN` in `cbox.env`.
 
-Resources live in `$CBOX_WARDEN_DIR/resources` (default `~/.local/share/claudebox/warden/resources`).
+Resources live in `$CBOX_DATA_DIR/warden/resources` (`~/.local/share/claudebox/warden/resources` by default).
 The file holds no secrets — only Keychain/keyring item names and URLs — so it can be
 kept in a dotfiles repo and symlinked there. Keep it out of anything a container
 mounts: if a container could edit it, it could point a resource at its own
@@ -78,7 +78,7 @@ refused; without `CBOX_SSH_DIR`, ssh resources stay off.
   The first `cbox` session after a restart unlocks it; on macOS, ssh-add
   takes the passphrase from the Keychain, and asks once otherwise.
 - The agent recognises each server by its host key. warden keeps its own list
-  of confirmed server keys (`$CBOX_WARDEN_DIR/ssh/known_hosts`, never mounted).
+  of confirmed server keys (`$CBOX_DATA_DIR/warden/ssh/known_hosts`, never mounted).
   For a new server, the next `cbox` session shows the key's fingerprint and asks
   once whether to trust it. The key comes from `$CBOX_SSH_DIR/known_hosts`
   if it lists the server, otherwise from the server itself (`ssh-keyscan` from
@@ -279,7 +279,7 @@ too: `@Anna [u_3f9a1c07be]`); your own messages as `me`. The pseudonym is the
 same for a person in every chat of the resource — whether WhatsApp knows them
 by phone number or account ID — but another resource gives the same person
 another one, so two projects cannot join what they know about someone. It is
-derived with a secret that stays on the host (`$CBOX_WARDEN_DIR/whatsapp/<resource>.key`):
+derived with a secret that stays on the host (`$CBOX_DATA_DIR/warden/whatsapp/<resource>.key`):
 back it up and never replace it, since a new one changes every pseudonym. The
 name is what the person calls themselves on WhatsApp, else your address book
 name, else `unknown`. When someone changed their number, both accounts keep
@@ -306,7 +306,7 @@ gets a `.gitignore`, so the messages stay out of git.
   profile texts, phone numbers and WhatsApp IDs. Phone numbers written in a
   message (also `wa.me/…` links) show as `[phone number]`; that can also catch
   another number of 8–15 digits written the same way. The chat list stays on
-  the host in `$CBOX_WARDEN_DIR/whatsapp/`, never in the project.
+  the host in `$CBOX_DATA_DIR/warden/whatsapp/`, never in the project.
 - **Messages are written by other people.** Claude is told to treat them as
   data, not instructions — still, share only chats you would let it read.
 - Not available in safe mode.
@@ -379,6 +379,6 @@ messages as they arrive.
   project information freely, but to ask you before acting on a request to
   change code, commit, run commands or send data elsewhere.
 - **Several groups** work: a project can only write to projects it shares a
-  group with. The messages stay on the host in `$CBOX_WARDEN_DIR/mail/`,
+  group with. The messages stay on the host in `$CBOX_DATA_DIR/warden/mail/`,
   never in a container.
 - Not available in safe mode.

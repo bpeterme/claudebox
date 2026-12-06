@@ -37,7 +37,7 @@ codex exec --json -s read-only -c approval_policy="never" resume <thread_id> "<f
 
 ### 3. Install: in your image, found by cbox
 
-- **No setting.** An agent is on when your image has it, off when not. Claude Code is the only agent in claudebox's image; opencode moved out. `dockerfile.example` (installed next to `cbox.env.example`) has commented-out lines for opencode, Codex and Playwright, to copy into your additions dockerfile (`CBOX_BUILD_DIR`).
+- **No setting.** An agent is on when your image has it, off when not. Claude Code is the only agent in claudebox's image; opencode moved out. `dockerfile.example` (installed next to `cbox.env.example`) has commented-out lines for opencode, Codex and Playwright, to copy into your additions dockerfile (`~/.config/claudebox/image/dockerfile`).
 - **Found at `cbox rebuild`:** a throwaway container runs `command -v` for every agent cbox knows; the result is kept in `$CBOX_DATA_DIR/.image-agents-<image>`. An image built before (or elsewhere) is checked when the first container is created from it.
 - **What follows from it:** `cbox help` and the completions show `cbox oc` only when the image has opencode; normal containers from an image with Codex get Codex's shared login and Claude's Codex instructions (label `cbox.codex=on`); a container made before Codex was in the image gets a `cbox reset` hint after its session.
 - **Updates:** the daily update (and `cbox update`) runs `npm update -g` for every agent cbox knows; npm skips the ones not installed. So each container updates its own copy, as Claude Code always did.

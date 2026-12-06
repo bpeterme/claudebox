@@ -9,7 +9,7 @@ The image is based on Ubuntu 26.04 and includes:
 - zsh with autosuggestions and syntax highlighting
 - SoX + PulseAudio client (for voice mode)
 - A place for Playwright's browsers, `/opt/ms-playwright`, bind-mounted from
-  `CBOX_PLAYWRIGHT_DIR` on the host: Chromium is downloaded once per machine rather
+  `$CBOX_DATA_DIR/ms-playwright` on the host: Chromium is downloaded once per machine rather
   than once per container, and survives `cbox reset`, `cbox prune` and image rebuilds.
   To have it in the image already, add it yourself (below)
 
@@ -27,9 +27,9 @@ RUN apt-get update && apt-get install -y tmux
 USER claude
 ```
 
-Point `CBOX_BUILD_DIR` in `cbox.env` at its folder and run `cbox rebuild`; projects get the new image with `cbox reset`. cbox appends your file (without its `FROM` line) to claudebox's own dockerfile and builds both as one image, with your folder as the build context. Updates to claudebox's image reach yours at the next rebuild, with no copy to keep in step. claudebox's dockerfile ends as `USER claude` in `/Workspace`, so switch to `root` only where needed and back at the end. A dockerfile in `CBOX_BUILD_DIR` that starts from anything else is built as it is.
+Save it as `~/.config/claudebox/image/dockerfile` and run `cbox rebuild`; projects get the new image with `cbox reset`. A symlink to a dockerfile in your dotfiles works too: `ln -s <your dockerfile> ~/.config/claudebox/image/dockerfile`. Link the file, not a folder: the `image` folder is the build context, everything in it goes to the builder, so keep only the dockerfile there and the files it `COPY`s. cbox appends your file (without its `FROM` line) to claudebox's own dockerfile and builds both as one image. Updates to claudebox's image reach yours at the next rebuild, with no copy to keep in step. claudebox's dockerfile ends as `USER claude` in `/Workspace`, so switch to `root` only where needed and back at the end. A dockerfile there that starts from anything else is built as it is.
 
-**A ready-made start:** `dockerfile.example` has commented-out lines for the other coding agents and for Playwright. Copy it into a folder of its own as `dockerfile` and uncomment what you want. It is in `$(brew --prefix)/share/claudebox/` with Homebrew, in the cloned folder without.
+**A ready-made start:** `dockerfile.example` has commented-out lines for the other coding agents and for Playwright. Copy it to `~/.config/claudebox/image/dockerfile` and uncomment what you want. It is in `$(brew --prefix)/share/claudebox/` with Homebrew, in the cloned folder without.
 
 **More coding agents.** Claude Code is in claudebox's image; other agents are in yours if you want them, so nobody carries the ones they do not use. cbox finds them in the image at `cbox rebuild` and updates them daily, like Claude Code:
 

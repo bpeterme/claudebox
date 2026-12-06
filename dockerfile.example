@@ -1,8 +1,8 @@
 # Your own additions to claudebox's image. To use them:
-#   1. Copy this file into a folder of its own, named `dockerfile`.
-#   2. Set CBOX_BUILD_DIR to that folder in ~/.config/claudebox/cbox.env.
-#   3. Uncomment what you want, then run `cbox rebuild`.
-#   4. Run `cbox reset` in each project that should get it.
+#   1. Copy this file to ~/.config/claudebox/image/dockerfile (or link it
+#      there from your dotfiles: the file, not its folder).
+#   2. Uncomment what you want, then run `cbox rebuild`.
+#   3. Run `cbox reset` in each project that should get it.
 # cbox puts these lines on top of claudebox's own dockerfile (docs/image.md).
 FROM claudebox
 

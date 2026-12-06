@@ -12,7 +12,8 @@ What changed for you in each release. Newest first; releases are named by date.
 - A container first started with `cbox oc` now also has Claude Code's settings, so `cbox` works in it right away.
 - **One folder for everything:** each agent keeps its files in `~/.config/claudebox/` (`.claude`, `.opencode`, `.codex`), shared by all containers. opencode's login now survives `cbox reset`; its config moves from `~/.config/claudebox/.config/opencode` to `.opencode/config` by itself, the first time a container is created.
 - **Safety:** anything in cbox's folders that links into the folders of an agent installed on your Mac (`~/.claude`, `~/.codex`, `~/.config/opencode`), or to a file those link to as well, is now read-only in containers, so a container cannot change what your Mac runs or follows. cbox lists it after the container's first session.
-- `CBOX_CLAUDE_DIR` and `CBOX_HOST_CONFIG_DIR` are going away: the folders are fixed. If your `cbox.env` sets them, they still work for now, and cbox says after each session what to move.
+- **Your image additions** go in `~/.config/claudebox/image/dockerfile` (a link to your dotfiles copy works), instead of a folder named by `CBOX_BUILD_DIR`.
+- `CBOX_CLAUDE_DIR`, `CBOX_HOST_CONFIG_DIR`, `CBOX_SHARE_DIR`, `CBOX_PLAYWRIGHT_DIR`, `CBOX_MCP_CONFIG`, `CBOX_WARDEN_DIR` and `CBOX_BUILD_DIR` are going away: the folders are fixed (only `CBOX_DATA_DIR` still moves cbox's data). If your `cbox.env` sets one, it still works for now, and cbox says after each session what to move.
 
 ## 2026-12-05
 

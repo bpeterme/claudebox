@@ -179,9 +179,10 @@ CBOX_DATA_DIR="${CBOX_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/claudebox}"
 # The container's ~/.config (normal mode): a folder of its own, because the real
 # ~/.config holds config that runs on this Mac (cbox.env, mcp.json, git) and
 # tokens. CBOX_SHARE_CONFIG shares chosen folders of it read-only.
-# Both are fixed. Compat, remove after 2027-01-31: a cbox.env that still sets
-# either is followed, with a note after the session (_cbox_old_path_note).
-_CBOX_OLD_PATH_VARS=$(grep -oE '^[[:space:]]*(export[[:space:]]+)?CBOX_(CLAUDE|HOST_CONFIG)_DIR=' "$_CBOX_ENV_FILE" 2>/dev/null \
+# These and the folders below are fixed; only CBOX_DATA_DIR moves them all.
+# Compat, remove after 2027-01-31: a cbox.env that still sets one is
+# followed, with a note after the session (_cbox_old_path_note).
+_CBOX_OLD_PATH_VARS=$(grep -oE '^[[:space:]]*(export[[:space:]]+)?CBOX_(CLAUDE_DIR|HOST_CONFIG_DIR|SHARE_DIR|PLAYWRIGHT_DIR|MCP_CONFIG|WARDEN_DIR|BUILD_DIR)=' "$_CBOX_ENV_FILE" 2>/dev/null \
   | grep -oE 'CBOX_[A-Z_]+' | sort -u | tr '\n' ' ') || true
 CBOX_CLAUDE_DIR="${CBOX_CLAUDE_DIR:-$_CBOX_CONFIG_DIR/.claude}"
 CBOX_HOST_CONFIG_DIR="${CBOX_HOST_CONFIG_DIR:-$_CBOX_CONFIG_DIR/.config}"
@@ -192,7 +193,7 @@ CBOX_SHARE_DIR="${CBOX_SHARE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/claudebox/shar
 # re-download.
 CBOX_PLAYWRIGHT_DIR="${CBOX_PLAYWRIGHT_DIR:-$CBOX_DATA_DIR/ms-playwright}"
 # Host MCP servers relayed into the container (see "MCP relay" below)
-CBOX_MCP_CONFIG="${CBOX_MCP_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/claudebox/mcp.json}"
+CBOX_MCP_CONFIG="${CBOX_MCP_CONFIG:-$_CBOX_CONFIG_DIR/mcp.json}"
 _CBOX_MCP_RELAY="/home/claude/.local/bin/cbox-mcp-relay"
 _CBOX_MCP_SLOTS=2
 # Below Claude Code's 30s MCP connect timeout, so the hint lands before it gives up
@@ -287,7 +288,9 @@ if [[ ! -f "$_CBOX_OWN_BUILD_DIR/dockerfile" ]]; then
   [[ -f "$_cbox_share/dockerfile" ]] && _CBOX_OWN_BUILD_DIR="$_cbox_share"
   unset _cbox_share
 fi
-_CBOX_BUILD_DIR="${CBOX_BUILD_DIR:-$_CBOX_OWN_BUILD_DIR}"
+# Your additions to the image: ~/.config/claudebox/image/dockerfile (a folder of
+# its own: it is the build context, and the folder above holds your logins).
+_CBOX_BUILD_DIR="${CBOX_BUILD_DIR:-$_CBOX_CONFIG_DIR/image}"
 [[ -f "$_CBOX_BUILD_DIR/dockerfile" || -f "$_CBOX_BUILD_DIR/Dockerfile" ]] || _CBOX_BUILD_DIR="$_CBOX_OWN_BUILD_DIR"
 _CBOX_VERSION="dev"
 if [[ "$_CBOX_VERSION" == "dev" ]]; then
@@ -8702,12 +8705,25 @@ _cbox_on_start() {
 # Compat, remove after 2027-01-31 (with _CBOX_OLD_PATH_VARS): after the
 # session, a cbox.env that still moves cbox's fixed folders.
 _cbox_old_path_note() {
-  local v
+  local v now new
   for v in $_CBOX_OLD_PATH_VARS; do
     case "$v" in
-      CBOX_CLAUDE_DIR)      echo "ℹ  CBOX_CLAUDE_DIR in cbox.env goes away soon: move $(_cbox_shown "$CBOX_CLAUDE_DIR") to $(_cbox_shown "$_CBOX_CONFIG_DIR/.claude") and remove the line" ;;
-      CBOX_HOST_CONFIG_DIR) echo "ℹ  CBOX_HOST_CONFIG_DIR in cbox.env goes away soon: move $(_cbox_shown "$CBOX_HOST_CONFIG_DIR") to $(_cbox_shown "$_CBOX_CONFIG_DIR/.config") and remove the line" ;;
+      CBOX_CLAUDE_DIR)      now=$CBOX_CLAUDE_DIR new="$_CBOX_CONFIG_DIR/.claude" ;;
+      CBOX_HOST_CONFIG_DIR) now=$CBOX_HOST_CONFIG_DIR new="$_CBOX_CONFIG_DIR/.config" ;;
+      CBOX_SHARE_DIR)       now=$CBOX_SHARE_DIR new="${XDG_CACHE_HOME:-$HOME/.cache}/claudebox/share" ;;
+      CBOX_PLAYWRIGHT_DIR)  now=$CBOX_PLAYWRIGHT_DIR new="$CBOX_DATA_DIR/ms-playwright" ;;
+      CBOX_MCP_CONFIG)      now=$CBOX_MCP_CONFIG new="$_CBOX_CONFIG_DIR/mcp.json" ;;
+      CBOX_WARDEN_DIR)      now=$CBOX_WARDEN_DIR new="$CBOX_DATA_DIR/warden" ;;
+      CBOX_BUILD_DIR)
+        echo "ℹ  CBOX_BUILD_DIR in cbox.env goes away soon: link your dockerfile as $(_cbox_shown "$_CBOX_CONFIG_DIR/image/dockerfile") and remove the line"
+        continue ;;
+      *) continue ;;
     esac
+    if [[ "$(_cbox_resolve_path "$now")" == "$(_cbox_resolve_path "$new")" ]]; then
+      echo "ℹ  $v in cbox.env goes away soon: remove the line (it names the default)"
+    else
+      echo "ℹ  $v in cbox.env goes away soon: move $(_cbox_shown "$now") to $(_cbox_shown "$new") and remove the line"
+    fi
   done
   return 0
 }
@@ -9055,6 +9071,12 @@ _cbox_doctor_inline() {
   _cbox_agent_hook claude doctor
 
   echo "ℹ settings: $(_cbox_shown "$_CBOX_ENV_FILE"), host MCP servers: $(_cbox_shown "$CBOX_MCP_CONFIG")"
+  local _add
+  if _add=$(_cbox_additions_dockerfile); then
+    echo "ℹ image additions: $(_cbox_shown "$_add")"
+  else
+    echo "ℹ image additions: none ($(_cbox_shown "$_CBOX_CONFIG_DIR/image/dockerfile"), see dockerfile.example)"
+  fi
   echo "ℹ data and logs (CBOX_DATA_DIR): $(_cbox_shown "$CBOX_DATA_DIR")"
 
   # Nothing prunes this cache automatically: unlike an image layer it survives

@@ -135,7 +135,7 @@ ENV UV_PROJECT_ENVIRONMENT=.venv-linux
 RUN uv tool install "dvc[s3]"
 
 # Playwright's browsers go to /opt/ms-playwright, which cbox mounts from a
-# cache on the host (CBOX_PLAYWRIGHT_DIR): downloaded once per machine. To bake
+# cache on the host ($CBOX_DATA_DIR/ms-playwright): downloaded once per machine. To bake
 # Chromium into the image instead, see the README ("Your own additions").
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 

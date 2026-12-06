@@ -2550,6 +2550,27 @@ _agents_copy() {
   [[ "$(_cbox_agent_home_dirs)" == *"$HOME/.config/claudebox/.codex"* ]]
 }
 
+@test "image additions: ~/.config/claudebox/image/dockerfile, a linked file too; CBOX_BUILD_DIR still followed with a note" {
+  local img="$HOME/.config/claudebox/image" dots="$BATS_TMPDIR/img-dots" env="$HOME/.config/claudebox/cbox.env"
+  rm -rf "$img" "$dots"; mkdir -p "$img" "$dots"
+  printf 'FROM claudebox\nRUN true\n' > "$dots/dockerfile"
+  ln -s "$dots/dockerfile" "$img/dockerfile"
+  run bash -c "unset CBOX_BUILD_DIR; source '$CBOX_SH'; echo \"\$_CBOX_BUILD_DIR\"; _cbox_additions_dockerfile"
+  [ "${lines[0]}" = "$img" ]
+  [ "${lines[1]}" = "$img/dockerfile" ]
+  # None there: claudebox's own.
+  rm -rf "$img"
+  run bash -c "unset CBOX_BUILD_DIR; source '$CBOX_SH'; [ \"\$_CBOX_BUILD_DIR\" = \"\$_CBOX_OWN_BUILD_DIR\" ]"
+  [ "$status" -eq 0 ]
+  printf 'CBOX_BUILD_DIR=%s\nCBOX_MCP_CONFIG="$HOME/.config/claudebox/mcp.json"\nCBOX_WARDEN_DIR=/x/w\n' "$dots" > "$env"
+  run bash -c "unset CBOX_BUILD_DIR CBOX_MCP_CONFIG CBOX_WARDEN_DIR; source '$CBOX_SH'; echo \"\$_CBOX_BUILD_DIR \$CBOX_WARDEN_DIR\"; _cbox_old_path_note"
+  rm -f "$env"
+  [ "${lines[0]}" = "$dots /x/w" ]
+  [[ "${lines[1]}" == "ℹ  CBOX_BUILD_DIR in cbox.env goes away soon: link your dockerfile as "*".config/claudebox/image/dockerfile and remove the line" ]]
+  [ "${lines[2]}" = "ℹ  CBOX_MCP_CONFIG in cbox.env goes away soon: remove the line (it names the default)" ]
+  [[ "${lines[3]}" == "ℹ  CBOX_WARDEN_DIR in cbox.env goes away soon: move /x/w to "*"cbox-data/warden and remove the line" ]]
+}
+
 @test "cbox.env that still sets CBOX_CLAUDE_DIR or CBOX_HOST_CONFIG_DIR: followed, with a note after the session" {
   local env="$HOME/.config/claudebox/cbox.env"
   printf 'CBOX_CLAUDE_DIR="%s"\nexport CBOX_HOST_CONFIG_DIR=/x/cfg\n' "$BATS_TMPDIR/old-claude" > "$env"

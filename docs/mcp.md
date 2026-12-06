@@ -2,7 +2,7 @@
 
 Some MCP servers only work on the Mac itself — [iMCP](https://github.com/mattt/iMCP)
 (Reminders, Calendar, Contacts, Messages), anything that talks to a macOS app or the
-Keychain. List those in `$CBOX_MCP_CONFIG` (default `~/.config/claudebox/mcp.json`), in the usual format:
+Keychain. List those in `~/.config/claudebox/mcp.json`, in the usual format:
 
 ```json
 {
@@ -36,7 +36,7 @@ relay, yet each server acts for the session that called it:
 
 | Server | Where |
 |--------|-------|
-| Needs macOS (apps, Keychain, local hardware) | `$CBOX_MCP_CONFIG` (host) |
+| Needs macOS (apps, Keychain, local hardware) | `~/.config/claudebox/mcp.json` (host) |
 | Works on files or repositories (filesystem, git, …) | Inside the container: the project's `.mcp.json` or `claude mcp add` — a host server would see host paths, not `/Workspace` |
 | Remote (`https://…`) without a token | `mcp.json` (passed through as-is) or inside the container |
 | Remote with an API key or token | A warden resource with `type = mcp` (see [Credentials](warden.md)) — the token stays on the host |

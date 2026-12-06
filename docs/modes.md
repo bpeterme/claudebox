@@ -24,6 +24,7 @@ Allowed by default:
 - Claude and its sign-in: `api.anthropic.com`, `claude.ai`, `console.anthropic.com`, `platform.claude.com`; in an opencode session (`cbox oc safe`) also `opencode.ai`, `models.dev`
 - Codex, when your image has it (see [Codex](codex.md)): `chatgpt.com`, `auth.openai.com`, `api.openai.com`
 - hosts that only serve downloads: `codeload.github.com`, `*.githubusercontent.com`, `pypi.org`, `files.pythonhosted.org`
+- `registry.npmjs.org`, only while cbox updates the agents at the day's first start and no other session uses the container. With another session running, that update waits for the next start; `cbox update` then asks.
 
 When a safe container wants any other host, your Mac asks:
 

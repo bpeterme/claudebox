@@ -5094,12 +5094,19 @@ _enter_safe() {
 }
 
 # _cbox_maybe_update for container ubox in $MODE; READY decides whether the
-# proxy comes up. Runtime calls and tunnel starts land in $capture.
+# proxy comes up; SESSIONS=1, another session runs in the container. Runtime
+# calls and tunnel starts land in $capture; npm notes whether npm was open.
 _update() {
   capture="$BATS_TMPDIR/update-egress"; rm -f "$capture"
   export TMPDIR="$BATS_TMPDIR/update-tmp"; rm -rf "$TMPDIR"; mkdir -p "$TMPDIR"
+  CBOX_WARDEN_DIR="$BATS_TMPDIR/update-warden"; rm -rf "$CBOX_WARDEN_DIR"
   _CBOX_CMD=_fake_runtime
-  _fake_runtime() { echo "$*" >> "$capture"; }
+  _fake_runtime() {
+    [[ "$*" == *" ps "* ]] && { printf '1 0 sleep\n'; [[ "${SESSIONS:-}" == 1 ]] && printf '42 0 zsh\n'; return 0; }
+    echo "$*" >> "$capture"
+    [[ "$*" == *"npm update"* ]] && echo "window: $(cat "$CBOX_WARDEN_DIR/egress-update/ubox" 2>/dev/null)" >> "$capture"
+    return 0
+  }
   _cbox_tunnel_start() { echo "tunnel $*" >> "$capture"; }
   _cbox_egress_ready() { [[ "$READY" == 1 ]]; }
   _cbox_maybe_update ubox "$MODE"
@@ -5110,6 +5117,18 @@ _update() {
   run _update
   run cat "$BATS_TMPDIR/update-egress"
   [[ "$output" == "tunnel ubox on"*"exec --user root -e HTTPS_PROXY=http://127.0.0.1:3128 "*"ubox npm update"* ]]
+  # npm is open for this container while the update runs, and closed after.
+  [[ "$output" == *"window: registry.npmjs.org" ]]
+  [ ! -e "$CBOX_WARDEN_DIR/egress-update/ubox" ]
+}
+
+@test "_cbox_maybe_update: safe, with another session running: no update, no question, tried again next start" {
+  MODE=safe READY=1 SESSIONS=1
+  run _update
+  run grep -c "npm update" "$BATS_TMPDIR/update-egress"
+  [ "$output" = "0" ]
+  [ ! -e "$BATS_TMPDIR/update-warden/egress-update/ubox" ]
+  [ -z "$(ls "$BATS_TMPDIR/update-tmp")" ]
 }
 
 @test "_cbox_maybe_update: without the proxy a safe container skips the update instead of hanging" {
@@ -5126,7 +5145,8 @@ _update() {
   run _update
   run cat "$BATS_TMPDIR/update-egress"
   # Every agent: npm skips those not in the container.
-  [ "$output" = "exec --user root ubox npm update -g --no-fund @anthropic-ai/claude-code @openai/codex opencode-ai" ]
+  [ "$output" = "exec --user root ubox npm update -g --no-fund @anthropic-ai/claude-code @openai/codex opencode-ai
+window: " ]
 }
 
 @test "_cbox_enter: a safe container from an older cbox gets a reset hint naming what it lacks" {
@@ -5465,6 +5485,31 @@ pypi.org 443 None
 asked a.test:443 b.test:443 c.test:443 d.test:443 d.test:443 e.test:8443 e.test:443
 file b.test
 next session None blocked" ] || { echo "$output"; false; }
+}
+
+@test "egress: cbox's update file opens its hosts without a question, only while fresh" {
+  local d="$BATS_TMPDIR/egress-upd"; rm -rf "$d"; mkdir -p "$d/egress-update"
+  echo registry.npmjs.org > "$d/egress-update/ubox"
+  run _egress_py '
+import os, sys, time
+d = sys.argv[1]
+asked = []
+e = Egress("ubox", "", egress_allow_file(d, "ubox"), lambda b, s: asked.append(s) or "deny", "",
+           egress_update_file(d, "ubox"))
+print(e.check("registry.npmjs.org", 443), e.check("other.test", 443))
+other = Egress("obox", "", egress_allow_file(d, "obox"), lambda b, s: "deny", "", egress_update_file(d, "obox"))
+print("other box", other.check("registry.npmjs.org", 443))
+old = time.time() - EGRESS_UPDATE_SECONDS - 5
+os.utime(egress_update_file(d, "ubox"), (old, old))
+e.denied.clear()
+print("stale", e.check("registry.npmjs.org", 443))
+print("asked", " ".join(asked))
+' "$d"
+  output=$(grep -v "^[0-9-]* [0-9:]* egress" <<<"$output")
+  [ "$output" = "None denied
+other box denied
+stale denied
+asked other.test:443 registry.npmjs.org:443" ] || { echo "$output"; false; }
 }
 
 @test "egress: one question per host at a time; past the cap, no question" {

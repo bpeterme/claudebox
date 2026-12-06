@@ -695,6 +695,17 @@ _cbox_update_args() {
   while IFS= read -r _a; do _CBOX_UPDATE_ARGS+=("$_a"); done < <(_cbox_proxy_args)
 }
 
+# Safe mode: npm is not on the allow list. While cbox's own update runs and no
+# other session uses the container, the proxy lets it through without asking
+# (see egress_update_file). open succeeds only then; close always.
+_cbox_update_npm_window() {
+  local name="$1" action="$2" _file="$CBOX_WARDEN_DIR/egress-update/$1" _rc=0
+  if [[ "$action" == close ]]; then rm -f "$_file"; return 0; fi
+  _cbox_container_has_sessions "$name" || _rc=$?
+  (( _rc == 1 )) || return 1
+  mkdir -p "${_file%/*}" && chmod 700 "${_file%/*}" && echo "registry.npmjs.org" > "$_file"
+}
+
 _cbox_maybe_update() {
   local name="$1" mode="${2:-normal}"
 
@@ -710,6 +721,12 @@ _cbox_maybe_update() {
       echo "⚠  Skipped the ${agent_bin} update: the container cannot reach npm this session"
       return 0
     fi
+    # Safe and another session runs: no update without asking, so none now;
+    # the next start tries again.
+    if [[ "$mode" == "safe" ]] && ! _cbox_update_npm_window "$name" open; then
+      _cbox_log "Skipped the ${agent_bin} update: another session uses the container"
+      return 0
+    fi
     _cbox_log "Updating ${agent_bin}..."
     if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
       $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
@@ -718,6 +735,7 @@ _cbox_maybe_update() {
       $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
         npm update -g --no-fund "${pkgs[@]}" >/dev/null 2>&1
     fi
+    [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" close
     touch "$stamp"
   fi
 }
@@ -758,8 +776,11 @@ _cbox_force_update() {
 
   _cbox_step "Updating ${agent_bin}..."
 
+  # Safe: no question about npm unless another session runs (then it asks).
+  [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" open
   $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
     npm update -g --no-fund "${pkgs[@]}"
+  [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" close
   # A tunnel started just for this goes again; a session's stays.
   (( had_tunnel )) || _cbox_tunnel_stop "$name"
   _cbox_busy_end
@@ -6176,6 +6197,17 @@ def egress_allow_file(d, box):
     return os.path.join(d, "egress-allow", box)
 
 
+def egress_update_file(d, box):
+    """Hosts cbox's own agent update may reach in container box while it runs
+    (written by cbox on the host, before and after the update). In the warden
+    folder: never mounted. A file older than EGRESS_UPDATE_SECONDS is ignored,
+    so one left behind by a crash opens nothing."""
+    return os.path.join(d, "egress-update", box)
+
+
+EGRESS_UPDATE_SECONDS = 15 * 60
+
+
 def egress_shown(host, port):
     """The allow-list entry for host:port: ports 80 and 443 go without."""
     return host if port in (80, 443) else f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
@@ -6227,16 +6259,28 @@ class Egress:
     "Always" file, and the answers given while its tunnel runs (that is, until
     its last session closes)."""
 
-    def __init__(self, box, extra, allow_file, ask, agent_hosts=""):
-        self.box, self.allow_file, self.ask = box, allow_file, ask
+    def __init__(self, box, extra, allow_file, ask, agent_hosts="", update_file=None):
+        self.box, self.allow_file, self.ask, self.update_file = box, allow_file, ask, update_file
         self.rules = egress_rules(extra, agent_hosts)
         self.session, self.denied, self.waiting = set(), set(), {}
         self.lock = threading.Lock()
         self.one_dialog = threading.Lock()
 
-    def saved(self):
+    def updating(self):
+        """The hosts cbox's agent update may reach right now (see egress_update_file)."""
+        if not self.update_file:
+            return []
         try:
-            with open(self.allow_file) as f:
+            if time.time() - os.stat(self.update_file).st_mtime > EGRESS_UPDATE_SECONDS:
+                return []
+        except OSError:
+            return []
+        return self.saved(self.update_file)
+
+    def saved(self, path=None):
+        path = path or self.allow_file
+        try:
+            with open(path) as f:
                 lines = [line.split("#", 1)[0].strip() for line in f]
         except OSError:
             return []
@@ -6245,7 +6289,7 @@ class Egress:
             try:
                 rules.append(split_hostport(entry))
             except ValueError as e:
-                say(f"egress: {self.allow_file}: entry ignored — {e}")
+                say(f"egress: {path}: entry ignored — {e}")
         return rules
 
     def save(self, shown):
@@ -6255,7 +6299,8 @@ class Egress:
 
     def check(self, host, port):
         """None when allowed, else why not: "blocked", "denied" or "busy"."""
-        if egress_allowed(self.rules, host, port) or egress_allowed(self.saved(), host, port):
+        if (egress_allowed(self.rules, host, port) or egress_allowed(self.saved(), host, port)
+                or egress_allowed(self.updating(), host, port)):
             return None
         shown = egress_shown(host, port)
         with self.lock:
@@ -6469,7 +6514,8 @@ def cmd_tunnel(d, runtime, box, script, pidfile, pulse="", egress=""):
     rules = None
     if egress == "on":
         rules = Egress(box, os.environ.get("CBOX_EGRESS_ALLOW", ""), egress_allow_file(d, box),
-                       egress_dialog(), os.environ.get("CBOX_AGENT_EGRESS", ""))
+                       egress_dialog(), os.environ.get("CBOX_AGENT_EGRESS", ""),
+                       egress_update_file(d, box))
         specs.append(f"egress=tcp:127.0.0.1:{EGRESS_PORT}")
     fails = 0
     while True:

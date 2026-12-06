@@ -11,8 +11,10 @@ class Claudebox < Formula
     version_str = build.head? ? "HEAD-#{`git rev-parse --short HEAD`.chomp}" : version.to_s
     inreplace "cbox.sh", '_CBOX_VERSION="dev"', "_CBOX_VERSION=\"#{version_str}\""
     bin.install "cbox.sh" => "cbox"
-    (share/"claudebox").install "dockerfile"
-    (share/"claudebox").install "cbox.env.example"
+    (share/"claudebox").install "dockerfile", "cbox.env.example"
+    # Newer files, only where the source has them (a tap formula may build an
+    # older release, or HEAD before the tap was updated)
+    %w[agents dockerfile.example].each { |f| (share/"claudebox").install f if File.exist?(f) }
     # Copied into each container at session start, for the agent to read
     (share/"claudebox").install "README.md", "CHANGELOG.md", "docs"
     zsh_completion.install "completions/_cbox"

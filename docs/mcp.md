@@ -2,7 +2,7 @@
 
 Some MCP servers only work on the Mac itself — [iMCP](https://github.com/mattt/iMCP)
 (Reminders, Calendar, Contacts, Messages), anything that talks to a macOS app or the
-Keychain. List those in `$CBOX_MCP_CONFIG` (default `~/.config/claudebox/mcp.json`), in the usual format:
+Keychain. List those in `~/.config/claudebox/mcp.json`, in the usual format:
 
 ```json
 {
@@ -13,8 +13,10 @@ Keychain. List those in `$CBOX_MCP_CONFIG` (default `~/.config/claudebox/mcp.jso
 ```
 
 Or import them from Claude Desktop / Claude Code on the host with `cbox mcp import`.
-Both agents get them: Claude Code in its `~/.claude.json`, opencode through an extra
-config file cbox writes in the container (`OPENCODE_CONFIG`, merged over your own).
+Every agent gets them: Claude Code in its `~/.claude.json`, opencode through an extra
+config file cbox writes in the container (`OPENCODE_CONFIG`, merged over your own),
+Codex as `-c mcp_servers.<name>=…` on its command line when `cbox codex` starts it
+(your `~/.codex/config.toml` stays untouched; a name with a `.` is skipped for Codex).
 Changes take effect with the next `cbox` session; `cbox mcp` shows what is configured.
 
 **How it works.** The server runs on the host; Claude in the container talks to it over
@@ -36,14 +38,20 @@ relay, yet each server acts for the session that called it:
 
 | Server | Where |
 |--------|-------|
-| Needs macOS (apps, Keychain, local hardware) | `$CBOX_MCP_CONFIG` (host) |
+| Needs macOS (apps, Keychain, local hardware) | `~/.config/claudebox/mcp.json` (host) |
 | Works on files or repositories (filesystem, git, …) | Inside the container: the project's `.mcp.json` or `claude mcp add` — a host server would see host paths, not `/Workspace` |
 | Remote (`https://…`) without a token | `mcp.json` (passed through as-is) or inside the container |
-| Remote with an API key or token | A warden resource with `type = mcp` (see [Credentials](warden.md)) — the token stays on the host |
+| Remote with an API key or token | `mcp.json` with the URL only, and its token in a warden resource with `type = mcp` (see [Credentials](warden.md)) — the token stays on the host |
 | WhatsApp chats | A warden resource with `type = whatsapp` (see [WhatsApp chats](warden.md#whatsapp-chats)) — only the chats you choose, per project |
 
-A remote entry in `mcp.json` is copied into the container as-is, `headers`
-included — anything in them is readable there, and cbox warns about it.
+**Rules.** Which tools a server offers, which calls need a check or your answer
+on the Mac, and which projects get it at all: that is warden's part, a
+`type = mcp` resource that names the server (see [MCP servers in Credentials](warden.md)).
+The rules hold for every agent and for anything else in the container.
+
+A remote entry in `mcp.json` without a warden resource is copied into the
+container as-is, `headers` included — anything in them is readable there, and
+cbox warns about it.
 URLs on the host's `localhost` are not supported and are skipped with a warning.
 Host MCP servers are not available in safe mode.
 

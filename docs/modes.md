@@ -21,7 +21,7 @@ A safe container has no network of its own: Docker gives it none, and Apple's ru
 
 Allowed by default:
 
-- Claude and its sign-in: `api.anthropic.com`, `claude.ai`, `console.anthropic.com`, `platform.claude.com`; with `CBOX_AGENT=opencode` also `opencode.ai`, `models.dev`
+- Claude and its sign-in: `api.anthropic.com`, `claude.ai`, `console.anthropic.com`, `platform.claude.com`; in an opencode session (`cbox oc safe`) also `opencode.ai`, `models.dev`
 - hosts that only serve downloads: `codeload.github.com`, `*.githubusercontent.com`, `pypi.org`, `files.pythonhosted.org`
 
 When a safe container wants any other host, your Mac asks:
@@ -39,7 +39,7 @@ Allowing lets every program in this container reach this host, not just Claude.
 
 - **Deny** (also Enter, Escape, or no answer within 60 seconds): the request fails with `403`, and the host isn't asked about again until the container's last session closes.
 - **This session**: allowed until the container's last session closes.
-- **Always**: allowed for this container from now on. cbox keeps the list in `$CBOX_WARDEN_DIR/egress-allow/<container>`, one host per line; edit or delete it to take hosts back.
+- **Always**: allowed for this container from now on. cbox keeps the list in `$CBOX_DATA_DIR/warden/egress-allow/<container>`, one host per line; edit or delete it to take hosts back.
 
 The question comes from cbox on your Mac, not from the container, so nothing inside can raise or answer it. While it is open, the request waits; other requests for the same host wait for the same answer. In safe sessions Claude Code's own WebFetch question is off, so a fetch asks once, on the Mac. Turn the question off with `CBOX_EGRESS_PROMPT=off`; on Linux there is none, and hosts not on the list are blocked.
 

@@ -51,11 +51,11 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && \
     apt-get install -y nodejs
 
 # npm doesn't fail this install if a platform-native optionalDependency
-# fails to download, so verify both binaries actually work here — otherwise
+# fails to download, so verify the binary actually works here — otherwise
 # a silently broken image only surfaces later when a container is entered.
-RUN npm install -g @anthropic-ai/claude-code opencode-ai && \
-    claude --version && \
-    opencode --version
+# Other coding agents (opencode, Codex) are yours to add: dockerfile.example.
+RUN npm install -g @anthropic-ai/claude-code && \
+    claude --version
 
 # gh CLI
 RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
@@ -135,7 +135,7 @@ ENV UV_PROJECT_ENVIRONMENT=.venv-linux
 RUN uv tool install "dvc[s3]"
 
 # Playwright's browsers go to /opt/ms-playwright, which cbox mounts from a
-# cache on the host (CBOX_PLAYWRIGHT_DIR): downloaded once per machine. To bake
+# cache on the host ($CBOX_DATA_DIR/ms-playwright): downloaded once per machine. To bake
 # Chromium into the image instead, see the README ("Your own additions").
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 

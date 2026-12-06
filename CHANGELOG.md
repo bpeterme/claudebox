@@ -2,6 +2,21 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## 2026-12-06
+
+- **Rules for MCP servers, for every agent:** a warden resource can now limit an MCP server from `mcp.json` to certain tools, allow calls only with certain argument values (`require = events_create calendar=Work`), or ask you on the Mac before certain calls (`ask`) — no script needed. When plain rules are not enough, a check script of yours (the same format as a Claude Code hook) can decide; it lives in warden's own folder, out of every container's reach. `cbox warden tools <resource>` shows a server's tools and their arguments. The rules hold for Claude Code, opencode and Codex alike, and nothing in the container can get around them. See "MCP servers" under Credentials in the docs.
+- **MCP tokens move next to their server:** a remote server with a token is now listed in `mcp.json` with its URL, and the warden resource names it (`server = <name>`) instead of holding the URL. The old form keeps working until 2027-02-28; `cbox warden list` shows which resources to change.
+- **Codex:** add Codex to your image and Claude can ask OpenAI's Codex for a second opinion, such as a review of a change. Codex only reads and suggests; Claude applies. A free ChatGPT account is enough. See "Codex as Claude's helper" in the docs.
+- **opencode is no longer in claudebox's image.** To keep using `cbox oc`, add opencode to your own additions dockerfile: the new `dockerfile.example` has the line, next to Codex and Playwright, ready to uncomment. Then run `cbox rebuild`. `cbox help` shows `cbox oc` only when your image has opencode.
+- `cbox update` and the daily update now update every coding agent in the container, also one you installed there yourself.
+- **`cbox codex`** starts Codex instead of Claude Code (normal mode), once Codex is in your image. Codex's own sign-in works as on the Mac: the browser's return to `127.0.0.1:1455` reaches Codex in the container while a `cbox codex` session runs. Codex gets your MCP servers too (the Mac's and warden's), like Claude Code and opencode.
+- `CBOX_AGENT` set to an agent that is not in the container, not allowed in safe mode, or unknown now stops the start and says how to fix it (an unknown value used to start Claude Code silently). `cbox claude` starts Claude Code whatever `CBOX_AGENT` says.
+- A container first started with `cbox oc` now also has Claude Code's settings, so `cbox` works in it right away.
+- **One folder for everything:** each agent keeps its files in `~/.config/claudebox/` (`.claude`, `.opencode`, `.codex`), shared by all containers. opencode's login now survives `cbox reset`; its config moves from `~/.config/claudebox/.config/opencode` to `.opencode/config` by itself, the first time a container is created.
+- **Safety:** anything in cbox's folders that links into the folders of an agent installed on your Mac (`~/.claude`, `~/.codex`, `~/.config/opencode`), or to a file those link to as well, is now read-only in containers, so a container cannot change what your Mac runs or follows. cbox lists it after the container's first session.
+- **Your image additions** go in `~/.config/claudebox/image/dockerfile` (a link to your dotfiles copy works), instead of a folder named by `CBOX_BUILD_DIR`.
+- `CBOX_CLAUDE_DIR`, `CBOX_HOST_CONFIG_DIR`, `CBOX_SHARE_DIR`, `CBOX_PLAYWRIGHT_DIR`, `CBOX_MCP_CONFIG`, `CBOX_WARDEN_DIR` and `CBOX_BUILD_DIR` are going away: the folders are fixed (only `CBOX_DATA_DIR` still moves cbox's data). If your `cbox.env` sets one, it still works for now, and cbox says after each session what to move.
+
 ## 2026-12-05
 
 - **Warden:** when a secure connection to an API fails at the start (as with OpenRouter behind some networks), warden's retry falls back to the older, widely supported encryption setup and notes this in its log. Needs Python 3.15 on the host.

@@ -68,7 +68,13 @@ Start a session                (combine the words in any order)
   cbox                         Claude Code in this project's container
   cbox safe                    sandboxed: allowed hosts only, secret files hidden
   cbox shell                   a zsh shell instead of the agent
-  cbox oc                      opencode instead of Claude Code
+EOF
+      # Other agents only when the image has them (your additions dockerfile).
+      local _a
+      for _a in $(_cbox_agent_shown); do
+        printf '  %-29s%s\n' "cbox $(_cbox_agent_start_word "$_a")" "$(_cbox_agent_conf "$_a" title) instead of Claude Code"
+      done
+      cat <<'EOF'
   cbox safe shell              example: a zsh shell in a safe container
 
 Options for a start
@@ -106,6 +112,7 @@ warden — the container uses credentials without ever holding them
   cbox warden secret set <resource>   store a secret in the Keychain (Linux: keyring)
   cbox warden approve                 approve what this project's .cbox asks for
   cbox warden test <resource>         check a resource from the host
+  cbox warden tools <resource>        an MCP server's tools, and what the rules do
   cbox warden whatsapp pick <name>    choose the WhatsApp chats Claude may read
   cbox warden mail                    messages agents sent each other
   cbox warden mail show <thread>      one thread; -f follows new messages
@@ -158,7 +165,10 @@ _CBOX_CDOT_API=2
 _CBOX_FLUX_API=1
 
 # Source user config if present (~/.config/claudebox/cbox.env)
-_CBOX_ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/claudebox/cbox.env"
+# cbox's folder on this computer: cbox.env, mcp.json, and the folders the
+# container's agents keep (.claude, .opencode, .codex, …) and its ~/.config.
+_CBOX_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/claudebox"
+_CBOX_ENV_FILE="$_CBOX_CONFIG_DIR/cbox.env"
 # shellcheck source=/dev/null
 [[ -f "$_CBOX_ENV_FILE" ]] && . "$_CBOX_ENV_FILE"
 
@@ -167,11 +177,16 @@ CBOX_AGENT="${CBOX_AGENT:-claude}"
 CBOX_DATA_DIR="${CBOX_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/claudebox}"
 # The container's ~/.claude: a folder of its own, because Claude Code on the Mac
 # runs the hooks in ~/.claude/settings.json. Seeded from ~/.claude on first use.
-CBOX_CLAUDE_DIR="${CBOX_CLAUDE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/claudebox/.claude}"
 # The container's ~/.config (normal mode): a folder of its own, because the real
 # ~/.config holds config that runs on this Mac (cbox.env, mcp.json, git) and
 # tokens. CBOX_SHARE_CONFIG shares chosen folders of it read-only.
-CBOX_HOST_CONFIG_DIR="${CBOX_HOST_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/claudebox/.config}"
+# These and the folders below are fixed; only CBOX_DATA_DIR moves them all.
+# Compat, remove after 2027-01-31: a cbox.env that still sets one is
+# followed, with a note after the session (_cbox_old_path_note).
+_CBOX_OLD_PATH_VARS=$(grep -oE '^[[:space:]]*(export[[:space:]]+)?CBOX_(CLAUDE_DIR|HOST_CONFIG_DIR|SHARE_DIR|PLAYWRIGHT_DIR|MCP_CONFIG|WARDEN_DIR|BUILD_DIR)=' "$_CBOX_ENV_FILE" 2>/dev/null \
+  | grep -oE 'CBOX_[A-Z_]+' | sort -u | tr '\n' ' ') || true
+CBOX_CLAUDE_DIR="${CBOX_CLAUDE_DIR:-$_CBOX_CONFIG_DIR/.claude}"
+CBOX_HOST_CONFIG_DIR="${CBOX_HOST_CONFIG_DIR:-$_CBOX_CONFIG_DIR/.config}"
 CBOX_SHARE_DIR="${CBOX_SHARE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/claudebox/share}"
 # Playwright browser cache, mounted over the image's /opt/ms-playwright. Lives in
 # CBOX_DATA_DIR, not CBOX_SHARE_DIR: the share dir is wiped when the last cbox
@@ -179,7 +194,7 @@ CBOX_SHARE_DIR="${CBOX_SHARE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/claudebox/shar
 # re-download.
 CBOX_PLAYWRIGHT_DIR="${CBOX_PLAYWRIGHT_DIR:-$CBOX_DATA_DIR/ms-playwright}"
 # Host MCP servers relayed into the container (see "MCP relay" below)
-CBOX_MCP_CONFIG="${CBOX_MCP_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/claudebox/mcp.json}"
+CBOX_MCP_CONFIG="${CBOX_MCP_CONFIG:-$_CBOX_CONFIG_DIR/mcp.json}"
 _CBOX_MCP_RELAY="/home/claude/.local/bin/cbox-mcp-relay"
 _CBOX_MCP_SLOTS=2
 # Below Claude Code's 30s MCP connect timeout, so the hint lands before it gives up
@@ -274,7 +289,9 @@ if [[ ! -f "$_CBOX_OWN_BUILD_DIR/dockerfile" ]]; then
   [[ -f "$_cbox_share/dockerfile" ]] && _CBOX_OWN_BUILD_DIR="$_cbox_share"
   unset _cbox_share
 fi
-_CBOX_BUILD_DIR="${CBOX_BUILD_DIR:-$_CBOX_OWN_BUILD_DIR}"
+# Your additions to the image: ~/.config/claudebox/image/dockerfile (a folder of
+# its own: it is the build context, and the folder above holds your logins).
+_CBOX_BUILD_DIR="${CBOX_BUILD_DIR:-$_CBOX_CONFIG_DIR/image}"
 [[ -f "$_CBOX_BUILD_DIR/dockerfile" || -f "$_CBOX_BUILD_DIR/Dockerfile" ]] || _CBOX_BUILD_DIR="$_CBOX_OWN_BUILD_DIR"
 _CBOX_VERSION="dev"
 if [[ "$_CBOX_VERSION" == "dev" ]]; then
@@ -424,8 +441,9 @@ _cbox_busy_end() {
   _cbox_spin_stop
 }
 
-_cbox_agent_bin() { [[ "${CBOX_AGENT:-claude}" == "opencode" ]] && echo "opencode" || echo "claude"; }
-_cbox_agent_pkg() { [[ "${CBOX_AGENT:-claude}" == "opencode" ]] && echo "opencode-ai" || echo "@anthropic-ai/claude-code"; }
+# The agent of this session: CBOX_AGENT (an agent's name or alias, see
+# agents/), else claude.
+_cbox_agent_bin() { _cbox_agent_word "${CBOX_AGENT:-claude}" || echo claude; }
 
 _cbox_name() {
   local name
@@ -680,9 +698,9 @@ _cbox_update_args() {
 _cbox_maybe_update() {
   local name="$1" mode="${2:-normal}"
 
-  local agent_bin agent_pkg
+  local agent_bin pkgs
   agent_bin=$(_cbox_agent_bin)
-  agent_pkg=$(_cbox_agent_pkg)
+  read -ra pkgs <<<"$(_cbox_agent_pkgs)"
 
   local stamp
   stamp="${TMPDIR:-/tmp}/.cbox-update-${agent_bin}-$(date +%Y-%m-%d)"
@@ -695,10 +713,10 @@ _cbox_maybe_update() {
     _cbox_log "Updating ${agent_bin}..."
     if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
       $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
-        npm update -g --no-fund "$agent_pkg"
+        npm update -g --no-fund "${pkgs[@]}"
     else
       $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
-        npm update -g --no-fund "$agent_pkg" >/dev/null 2>&1
+        npm update -g --no-fund "${pkgs[@]}" >/dev/null 2>&1
     fi
     touch "$stamp"
   fi
@@ -725,9 +743,9 @@ _cbox_force_update() {
     fi
   fi
 
-  local agent_bin agent_pkg
+  local agent_bin pkgs
   agent_bin=$(_cbox_agent_bin)
-  agent_pkg=$(_cbox_agent_pkg)
+  read -ra pkgs <<<"$(_cbox_agent_pkgs)"
 
   local mode had_tunnel=0
   mode=$(_cbox_mode "$name")
@@ -741,7 +759,7 @@ _cbox_force_update() {
   _cbox_step "Updating ${agent_bin}..."
 
   $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
-    npm update -g --no-fund "$agent_pkg"
+    npm update -g --no-fund "${pkgs[@]}"
   # A tunnel started just for this goes again; a session's stays.
   (( had_tunnel )) || _cbox_tunnel_stop "$name"
   _cbox_busy_end
@@ -1083,7 +1101,359 @@ _cbox_awake_stop() {
 # Host-side logic: claude.json generation, the relay supervisor, `cbox mcp`.
 # Emitted by a function (not stored in a variable) so the heredoc parses the
 # same in bash 3.2 and zsh. Run as: python3 -c "$(_cbox_mcp_py)" <command> ...
+# Warden's rules for MCP servers (docs/plans/mcp-rules.md): which tools, and
+# which calls need a check (a guard command, in Claude Code's hook format) or
+# a question on the Mac. Shared by the relay (the Mac's servers) and warden's
+# broker (remote servers): both scripts start with this part. Anything that
+# cannot be checked denies.
+_cbox_mcp_rules_py() {
+  cat <<'PYEOF'
+import configparser as _cp, json as _json, os as _os, re as _re, shlex as _shlex, subprocess as _sp, sys as _sys, threading as _th
+from fnmatch import fnmatchcase as _fnmatch
+
+MCP_SERVER_RE = _re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+MCP_TOOL_PATTERN_RE = _re.compile(r"^[A-Za-z0-9_.*?-]{1,128}$")
+MCP_GUARD_SECONDS = int(_os.environ.get("CBOX_MCP_GUARD_SECONDS", "20"))
+MCP_ASK_SECONDS = int(_os.environ.get("CBOX_MCP_ASK_SECONDS", "60"))
+MCP_ARG_RE = _re.compile(r"^[A-Za-z0-9_-]{1,64}(\.[A-Za-z0-9_-]{1,64}){0,7}$")
+MCP_GUARD_FILE_RE = _re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+MCP_RULE_KEYS = ("tools", "require", "guard", "ask")
+MCP_GUARDS_DIR = ""  # warden's guards folder, for messages (set by warden)
+_mcp_one_dialog = _th.Lock()
+_MCP_MISSING = object()
+
+
+def mcp_patterns(text):
+    """Tool name patterns, separated by spaces or '|'."""
+    return [p for p in _re.split(r"[\s|]+", text.strip()) if p]
+
+
+def mcp_rule_tools(r):
+    """("allow" | "deny", patterns) of a rule's tools = line, or None."""
+    words = r.get("tools", "").split(None, 1)
+    if not words:
+        return None
+    return words[0], mcp_patterns(words[1] if len(words) > 1 else "")
+
+
+def mcp_rule_guard(r):
+    """(patterns, file name) of a rule's guard = line, or None."""
+    words = r.get("guard", "").strip().split(None, 1)
+    if len(words) < 2:
+        return None
+    return mcp_patterns(words[0]), words[1].strip()
+
+
+def mcp_rule_requires(r):
+    """[(tool patterns, [(argument, [patterns])])] of a rule's require = lines
+    (one per line). Raises ValueError for a line that is not valid."""
+    out = []
+    for line in r.get("require", "").splitlines():
+        if not line.strip():
+            continue
+        words = _shlex.split(line)
+        if len(words) < 2 or "=" in words[0]:
+            raise ValueError("require must be '<tools> <argument>=<value> …', e.g. require = events_create calendar=Work")
+        pairs = []
+        for w in words[1:]:
+            arg, eq, val = w.partition("=")
+            if not eq or not MCP_ARG_RE.match(arg) or not val:
+                raise ValueError(f"require: '{w}' is not <argument>=<value> (nested arguments: options.calendar=Work)")
+            pairs.append((arg, [v for v in val.split("|") if v]))
+        out.append((mcp_patterns(words[0]), pairs))
+    return out
+
+
+def mcp_rule_ask(r):
+    return mcp_patterns(r.get("ask", ""))
+
+
+def mcp_guards_hint():
+    return f" ({MCP_GUARDS_DIR})" if MCP_GUARDS_DIR else ""
+
+
+def mcp_rule_problem(r):
+    """Why a resource's tools/guard lines are not valid, or None."""
+    if r.get("tools", "").strip():
+        kind, pats = mcp_rule_tools(r)
+        if kind not in ("allow", "deny") or not pats:
+            return "tools must be 'allow <patterns>' or 'deny <patterns>', e.g. tools = deny *_delete"
+        bad = [p for p in pats if not MCP_TOOL_PATTERN_RE.match(p)]
+        if bad:
+            return f"tools pattern '{bad[0]}' may only contain letters, digits, '_', '.', '-', '*' and '?'"
+    if "guard" in r:
+        g = mcp_rule_guard(r)
+        if not g or not g[0]:
+            return "guard must be '<tools> <file>', e.g. guard = events_create|events_delete check-event.py"
+        bad = [p for p in g[0] if not MCP_TOOL_PATTERN_RE.match(p)]
+        if bad:
+            return f"guard pattern '{bad[0]}' may only contain letters, digits, '_', '.', '-', '*' and '?'"
+        if not MCP_GUARD_FILE_RE.match(g[1]):
+            return (f"guard takes the name of a file in warden's guards folder{mcp_guards_hint()}, "
+                    f"not a path or a command: put the script there and write guard = {r['guard'].split()[0]} <its name>")
+    try:
+        requires = mcp_rule_requires(r)
+    except ValueError as e:
+        return str(e)
+    for pats, _ in requires:
+        bad = [p for p in pats if not MCP_TOOL_PATTERN_RE.match(p)]
+        if bad:
+            return f"require pattern '{bad[0]}' may only contain letters, digits, '_', '.', '-', '*' and '?'"
+    if "ask" in r:
+        pats = mcp_rule_ask(r)
+        if not pats:
+            return "ask must name tools, e.g. ask = events_update events_delete"
+        bad = [p for p in pats if not MCP_TOOL_PATTERN_RE.match(p)]
+        if bad:
+            return f"ask pattern '{bad[0]}' may only contain letters, digits, '_', '.', '-', '*' and '?'"
+    return None
+
+
+# Rules that allow nothing: for a resource whose rules are broken.
+MCP_NOTHING = {"tools": "allow -"}
+
+
+def mcp_rule_servers(resources_path):
+    """{server: (resource name, resource)} for the type = mcp resources that
+    name an mcp.json server. Read by the relay itself, so a server with rules
+    is never served without them, whatever a session file says. Broken rules
+    allow nothing."""
+    cp = _cp.ConfigParser(interpolation=None, inline_comment_prefixes=("#",))
+    try:
+        cp.read(resources_path)
+    except _cp.Error:
+        return {"*": ("?", MCP_NOTHING)}  # unreadable: every server counts as ruled, and allows nothing
+    out = {}
+    for name in cp.sections():
+        r = dict(cp[name])
+        server = r.get("server", "")
+        if r.get("type") != "mcp" or not server:
+            continue
+        out.setdefault(server, (name, MCP_NOTHING if mcp_rule_problem(r) else r))
+    return out
+
+
+def mcp_tool_allowed(r, tool):
+    t = mcp_rule_tools(r)
+    if not t:
+        return True
+    kind, pats = t
+    hit = any(_fnmatch(tool, p) for p in pats)
+    return hit if kind == "allow" else not hit
+
+
+def mcp_filter_tools(r, message):
+    """A tools/list answer without the tools the rules deny."""
+    try:
+        tools = message["result"]["tools"]
+        message["result"]["tools"] = [t for t in tools if mcp_tool_allowed(r, str(t.get("name", "")))]
+    except (KeyError, TypeError, AttributeError):
+        pass
+    return message
+
+
+def mcp_arg(args, dotted):
+    v = args
+    for part in dotted.split("."):
+        if not isinstance(v, dict) or part not in v:
+            return _MCP_MISSING
+        v = v[part]
+    return v
+
+
+def mcp_value_matches(v, pats):
+    """A call's argument value against require patterns. Missing, null, an
+    object or an empty list never match; every item of a list must; a value
+    with a '..' path segment matches only a pattern equal to it."""
+    if v is _MCP_MISSING or v is None or isinstance(v, dict):
+        return False
+    if isinstance(v, list):
+        return bool(v) and all(not isinstance(x, list) and mcp_value_matches(x, pats) for x in v)
+    text = ("true" if v else "false") if isinstance(v, bool) else v if isinstance(v, str) else _json.dumps(v)
+    dotdot = ".." in _re.split(r"[/\\]", text)
+    return any(text == p or (not dotdot and _fnmatch(text, p)) for p in pats)
+
+
+def mcp_require_problem(r, tool, args):
+    """Why a call breaks a require line, or None."""
+    for pats, pairs in mcp_rule_requires(r):
+        if not any(_fnmatch(tool, p) for p in pats):
+            continue
+        for arg, want in pairs:
+            v = mcp_arg(args, arg)
+            if not mcp_value_matches(v, want):
+                got = "nothing" if v is _MCP_MISSING else _json.dumps(v, ensure_ascii=False)[:80]
+                return f"'{tool}' needs {arg} = {' or '.join(want)} (got: {got})"
+    return None
+
+
+def mcp_args_text(args):
+    """A call's arguments, short enough for the dialog."""
+    if not isinstance(args, dict) or not args:
+        return "(no arguments)"
+    text = "\n".join(f"{k}: {_json.dumps(v, ensure_ascii=False)}" for k, v in args.items())
+    return text if len(text) <= 400 else text[:400] + " …"
+
+
+def mcp_guard_argv(guards, name):
+    """(argv, None) to run guard file `name` from the guards folder, or
+    (None, why not). Only a file really inside the folder, owned by this user
+    and writable by nobody else, runs."""
+    if not guards:
+        return None, "warden's guards folder is not known here"
+    if not MCP_GUARD_FILE_RE.match(name or ""):
+        return None, f"guard '{name}' is not a file name"
+    folder = _os.path.realpath(guards)
+    path = _os.path.realpath(_os.path.join(guards, name))
+    if not path.startswith(folder + _os.sep):
+        return None, f"guard '{name}' points outside {guards}: copy the file itself there"
+    try:
+        st = _os.stat(path)
+    except OSError:
+        return None, f"guard '{name}' is not in {guards}"
+    if st.st_uid != _os.getuid() or st.st_mode & 0o022:
+        return None, f"guard '{name}' may be changed by others: chmod go-w {path}"
+    if name.endswith(".py"):
+        return ["python3", "-I", path], None
+    if name.endswith(".sh"):
+        return ["/bin/sh", path], None
+    if not _os.access(path, _os.X_OK):
+        return None, f"guard '{name}' is not executable: chmod +x {path} (or name it .py or .sh)"
+    return [path], None
+
+
+MCP_DIALOG_SCRIPT = """on run argv
+activate
+set r to display dialog ("Container:  " & item 1 of argv & return & "Project:  " & item 2 of argv & return & "MCP server:  " & item 3 of argv & return & "Tool:  " & item 4 of argv & return & return & item 5 of argv) with title "cbox: an agent wants to use a tool" buttons {"Deny", "Allow"} default button "Deny" cancel button "Deny" giving up after (item 6 of argv as integer) with icon caution
+if gave up of r then return "Deny"
+return button returned of r
+end run"""
+
+
+def mcp_dialog_cmd(ctx, server, tool, reason):
+    custom = _os.environ.get("CBOX_MCP_DIALOG", "")  # tests: a command that prints the answer
+    if custom:
+        return [custom, ctx.get("box", "?"), server, tool, reason]
+    if _sys.platform != "darwin":
+        return None
+    return ["osascript", "-e", MCP_DIALOG_SCRIPT, ctx.get("box", "?"), ctx.get("project", "?"),
+            server, tool, reason[:500], str(MCP_ASK_SECONDS)]
+
+
+def mcp_ask(ctx, server, tool, reason):
+    """The user's answer on the Mac (a window this host process opens, which
+    nothing in the container can raise or answer): True only for Allow."""
+    cmd = mcp_dialog_cmd(ctx, server, tool, reason)
+    if not cmd:
+        return False
+    with _mcp_one_dialog:
+        try:
+            r = _sp.run(cmd, capture_output=True, text=True, timeout=MCP_ASK_SECONDS + 30)
+        except (OSError, _sp.TimeoutExpired):
+            return False
+    return r.returncode == 0 and r.stdout.strip().lower() == "allow"
+
+
+def mcp_run_guard(r, server, tool, args, ctx):
+    """("allow" | "deny" | "ask", reason) from the guard file, in Claude
+    Code's PreToolUse format. Exit 2 denies (reason on stderr); exit 0 without
+    a decision allows; anything else denies."""
+    argv, why = mcp_guard_argv(ctx.get("guards", ""), mcp_rule_guard(r)[1])
+    if not argv:
+        return "deny", why
+    payload = {"hook_event_name": "PreToolUse", "tool_name": f"mcp__{server}__{tool}",
+               "tool_input": args if isinstance(args, dict) else {},
+               "cbox": {"container": ctx.get("box", ""), "project": ctx.get("project", ""),
+                        "server": server, "resource": ctx.get("resource", "")}}
+    env = dict(_os.environ)
+    env.pop("CBOX_MCP_CONNECT", None)
+    if ctx.get("connect"):
+        env["CBOX_MCP_CONNECT"] = _shlex.join(ctx["connect"])
+    try:
+        p = _sp.run(argv, input=_json.dumps(payload), capture_output=True,
+                    text=True, timeout=MCP_GUARD_SECONDS, env=env, cwd=_os.path.expanduser("~"))
+    except _sp.TimeoutExpired:
+        return "deny", f"the guard did not answer within {MCP_GUARD_SECONDS}s"
+    except OSError as e:
+        return "deny", f"the guard could not run: {e}"
+    if p.returncode == 2:
+        return "deny", p.stderr.strip()[:500] or "denied by the guard"
+    if p.returncode != 0:
+        return "deny", f"the guard failed (exit {p.returncode}): {p.stderr.strip()[:300]}"
+    out = p.stdout.strip()
+    if not out:
+        return "allow", ""
+    try:
+        h = _json.loads(out).get("hookSpecificOutput") or {}
+    except (ValueError, AttributeError):
+        return "deny", "the guard's answer is not JSON"
+    decision = h.get("permissionDecision", "allow")
+    reason = str(h.get("permissionDecisionReason", ""))[:500]
+    if decision not in ("allow", "deny", "ask"):
+        return "deny", f"the guard answered '{decision}'"
+    return decision, reason
+
+
+def mcp_decide(r, server, tool, args, ctx):
+    """(allowed, reason) for one tools/call: tools, then require, then the
+    guard, then ask. The first denial ends the check."""
+    where = f"warden resource '{ctx.get('resource', '?')}'"
+    args = args if isinstance(args, dict) else {}
+    if not mcp_tool_allowed(r, tool):
+        return False, f"'{tool}' is not allowed for {server} ({where})."
+    problem = mcp_require_problem(r, tool, args)
+    if problem:
+        return False, f"{problem} ({where})."
+    decision, reason = "allow", ""
+    g = mcp_rule_guard(r)
+    if g and any(_fnmatch(tool, p) for p in g[0]):
+        decision, reason = mcp_run_guard(r, server, tool, args, ctx)
+        if decision == "deny":
+            return False, f"{reason or 'Denied'} ({where})"
+    if decision == "ask" or any(_fnmatch(tool, p) for p in mcp_rule_ask(r)):
+        question = (reason or f"{where} asks you about this call.") + "\n\n" + mcp_args_text(args)
+        if mcp_ask(ctx, server, tool, question):
+            return True, ""
+        return False, (reason + " " if reason else "") + "Denied on the Mac, or no answer."
+    return True, reason
+
+
+def mcp_denied(msg_id, text):
+    """A tool result that tells the agent why: every agent shows it like any
+    failed tool call."""
+    return {"jsonrpc": "2.0", "id": msg_id,
+            "result": {"content": [{"type": "text", "text": f"Blocked by cbox: {text}"}], "isError": True}}
+
+
+def mcp_check_request(r, server, msg, ctx):
+    """None when the message may pass, else the answer to send back instead."""
+    if not isinstance(msg, dict) or msg.get("method") != "tools/call" or "id" not in msg:
+        return None
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+    ok, reason = mcp_decide(r, server, str(params.get("name", "")), params.get("arguments") or {}, ctx)
+    return None if ok else mcp_denied(msg["id"], reason)
+
+
+def mcp_check_messages(r, server, msg, ctx):
+    """For one JSON-RPC message (or batch) from an agent: (answer, list_ids).
+    answer is None when it may go to the server, else what to send back
+    instead; a batch with one denied call is answered whole. list_ids: the
+    ids of its tools/list requests, whose answers lose the denied tools."""
+    msgs = msg if isinstance(msg, list) else [msg]
+    list_ids = [m.get("id") for m in msgs if isinstance(m, dict) and m.get("method") == "tools/list"]
+    replies = [mcp_check_request(r, server, m, ctx) for m in msgs]
+    if not any(replies):
+        return None, list_ids
+    if not isinstance(msg, list):
+        return replies[0], []
+    first = next(x for x in replies if x)["result"]["content"][0]["text"]
+    return [x or mcp_denied(m.get("id"), first.replace("Blocked by cbox: ", "", 1))
+            for m, x in zip(msgs, replies) if isinstance(m, dict) and "id" in m], []
+PYEOF
+}
+
 _cbox_mcp_py() {
+  _cbox_mcp_rules_py
   cat <<'PYEOF'
 import base64, json, os, re, select, shutil, signal, subprocess, sys, threading, time
 from urllib.parse import urlsplit
@@ -1130,6 +1500,18 @@ def relay_servers(path, extra=""):
     if extra:
         servers.update(load_servers(extra, warn=False))
     return {n: c for n, c in servers.items() if NAME_RE.match(n) and kind(c) == "stdio"}
+
+
+def warden_mcp_map(warden):
+    """Warden's MCP servers for this container: {name: url} for its own;
+    {name: {"url": u}} for an mcp.json server it routes (token or rules);
+    {name: None} for a server the relay runs; {name: False} for an mcp.json
+    server whose resource this container has no grant for (left out)."""
+    try:
+        m = json.loads(warden or "{}")
+    except ValueError:
+        return {}
+    return m if isinstance(m, dict) else {}
 
 
 def is_macos_path(cmd):
@@ -1179,8 +1561,11 @@ def cmd_claude_json(project_file, name, config, managed_file, relay, mode, warde
 
     managed_now = []
     if mode != "safe":
+        wmap = warden_mcp_map(warden)
         for sname, cfg in load_servers(config).items():
             k = kind(cfg)
+            if sname in wmap and (wmap[sname] is False or isinstance(wmap[sname], dict)):
+                continue  # warden's: below
             if not NAME_RE.match(sname):
                 print(f"⚠  MCP server '{sname}': name may only contain letters, digits, '.', '_' and '-' — skipped")
             elif k == "stdio":
@@ -1199,10 +1584,14 @@ def cmd_claude_json(project_file, name, config, managed_file, relay, mode, warde
 
         # Remote servers whose token warden keeps: the container gets a warden URL.
         # No URL: a host server of warden's, which the relay runs.
-        for sname, url in json.loads(warden or "{}").items():
-            if sname in managed_now:
+        for sname, url in wmap.items():
+            if url is False:
+                continue
+            if isinstance(url, dict):
+                url = url.get("url")
+            elif sname in managed_now:
                 print(f"ℹ  MCP server '{sname}' is both in {config} and a warden resource — using warden's")
-            else:
+            if sname not in managed_now:
                 managed_now.append(sname)
             servers[sname] = ({"type": "http", "url": url} if url else
                               {"type": "stdio", "command": relay, "args": ["connect", sname]})
@@ -1228,9 +1617,10 @@ def cmd_opencode_config(config, relay, warden_mcp="", warden_providers=""):
     """Prints opencode's view of the same servers (and warden's providers) as an
     extra config file, or nothing when there is none."""
     mcp = {}
+    wmap = warden_mcp_map(warden_mcp)
     for sname, cfg in load_servers(config).items():
         k = kind(cfg)
-        if not NAME_RE.match(sname):
+        if not NAME_RE.match(sname) or wmap.get(sname) is False or isinstance(wmap.get(sname), dict):
             continue
         if k == "stdio":
             mcp[sname] = {"type": "local", "command": [relay, "connect", sname]}
@@ -1240,7 +1630,10 @@ def cmd_opencode_config(config, relay, warden_mcp="", warden_providers=""):
                 mcp[sname]["headers"] = cfg["headers"]
                 print(f"⚠  MCP server '{sname}': its headers are readable inside the container. "
                       "Keep a token on the host instead: a warden resource with type = mcp", file=sys.stderr)
-    for sname, url in json.loads(warden_mcp or "{}").items():
+    for sname, url in wmap.items():
+        if url is False:
+            continue
+        url = url.get("url") if isinstance(url, dict) else url
         mcp[sname] = {"type": "remote", "url": url} if url else {"type": "local", "command": [relay, "connect", sname]}
     out = {"mcp": mcp} if mcp else {}
     providers = json.loads(warden_providers or "{}")
@@ -1248,6 +1641,45 @@ def cmd_opencode_config(config, relay, warden_mcp="", warden_providers=""):
         out["provider"] = providers
     if out:
         print(json.dumps(dict({"$schema": "https://opencode.ai/config.json"}, **out)))
+
+
+# --- codex-config ------------------------------------------------------------
+
+def cmd_codex_config(config, relay, warden_mcp=""):
+    """Prints Codex's view of the same servers as command-line overrides, one
+    argument per line (-c, then mcp_servers.<name>={...}), or nothing. The
+    user's own ~/.codex/config.toml stays untouched; its servers stay too."""
+    def toml(v):
+        if isinstance(v, dict):
+            return "{" + ", ".join(f"{json.dumps(k)} = {toml(x)}" for k, x in v.items()) + "}"
+        if isinstance(v, list):
+            return "[" + ", ".join(toml(x) for x in v) + "]"
+        return json.dumps(str(v))
+    mcp = {}
+    wmap = warden_mcp_map(warden_mcp)
+    for sname, cfg in load_servers(config).items():
+        k = kind(cfg)
+        if not NAME_RE.match(sname) or wmap.get(sname) is False or isinstance(wmap.get(sname), dict):
+            continue
+        if k == "stdio":
+            mcp[sname] = {"command": relay, "args": ["connect", sname]}
+        elif k == "remote":
+            mcp[sname] = {"url": cfg["url"]}
+            if isinstance(cfg.get("headers"), dict):
+                mcp[sname]["http_headers"] = cfg["headers"]
+                print(f"⚠  MCP server '{sname}': its headers are readable inside the container. "
+                      "Keep a token on the host instead: a warden resource with type = mcp", file=sys.stderr)
+    for sname, url in wmap.items():
+        if url is False:
+            continue
+        url = url.get("url") if isinstance(url, dict) else url
+        mcp[sname] = {"url": url} if url else {"command": relay, "args": ["connect", sname]}
+    for sname, cfg in mcp.items():
+        if "." in sname:
+            print(f"ℹ  MCP server '{sname}': Codex cannot use a name with a '.' — skipped", file=sys.stderr)
+            continue
+        print("-c")
+        print(f"mcp_servers.{sname}={toml(cfg)}")
 
 
 # --- supervise --------------------------------------------------------------
@@ -1328,9 +1760,109 @@ def server_env(cfg, box, folder, allowed, ident):
     return env
 
 
-def serve(sname, cfg, ex, hint_after, env):
+def relay_rules(extra, sname):
+    """Warden's rules for server sname in this container: None (no rules);
+    ("refuse", why); or ("rules", resource name, rules, project).
+    The rules themselves come only from the session file warden wrote after
+    its checks (a resources file a container could reach is never used, so
+    no container can plant a guard command). Which servers have rules is also
+    read from the resources file, so none of them is ever served without."""
+    if not extra:
+        return None
+    try:
+        with open(os.path.splitext(extra)[0] + ".rules") as f:
+            grants = json.load(f)
+        granted = grants.get("granted") or {}
+    except (OSError, ValueError, AttributeError):
+        grants, granted = {}, {}
+    entry = granted.get(sname) if isinstance(granted, dict) else None
+    warden_dir = os.path.dirname(os.path.dirname(extra))
+    if isinstance(entry, dict) and entry.get("resource"):
+        # Guard files only from warden's own folder, next to its sessions.
+        rules = MCP_NOTHING if mcp_rule_problem(entry) else dict(entry, guards=os.path.join(warden_dir, "guards"))
+        return ("rules", str(entry["resource"]), rules, str(grants.get("project", "")))
+    ruled = mcp_rule_servers(os.path.join(warden_dir, "resources"))
+    hit = ruled.get(sname) or ruled.get("*")
+    if hit:
+        return ("refuse", f"warden resource '{hit[0]}' is not granted to this container")
+    return None
+
+
+def pump_lines(src, on_line, on_eof):
+    """Calls on_line for each newline-terminated line from src (bytes, without
+    the newline), then on_eof."""
+    buf = b""
+    try:
+        while True:
+            data = os.read(src.fileno(), 65536)
+            if not data:
+                break
+            buf += data
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                on_line(line)
+    except (OSError, ValueError):
+        pass
+    finally:
+        if buf.strip():
+            on_line(buf)
+        on_eof()
+
+
+class RuledPipes:
+    """Both directions of one connection, line by line: calls the rules deny
+    are answered here and never reach the server; tools/list answers lose the
+    denied tools. Writes to the client are whole lines, under one lock."""
+
+    def __init__(self, sname, rules, ex, srv, answered, connect):
+        _, self.resource, self.r, project = rules
+        self.sname, self.ex, self.srv, self.answered = sname, ex, srv, answered
+        self.ctx = {"box": "", "project": project, "resource": self.resource, "connect": connect,
+                    "guards": self.r.get("guards", "")}
+        self.lock = threading.Lock()
+        self.list_ids = set()
+
+    def to_client(self, data):
+        with self.lock:
+            try:
+                os.write(self.ex.stdin.fileno(), data + b"\n")
+            except (OSError, ValueError):
+                pass
+
+    def from_client(self, line):
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            msg = None
+        if msg is not None:
+            answer, list_ids = mcp_check_messages(self.r, self.sname, msg, self.ctx)
+            if answer is not None:
+                log(f"{self.sname}: blocked by warden resource '{self.resource}'")
+                return self.to_client(json.dumps(answer).encode())
+            self.list_ids.update(json.dumps(i) for i in list_ids)
+        try:
+            os.write(self.srv.stdin.fileno(), line + b"\n")
+        except (OSError, ValueError):
+            pass
+
+    def from_server(self, line):
+        self.answered.set()
+        if self.list_ids:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                msg = None
+            key = json.dumps(msg.get("id")) if isinstance(msg, dict) else None
+            if key in self.list_ids:
+                self.list_ids.discard(key)
+                line = json.dumps(mcp_filter_tools(self.r, msg)).encode()
+        self.to_client(line)
+
+
+def serve(sname, cfg, ex, hint_after, env, rules=None):
     """One client connection. Ends — and takes the server with it — as soon as
-    either the exec process (the client's side) or the server exits."""
+    either the exec process (the client's side) or the server exits. With
+    warden's rules, every call passes them first."""
     argv = [os.path.expanduser(str(cfg["command"]))] + [str(a) for a in (cfg.get("args") or [])]
     try:
         srv = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -1343,8 +1875,16 @@ def serve(sname, cfg, ex, hint_after, env):
         return
     log(f"{sname}: client connected — server started (pid {srv.pid})")
     answered = threading.Event()
-    up = threading.Thread(target=pump, args=(ex.stdout, srv.stdin), daemon=True)
-    down = threading.Thread(target=pump, args=(srv.stdout, ex.stdin, answered), daemon=True)
+    if rules:
+        pipes = RuledPipes(sname, rules, ex, srv, answered, argv)
+        pipes.ctx["box"] = env.get("CBOX_CONTAINER", "")
+        up = threading.Thread(target=pump_lines, daemon=True,
+                              args=(ex.stdout, pipes.from_client, lambda: close(srv.stdin)))
+        down = threading.Thread(target=pump_lines, daemon=True,
+                                args=(srv.stdout, pipes.from_server, lambda: close(ex.stdin)))
+    else:
+        up = threading.Thread(target=pump, args=(ex.stdout, srv.stdin), daemon=True)
+        down = threading.Thread(target=pump, args=(srv.stdout, ex.stdin, answered), daemon=True)
     up.start()
     down.start()
 
@@ -1428,8 +1968,14 @@ def slot(stop, runtime, box, config, extra, relay, sname, hint_after, folder, al
             stop.wait(min(30, 2 ** min(fails, 5)))
             continue
         fails = 0
+        rules = relay_rules(extra, sname)
+        if rules and rules[0] == "refuse":
+            log(f"{sname}: refused — {rules[1]}", warn=True)
+            close(ex.stdin)
+            finish(ex, grace=1)
+            continue
         env = server_env(cfg, box, folder, allowed, session_env(line, allowed))
-        threading.Thread(target=serve, args=(sname, cfg, ex, hint_after, env), daemon=True).start()
+        threading.Thread(target=serve, args=(sname, cfg, ex, hint_after, env, rules), daemon=True).start()
 
 
 def cmd_supervise(runtime, box, config, relay, slots, hint_after, pidfile, extra="", folder="",
@@ -1523,10 +2069,11 @@ def recent_problems(logfile):
     return problems
 
 
-def cmd_list(config, logfile=""):
+def cmd_list(config, logfile="", resources=""):
     shown_config = shown(config)
     problems = recent_problems(logfile) if logfile else {}
     servers = load_servers(config)
+    ruled = mcp_rule_servers(resources) if resources and os.path.exists(resources) else {}
     if not servers:
         print(f"No host MCP servers configured ({shown_config}).")
         print("  Import from Claude Desktop / Claude Code:  cbox mcp import")
@@ -1549,11 +2096,16 @@ def cmd_list(config, logfile=""):
             mark, label = "✘", "localhost URL, not supported"
         else:
             mark, label = "✘", "needs \"command\" or \"url\""
-        print(f"  {mark} {sname.ljust(width)}  {label}  {describe(cfg)}")
+        rule = ruled.get(sname)
+        print(f"  {mark} {sname.ljust(width)}  {label}  {describe(cfg)}"
+              + (f"  [warden: {rule[0]}]" if rule else ""))
         if label == "not found":
             print(f"      ⚠ no such command on this machine — fix its path in {shown_config}")
         for problem in problems.get(sname, [])[-2:]:
             print(f"      ⚠ {problem}")
+    for sname, (res, _) in sorted(ruled.items()):
+        if sname != "*" and sname not in servers:
+            print(f"  ⚠ warden resource '{res}' names {sname}, which is not here: its rules apply to nothing")
 
 
 # --- import -----------------------------------------------------------------
@@ -1659,6 +2211,7 @@ def cmd_legacy_cleanup(portmap_file, native_index):
 COMMANDS = {
     "claude-json": cmd_claude_json,
     "opencode-config": cmd_opencode_config,
+    "codex-config": cmd_codex_config,
     "supervise": cmd_supervise,
     "has-relay-servers": cmd_has_relay_servers,
     "list": cmd_list,
@@ -1951,7 +2504,8 @@ _cbox_mcp_relay_stop() {
 
 _cbox_mcp_status() {
   local name="$1"
-  python3 -c "$(_cbox_mcp_py)" list "$CBOX_MCP_CONFIG" "$CBOX_DATA_DIR/.mcp-relay-$name.log"
+  python3 -c "$(_cbox_mcp_py)" list "$CBOX_MCP_CONFIG" "$CBOX_DATA_DIR/.mcp-relay-$name.log" \
+    "$CBOX_WARDEN_DIR/resources"
   python3 -c "$(_cbox_mcp_py)" has-relay-servers "$CBOX_MCP_CONFIG" || return 0
   local pid log
   log=$(_cbox_shown "$CBOX_DATA_DIR/.mcp-relay-$name.log")
@@ -4069,11 +4623,12 @@ _cbox_mail_clear() {
 # Host-side logic: session grants, the broker, `cbox warden`.
 # Run as: _cbox_warden_python <command> ...
 _cbox_warden_py() {
+  _cbox_mcp_rules_py
   _cbox_tunnel_mux_py
   _cbox_whatsapp_py
   _cbox_mail_py
   cat <<'PYEOF'
-import base64, configparser, datetime, hashlib, hmac, http.client, http.server, ipaddress, json, os, re, secrets, shutil, signal, socket, socketserver, ssl, struct, subprocess, sys, threading, time
+import base64, configparser, datetime, hashlib, hmac, http.client, http.server, ipaddress, json, os, re, secrets, select, shutil, signal, socket, socketserver, ssl, struct, subprocess, sys, threading, time
 from fnmatch import fnmatchcase
 from urllib.parse import urlsplit, unquote, parse_qsl, quote, urlencode
 
@@ -4129,11 +4684,19 @@ TEMPLATE = """\
 # availability = global                  # the container gets an ssh agent, never the key file
 #
 # [linear]
-# type         = mcp                     # a remote MCP server that takes an API key or token
-# url          = https://mcp.linear.app/mcp
+# type         = mcp                     # the token of a server in mcp.json ("linear": {"url": "…"})
+# server       = linear                  # its name in mcp.json
 # auth         = bearer                  # bearer | basic | header:<Name> | query:<param>
 # secret       = cbox.warden.linear      # set with: cbox warden secret set linear
-# availability = global                  # added to the agent's MCP servers; the token stays here
+# availability = global                  # project: only projects whose .cbox lists it get the server
+#
+# [calendar]
+# type         = mcp                     # rules for a server in mcp.json, for every agent
+# server       = iMCP
+# tools        = deny *_delete           # or: allow <patterns>; denied tools are not even listed
+# require      = events_create calendar=Work    # only with these values; see: cbox warden tools calendar
+# ask          = events_update events_delete    # a dialog on this Mac, each time
+# guard        = events_move check-move.py      # a script in warden's guards folder (Claude Code hook format)
 #
 # [whatsapp]
 # type         = whatsapp                # chosen chats of WhatsApp Desktop on this Mac, read-only
@@ -4148,7 +4711,8 @@ TEMPLATE = """\
 # --- helpers ----------------------------------------------------------------
 
 def paths(d):
-    return {"resources": os.path.join(d, "resources"), "approvals": os.path.join(d, "approvals.json"),
+    return {"resources": os.path.join(d, "resources"), "guards": os.path.join(d, "guards"),
+            "approvals": os.path.join(d, "approvals.json"),
             "sessions": os.path.join(d, "sessions"), "log": os.path.join(d, "broker.log")}
 
 
@@ -4177,7 +4741,9 @@ def container_mounts(d, extra=()):
     found = [os.environ.get(v) for v in ("CBOX_CLAUDE_DIR", "CBOX_HOST_CONFIG_DIR", "CBOX_SHARE_DIR",
                                           "CBOX_PLAYWRIGHT_DIR", "CBOX_SSH_DIR", "CBOX_ZSHRC")]
     found += os.environ.get("CBOX_SHARED_CONFIG_PATHS", "").split("\n")
-    scanned = [os.environ.get(v) for v in ("CBOX_CLAUDE_DIR", "CBOX_HOST_CONFIG_DIR")]
+    homes = os.environ.get("CBOX_AGENT_HOMES", "").split("\n")
+    found += homes
+    scanned = [os.environ.get(v) for v in ("CBOX_CLAUDE_DIR", "CBOX_HOST_CONFIG_DIR")] + homes
     for level in [d for d in scanned if d and os.path.isdir(d)]:
         for e in os.scandir(level):
             if e.is_symlink():
@@ -4191,11 +4757,14 @@ def container_mounts(d, extra=()):
 
 
 def exposure(d, extra=()):
-    """(path, mount) when the warden dir or its resources file is visible inside
-    a container, else None. A container that can edit them could point a
-    resource at its own server and receive the secret, so warden then stays off."""
+    """(path, mount) when the warden dir, its resources file or its guards
+    folder is visible inside a container, else None. A container that can edit
+    them could point a resource at its own server and receive the secret, or
+    change a guard that runs on the host, so warden then stays off. Each is
+    checked where it really is, so a link into a mounted folder counts."""
     mounts = container_mounts(d, extra)
-    for target in (os.path.realpath(d), os.path.realpath(paths(d)["resources"])):
+    for target in (os.path.realpath(d), os.path.realpath(paths(d)["resources"]),
+                   os.path.realpath(paths(d)["guards"])):
         for m in mounts:
             if target == m or target.startswith(m.rstrip("/") + "/"):
                 return target, m
@@ -4209,6 +4778,8 @@ def exposure_message(hit):
 
 def load_resources(d, warn=None, extra=()):
     """Valid resources from the host-only config; problems go to warn()."""
+    global MCP_GUARDS_DIR
+    MCP_GUARDS_DIR = paths(d)["guards"]
     hit = exposure(d, extra)
     if hit:
         warn and warn(exposure_message(hit))
@@ -4228,6 +4799,11 @@ def load_resources(d, warn=None, extra=()):
             continue
         if r.get("type") == "whatsapp":
             r["list"] = wa_list_path(d, name)  # its chats, chosen with: cbox warden whatsapp pick
+        if r.get("type") == "mcp" and r.get("server"):
+            first = next((n for n, o in out.items() if o.get("server") == r["server"]), None)
+            if first:
+                warn and warn(f"warden resource '{name}': server {r['server']} already has resource '{first}' — skipped")
+                continue
         out[name] = as_route(r)
     return out
 
@@ -4273,17 +4849,95 @@ def validate(name, r):
 
 
 def validate_mcp(r):
-    extra = set(r) - {"type", "url", "auth", "secret", "secret-account", "availability"}
+    """Two forms: server = <a server in mcp.json> with its token and/or rules;
+    or (until 2027-02-28) url = <the server's URL> with its token."""
+    extra = set(r) - {"type", "server", "url", "auth", "secret", "secret-account", "availability",
+                      *MCP_RULE_KEYS}
     if extra:
-        return f"{', '.join(sorted(extra))} is not used by type = mcp (it takes url, auth, secret, availability)"
-    up = urlsplit(r.get("url", ""))
-    if up.scheme not in ("http", "https") or not up.netloc:
-        return "url must be the MCP server's http(s) URL"
-    if not r.get("auth", "").startswith(("bearer", "basic", "header:", "query:")):
+        return (f"{', '.join(sorted(extra))} is not used by type = mcp "
+                "(it takes server, auth, secret, tools, require, guard, ask, availability)")
+    if r.get("server"):
+        if "url" in r:
+            return "url belongs to the server in mcp.json; here only server = <its name there>"
+        if not MCP_SERVER_RE.match(r["server"]):
+            return "server must be the server's name in mcp.json (letters, digits, '_', '.', '-')"
+        if bool(r.get("auth")) != bool(r.get("secret")):
+            return "auth and secret go together (a token), or neither (rules only)"
+        if not (r.get("auth") or mcp_has_rules(r)):
+            return "nothing to do: add a token (auth, secret) or rules (tools, require, guard, ask)"
+    else:
+        if any(k in r for k in MCP_RULE_KEYS):
+            return "rules (tools, require, guard, ask) need server = <the server's name in mcp.json>"
+        up = urlsplit(r.get("url", ""))
+        if up.scheme not in ("http", "https") or not up.netloc:
+            return "server = <the server's name in mcp.json> is missing"
+        if not r.get("secret"):
+            return "secret (Keychain item name) is missing"
+    if r.get("auth") and not r["auth"].startswith(("bearer", "basic", "header:", "query:")):
         return "auth must be bearer, basic, header:<Name> or query:<param>"
-    if not r.get("secret"):
-        return "secret (Keychain item name) is missing"
-    return None
+    return mcp_rule_problem(r)
+
+
+def mcp_config_path():
+    return os.environ.get("CBOX_MCP_CONFIG") or os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "claudebox", "mcp.json")
+
+
+def mcp_json_server(server):
+    """The server's entry in mcp.json, or None."""
+    try:
+        with open(mcp_config_path()) as f:
+            data = json.load(f)
+        cfg = data.get("mcpServers", {}).get(server)
+    except (OSError, ValueError, AttributeError):
+        return None
+    return cfg if isinstance(cfg, dict) else None
+
+
+def mcp_remote_url(r):
+    """The URL an mcp resource's server is reached at; None for a server on
+    this Mac (the relay runs it) or one missing from mcp.json."""
+    if not r.get("server"):
+        return r.get("url")
+    url = (mcp_json_server(r["server"]) or {}).get("url")
+    return url if isinstance(url, str) and urlsplit(url).scheme in ("http", "https") else None
+
+
+def mcp_has_rules(r):
+    return any(r.get(k, "").strip() for k in MCP_RULE_KEYS)
+
+
+MCP_BODY_MAX = 4 * 1024 * 1024
+
+
+def mcp_http_check(r, body, ctx):
+    """For a POST to a remote MCP server with rules: (answer, list_requested)."""
+    try:
+        msg = json.loads(body or b"null")
+    except ValueError:
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Blocked by cbox: not JSON"}}, False
+    answer, list_ids = mcp_check_messages(r, r.get("server", "?"), msg, ctx)
+    return answer, bool(list_ids)
+
+
+def mcp_http_filter(r, data, ctype):
+    """A tools/list answer (JSON, or JSON in server-sent events) without the
+    tools the rules deny."""
+    def one(text):
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            return text
+        objs = obj if isinstance(obj, list) else [obj]
+        for o in objs:
+            if isinstance(o, dict):
+                mcp_filter_tools(r, o)
+        return json.dumps(obj)
+    if "text/event-stream" in ctype:
+        lines = data.decode("utf-8", "replace").split("\n")
+        return "\n".join("data: " + one(line[5:].strip()) if line.startswith("data:") else line
+                         for line in lines).encode()
+    return one(data.decode("utf-8", "replace")).encode()
 
 
 def as_route(r):
@@ -4291,9 +4945,12 @@ def as_route(r):
     and only the server's own endpoint is allowed."""
     if r.get("type") != "mcp":
         return r
-    up = urlsplit(r["url"])
+    url = mcp_remote_url(r)
+    if not url:
+        return r  # a server on this Mac, or not in mcp.json: no route
+    up = urlsplit(url)
     path = up.path.rstrip("/") or ""
-    return dict(r, upstream=f"{up.scheme}://{up.netloc}", allow=f"* {path or '/'}, * {path}/*")
+    return dict(r, url=url, upstream=f"{up.scheme}://{up.netloc}", allow=f"* {path or '/'}, * {path}/*")
 
 
 def validate_ssh(r):
@@ -4520,7 +5177,9 @@ def describe(r):
     if r.get("type") == "ssh":
         return f"ssh key {r['key']} for {', '.join(r['hosts'].split())} ({r.get('availability', 'global')})"
     if r.get("type") == "mcp":
-        return f"MCP server {r['url']} ({r.get('availability', 'global')})"
+        what = [w for w, on in (("token", r.get("auth")), ("rules", mcp_has_rules(r))) if on]
+        target = r.get("server") or r.get("url")
+        return f"MCP server {target}, {' and '.join(what)} ({r.get('availability', 'global')})"
     if r.get("type") == "whatsapp":
         return f"WhatsApp, {len(wa_list(r['list'])['chats'])} chosen chats, read-only ({r.get('availability', 'global')})"
     if r.get("type") == "mail":
@@ -4783,8 +5442,30 @@ def cmd_session(d, box, project, base_url, interactive):
     url = f"{base_url}/w/{token}"
     print(f"WARDEN_URL={url}")
     # The server's own path and query, behind the container's warden route.
-    mcp = {n: f"{url}/{n}" + resources[n]["url"].split(urlsplit(resources[n]["url"]).netloc, 1)[1]
-           for n in sorted(granted) if resources[n].get("type") == "mcp"}
+    # A server = resource: under the mcp.json server's name, as {"url": …}
+    # (warden's on purpose, no note); one on this Mac: the relay applies its
+    # rules. A server whose resource this container has no grant for: False,
+    # left out of every agent's list (and refused by the relay).
+    mcp, ruled = {}, {}
+    for n in sorted(granted):
+        r = resources[n]
+        if r.get("type") != "mcp":
+            continue
+        own = f"{url}/{n}" + r["url"].split(urlsplit(r["url"]).netloc, 1)[1] if r.get("url") else None
+        if r.get("server"):
+            ruled[r["server"]] = {"resource": n, **{k: r[k] for k in MCP_RULE_KEYS if r.get(k)}}
+            if own:
+                mcp[r["server"]] = {"url": own}
+        else:
+            mcp[n] = own
+    for n, r in sorted(resources.items()):
+        if r.get("type") == "mcp" and r.get("server"):
+            if mcp_json_server(r["server"]) is None:
+                err(f"⚠  warden resource '{n}': server {r['server']} is not in {mcp_config_path()} — its rules apply to nothing")
+            if r["server"] not in ruled:
+                mcp[r["server"]] = False
+    write_private(os.path.join(p["sessions"], f"{box}.rules"),
+                  json.dumps({"granted": ruled, "project": project}, indent=2) + "\n")
     # WhatsApp chats: a host server that the container's MCP relay runs (no URL).
     wa = [n for n in sorted(granted) if resources[n].get("type") == "whatsapp"]
     # Mail groups: a host server per group, also run by the relay.
@@ -4981,6 +5662,19 @@ class Broker(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
         log_line(self.d, f"{who} {self.command} {urlsplit(self.path).path.split('/', 3)[-1][:120]} -> {code} {msg}")
 
+    def send_bytes(self, code, data, ctype):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except OSError:
+            self.close_connection = True
+
+    def send_json(self, code, obj):
+        self.send_bytes(code, json.dumps(obj).encode(), "application/json")
+
     def body_iter(self):
         if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
             while True:
@@ -5017,6 +5711,8 @@ class Broker(http.server.BaseHTTPRequestHandler):
             return self.fail(403, f"resource '{name}' is not available to this container", who)
         if resources[name].get("type", "http") not in ("http", "mcp"):
             return self.fail(404, f"'{name}' is not an http resource", who)
+        if resources[name].get("type") == "mcp" and not resources[name].get("upstream"):
+            return self.fail(404, f"'{name}' is not a remote MCP server (one on this Mac is reached through the relay)", who)
         r, problem = with_project(name, resources[name], sess.get("settings", {}).get(name, {}))
         if problem:
             return self.fail(403, problem, who)
@@ -5025,13 +5721,25 @@ class Broker(http.server.BaseHTTPRequestHandler):
         if not allowed(r, self.command, rest) or (
                 r.get("policy") == "dvc" and not dvc_allowed(r, self.command, rest, split.query)):
             return self.fail(403, f"{self.command} {rest} is not allowed for '{name}'", who)
+        # MCP rules: calls are checked (and answered when denied) before
+        # anything goes upstream; tools/list answers lose the denied tools.
+        body, filter_list = None, False
+        if r.get("type") == "mcp" and mcp_has_rules(r) and self.command == "POST":
+            body = b"".join(self.body_iter())
+            if len(body) > MCP_BODY_MAX:
+                return self.fail(413, "MCP request too large to check", who)
+            denied, filter_list = mcp_http_check(r, body, {"box": who, "project": sess.get("project", ""),
+                                                           "resource": name, "guards": paths(self.d)["guards"]})
+            if denied is not None:
+                log_line(self.d, f"{who} {name} blocked: {json.dumps(denied)[:200]}")
+                return self.send_json(200, denied)
         try:
-            secret = read_secret(r)
-            key_id = read_secret(r, "key-id") if r["auth"] == "sigv4" else None
+            secret = read_secret(r) if r.get("auth") else None
+            key_id = read_secret(r, "key-id") if r.get("auth") == "sigv4" else None
         except (LookupError, OSError, subprocess.SubprocessError) as e:
             return self.fail(502, str(e), who)
         up = urlsplit(r["upstream"])
-        scheme = r["auth"]
+        scheme = r.get("auth", "")
         drop = {"authorization", "x-api-key", "api-key"}
         if scheme.startswith("header:"):
             drop.add(scheme.split(":", 1)[1].strip().lower())
@@ -5042,7 +5750,9 @@ class Broker(http.server.BaseHTTPRequestHandler):
             headers = sign_v4(r, self.command, target, split.query, headers, up.netloc, key_id, secret)
             target += ("?" + split.query) if split.query else ""
         else:
-            headers, query = apply_auth(r, headers, parse_qsl(split.query, keep_blank_values=True), secret)
+            query = parse_qsl(split.query, keep_blank_values=True)
+            if scheme:
+                headers, query = apply_auth(r, headers, query, secret)
             target = up.path.rstrip("/") + rest + (("?" + urlencode(query)) if query else "")
             headers["Host"] = up.netloc
         try:
@@ -5052,12 +5762,22 @@ class Broker(http.server.BaseHTTPRequestHandler):
         try:
             # Bodies are streamed; without Content-Length, http.client sends them chunked.
             has_body = "Content-Length" in self.headers or "chunked" in self.headers.get("Transfer-Encoding", "").lower()
-            conn.request(self.command, target, body=self.body_iter() if has_body else None, headers=headers)
+            if body is not None:
+                headers["Content-Length"] = str(len(body))
+            conn.request(self.command, target, headers=headers,
+                         body=body if body is not None else self.body_iter() if has_body else None)
             resp = conn.getresponse()
         except (OSError, http.client.HTTPException) as e:
             conn.close()
             return self.fail(502, f"upstream {up.netloc} unreachable: connected, then the request failed: {error_text(e)}", who)
         log_line(self.d, f"{who} {self.command} {name}{rest[:120]} -> {resp.status}")
+        if filter_list and resp.status == 200:
+            data = resp.read(MCP_BODY_MAX + 1)
+            conn.close()
+            if len(data) > MCP_BODY_MAX:
+                return self.fail(502, "MCP tool list too large to check", who)
+            ctype = resp.getheader("Content-Type", "application/json")
+            return self.send_bytes(200, mcp_http_filter(r, data, ctype), ctype)
         self.send_response(resp.status)
         length = resp.getheader("Content-Length")
         for k, v in resp.getheaders():
@@ -5395,7 +6115,6 @@ EGRESS_DEFAULT = (
     # downloads only
     " codeload.github.com *.githubusercontent.com pypi.org files.pythonhosted.org"
 )
-EGRESS_OPENCODE = "opencode.ai models.dev"  # when the image's agent is opencode (CBOX_AGENT)
 EGRESS_HEAD_MAX = 64 * 1024
 EGRESS_REASONS = {400: "Bad Request", 403: "Forbidden", 502: "Bad Gateway"}
 EGRESS_ASK_WAITING = 5     # hosts waiting for an answer; more get 403 without a question
@@ -5431,11 +6150,11 @@ def is_ip(host):
         return False
 
 
-def egress_rules(extra, agent=""):
-    """(host or *.domain, port) pairs; port None means 80 and 443."""
+def egress_rules(extra, agent_hosts=""):
+    """(host or *.domain, port) pairs; port None means 80 and 443. agent_hosts:
+    the session agent's own (egress in agents/<name>/agent.conf)."""
     rules = []
-    default = f"{EGRESS_DEFAULT} {EGRESS_OPENCODE}" if agent == "opencode" else EGRESS_DEFAULT
-    for entry in f"{default} {extra or ''}".split():
+    for entry in f"{EGRESS_DEFAULT} {agent_hosts or ''} {extra or ''}".split():
         try:
             rules.append(split_hostport(entry))
         except ValueError as e:
@@ -5508,9 +6227,9 @@ class Egress:
     "Always" file, and the answers given while its tunnel runs (that is, until
     its last session closes)."""
 
-    def __init__(self, box, extra, allow_file, ask, agent=""):
+    def __init__(self, box, extra, allow_file, ask, agent_hosts=""):
         self.box, self.allow_file, self.ask = box, allow_file, ask
-        self.rules = egress_rules(extra, agent)
+        self.rules = egress_rules(extra, agent_hosts)
         self.session, self.denied, self.waiting = set(), set(), {}
         self.lock = threading.Lock()
         self.one_dialog = threading.Lock()
@@ -5750,7 +6469,7 @@ def cmd_tunnel(d, runtime, box, script, pidfile, pulse="", egress=""):
     rules = None
     if egress == "on":
         rules = Egress(box, os.environ.get("CBOX_EGRESS_ALLOW", ""), egress_allow_file(d, box),
-                       egress_dialog(), os.environ.get("CBOX_AGENT", ""))
+                       egress_dialog(), os.environ.get("CBOX_AGENT_EGRESS", ""))
         specs.append(f"egress=tcp:127.0.0.1:{EGRESS_PORT}")
     fails = 0
     while True:
@@ -5810,7 +6529,18 @@ def cmd_list(d, project):
                     print(f"  ⚠ server key of {h} not confirmed yet — the next cbox session asks")
             continue
         if r.get("type") == "mcp":
-            print(f"{'✔' if here else '·'} {n:<16} MCP {r['url']}  [{r['auth'].split(':')[0]}; {note}]")
+            what = [r["auth"].split(":")[0]] if r.get("auth") else []
+            what += [r["tools"].strip()] if r.get("tools", "").strip() else []
+            what += [k for k in ("require", "guard", "ask") if r.get(k, "").strip()]
+            target = r.get("server") or r.get("url")
+            print(f"{'✔' if here else '·'} {n:<16} MCP {target}  [{'; '.join(what + [note])}]")
+            if r.get("server") and mcp_json_server(r["server"]) is None:
+                print(f"  ⚠ {r['server']} is not in {mcp_config_path()}: these rules apply to nothing")
+            if mcp_rule_guard(r):
+                why = mcp_guard_argv(p["guards"], mcp_rule_guard(r)[1])[1]
+                print(f"  {'⚠ ' + why + ' — its calls are denied' if why else 'guard: ' + os.path.join(p['guards'], mcp_rule_guard(r)[1])}")
+            elif not r.get("server"):
+                print(f"  ℹ old form: move the URL into mcp.json and write server = <its name> (works until 2027-02-28)")
             continue
         if r.get("type") == "whatsapp":
             count = len(wa_list(r["list"])["chats"])
@@ -5922,6 +6652,17 @@ def cmd_test(d, name):
         print(f"✔ {name}: mail group, {len(members)} project(s) joined so far, {len(mail_thread_ids(d, name))} thread(s)")
         return
     body = None
+    if r.get("type") == "mcp" and mcp_rule_guard(r):
+        _, why = mcp_guard_argv(paths(d)["guards"], mcp_rule_guard(r)[1])
+        if why:
+            err(f"✖ {name}: {why}")
+            sys.exit(1)
+    if r.get("type") == "mcp" and r.get("server") and mcp_json_server(r["server"]) is None:
+        err(f"✖ {name}: server {r['server']} is not in {mcp_config_path()}")
+        sys.exit(1)
+    if r.get("type") == "mcp" and not r.get("upstream"):
+        print(f"✔ {name}: rules for {r['server']}, a server on this Mac — checked when an agent calls a tool")
+        return
     if r.get("type") == "mcp":
         # An MCP initialize: answered by any working server that accepts the token.
         r = dict(r, test="POST " + (urlsplit(r["url"]).path or "/"))
@@ -5931,18 +6672,19 @@ def cmd_test(d, name):
     default = f"GET /{r['bucket']}?list-type=2&max-keys=1" if r.get("bucket") else "GET /"
     method, _, path = (r.get("test") or default).partition(" ")
     try:
-        secret = read_secret(r)
-        key_id = read_secret(r, "key-id") if r["auth"] == "sigv4" else None
+        secret = read_secret(r) if r.get("auth") else None
+        key_id = read_secret(r, "key-id") if r.get("auth") == "sigv4" else None
     except (LookupError, OSError, subprocess.SubprocessError) as e:
         err(f"✖ {e}")
         sys.exit(1)
     up = urlsplit(r["upstream"])
-    if r["auth"] == "sigv4":
+    if r.get("auth") == "sigv4":
         target, _, raw_query = (up.path.rstrip("/") + path.strip()).partition("?")
         headers = sign_v4(r, method.upper(), target, raw_query, {"User-Agent": "warden-test"}, up.netloc, key_id, secret)
         target += ("?" + raw_query) if raw_query else ""
     else:
-        headers, query = apply_auth(r, {"User-Agent": "warden-test"}, [], secret)
+        headers, query = apply_auth(r, {"User-Agent": "warden-test"}, [], secret) if r.get("auth") else (
+            {"User-Agent": "warden-test"}, [])
         target = up.path.rstrip("/") + path.strip() + (("?" + urlencode(query)) if query else "")
     if body:
         headers.update({"Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
@@ -5957,6 +6699,187 @@ def cmd_test(d, name):
     sys.exit(0 if status < 400 else 1)
 
 
+MCP_TOOLS_SECONDS = 20
+
+
+def mcp_sse_or_json(data, ctype, want_id):
+    """The JSON-RPC answer with id want_id from a JSON or SSE response."""
+    if "text/event-stream" in (ctype or ""):
+        for line in data.decode("utf-8", "replace").splitlines():
+            if line.startswith("data:"):
+                try:
+                    msg = json.loads(line[5:].strip())
+                except ValueError:
+                    continue
+                if isinstance(msg, dict) and msg.get("id") == want_id:
+                    return msg
+        raise ValueError("no answer in the server's event stream")
+    return json.loads(data or b"null")
+
+
+def mcp_tools_http(r):
+    """A remote server's tools, asked from this Mac with warden's token."""
+    secret = read_secret(r) if r.get("auth") else None
+    up = urlsplit(r["upstream"])
+    headers, query = apply_auth(r, {"User-Agent": "warden-tools"}, [], secret) if r.get("auth") else (
+        {"User-Agent": "warden-tools"}, [])
+    target = (urlsplit(r["url"]).path or "/") + (("?" + urlencode(query)) if query else "")
+    headers.update({"Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+    session = {}
+
+    def post(msg):
+        conn = upstream_conn(up, MCP_TOOLS_SECONDS)
+        conn.request("POST", target, body=json.dumps(msg).encode(), headers=dict(headers, **session))
+        resp = conn.getresponse()
+        data = resp.read()
+        if resp.status >= 400:
+            raise OSError(f"HTTP {resp.status}")
+        if resp.getheader("Mcp-Session-Id"):
+            session["Mcp-Session-Id"] = resp.getheader("Mcp-Session-Id")
+        return None if "id" not in msg else mcp_sse_or_json(data, resp.getheader("Content-Type"), msg["id"])
+
+    post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "warden-tools", "version": "1"}}})
+    post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    tools, cursor, n = [], None, 2
+    while True:
+        answer = post({"jsonrpc": "2.0", "id": n, "method": "tools/list", "params": {"cursor": cursor} if cursor else {}})
+        result = (answer or {}).get("result") or {}
+        tools += result.get("tools") or []
+        cursor, n = result.get("nextCursor"), n + 1
+        if not cursor or n > 50:
+            return tools
+
+
+def mcp_tools_stdio(cfg):
+    """A server on this Mac: started as the relay starts it, asked for its tools."""
+    argv = [os.path.expanduser(str(cfg["command"]))] + [str(a) for a in (cfg.get("args") or [])]
+    env = dict(os.environ, **{str(k): str(v) for k, v in (cfg.get("env") or {}).items()})
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            env=env, cwd=os.path.expanduser("~"))
+    deadline, buf = time.time() + MCP_TOOLS_SECONDS, b""
+
+    def ask(msg):
+        nonlocal buf
+        proc.stdin.write(json.dumps(msg).encode() + b"\n")
+        proc.stdin.flush()
+        if "id" not in msg:
+            return None
+        while True:
+            while b"\n" not in buf:
+                left = deadline - time.time()
+                if left <= 0 or not select.select([proc.stdout], [], [], left)[0]:
+                    raise OSError(f"no answer within {MCP_TOOLS_SECONDS}s")
+                chunk = os.read(proc.stdout.fileno(), 65536)
+                if not chunk:
+                    raise OSError("the server ended")
+                buf += chunk
+            line, buf = buf.split(b"\n", 1)
+            try:
+                answer = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(answer, dict) and answer.get("id") == msg["id"]:
+                return answer
+
+    try:
+        ask({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "warden-tools", "version": "1"}}})
+        ask({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        tools, cursor, n = [], None, 2
+        while True:
+            result = (ask({"jsonrpc": "2.0", "id": n, "method": "tools/list",
+                           "params": {"cursor": cursor} if cursor else {}}) or {}).get("result") or {}
+            tools += result.get("tools") or []
+            cursor, n = result.get("nextCursor"), n + 1
+            if not cursor or n > 50:
+                return tools
+    finally:
+        try:
+            proc.stdin.close()
+            proc.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            proc.kill()
+
+
+def mcp_tool_marks(r, tool):
+    """What a resource's rules do with one tool, as short words."""
+    if not mcp_tool_allowed(r, tool):
+        return ["denied"]
+    marks = []
+    for pats, pairs in mcp_rule_requires(r):
+        if any(fnmatchcase(tool, p) for p in pats):
+            marks += [f"require {a}={'|'.join(v)}" for a, v in pairs]
+    g = mcp_rule_guard(r)
+    if g and any(fnmatchcase(tool, p) for p in g[0]):
+        marks.append(f"guard {g[1]}")
+    if any(fnmatchcase(tool, p) for p in mcp_rule_ask(r)):
+        marks.append("ask")
+    return marks
+
+
+def mcp_tool_args(tool):
+    """'name*:type' for each argument (* = required)."""
+    schema = tool.get("inputSchema") if isinstance(tool.get("inputSchema"), dict) else {}
+    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    required = set(schema.get("required") or [])
+    return [f"{k}{'*' if k in required else ''}:{mcp_schema_type(props[k])}" for k in sorted(props)]
+
+
+def mcp_schema_type(schema, depth=0):
+    """A JSON schema's type for people: 'string', 'string|null' (from
+    anyOf/oneOf or a list of types), 'any' when it does not say."""
+    if not isinstance(schema, dict) or depth > 3:
+        return "any"
+    t = schema.get("type")
+    if isinstance(t, str):
+        return t
+    if isinstance(t, list) and t:
+        return "|".join(str(x) for x in t)
+    for key in ("anyOf", "oneOf"):
+        if isinstance(schema.get(key), list) and schema[key]:
+            seen = []
+            for sub in schema[key]:
+                for x in mcp_schema_type(sub, depth + 1).split("|"):
+                    if x not in seen:
+                        seen.append(x)
+            return "|".join(seen)
+    if "enum" in schema or "const" in schema:
+        return "enum"
+    return "any"
+
+
+def cmd_tools(d, name):
+    """A server's tools with their arguments, and what the rules do with each."""
+    r = load_resources(d, warn=err).get(name)
+    if not r or r.get("type") != "mcp":
+        err(f"✖ No MCP resource '{name}' in {paths(d)['resources']}")
+        sys.exit(1)
+    try:
+        if r.get("upstream"):
+            tools = mcp_tools_http(r)
+        else:
+            cfg = mcp_json_server(r.get("server", ""))
+            if not cfg or not cfg.get("command"):
+                err(f"✖ {name}: server {r.get('server')} is not in {mcp_config_path()}")
+                sys.exit(1)
+            tools = mcp_tools_stdio(cfg)
+    except (LookupError, OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError) as e:
+        err(f"✖ {name}: could not ask {r.get('server') or r.get('url')} for its tools ({error_text(e)})")
+        sys.exit(1)
+    tools = sorted((t for t in tools if isinstance(t, dict) and t.get("name")), key=lambda t: str(t["name"]))
+    denied = sum(1 for t in tools if not mcp_tool_allowed(r, str(t["name"])))
+    print(f"{r.get('server') or name}: {len(tools)} tools" + (f", {denied} denied" if denied else "")
+          + f"  (warden resource '{name}')")
+    for t in tools:
+        marks = mcp_tool_marks(r, str(t["name"]))
+        print(f"{'✖' if marks == ['denied'] else '✔'} {t['name']}" + (f"  {'; '.join(marks)}" if marks else ""))
+        if marks != ["denied"] and mcp_tool_args(t):
+            print("    " + "  ".join(mcp_tool_args(t)))
+    if any("*:" in a for t in tools for a in mcp_tool_args(t)):
+        print("* = required. Nested arguments in require: options.calendar=Work")
+
+
 def cmd_template(d):
     """Create the resources file from the template if missing. A symlink is kept
     and its target created, so the file can live in a dotfiles repo."""
@@ -5964,6 +6887,7 @@ def cmd_template(d):
     real = os.path.realpath(path)
     if not os.path.exists(real):
         write_private(real, TEMPLATE)
+    os.makedirs(paths(d)["guards"], mode=0o700, exist_ok=True)
     print(path)
 
 
@@ -6034,6 +6958,7 @@ COMMANDS = {
     "approve": lambda a: cmd_approve(*a),
     "upgrade-project": lambda a: cmd_upgrade_project(*a),  # compat, remove after 2026-12-31
     "test": lambda a: cmd_test(*a),
+    "tools": lambda a: cmd_tools(*a),
     "template": lambda a: cmd_template(*a),
     "whatsapp-pick": lambda a: cmd_whatsapp_pick(*a),
     "mail": lambda a: cmd_mail(*a),
@@ -6054,7 +6979,9 @@ _cbox_warden_env() {
     "CBOX_SSH_DIR=${CBOX_SSH_DIR:-}" "CBOX_ZSHRC=${CBOX_ZSHRC:-}"
     "CBOX_EGRESS_ALLOW=${CBOX_EGRESS_ALLOW:-}" "CBOX_EGRESS_PROMPT=${CBOX_EGRESS_PROMPT:-on}"
     "CBOX_AGENT=${CBOX_AGENT:-claude}" "CBOX_KEYCHAIN=${CBOX_KEYCHAIN:-}"
-    "CBOX_VERBOSE=${CBOX_VERBOSE:-0}"
+    "CBOX_AGENT_EGRESS=$(_cbox_agent_conf "$(_cbox_agent_bin)" egress || true)"
+    "CBOX_AGENT_HOMES=$(_cbox_agent_home_dirs)"
+    "CBOX_VERBOSE=${CBOX_VERBOSE:-0}" "CBOX_MCP_CONFIG=$CBOX_MCP_CONFIG"
     "CBOX_SHARED_CONFIG_PATHS=$(_cbox_shared_config_names | sed "s|^|${XDG_CONFIG_HOME:-$HOME/.config}/|")"
   )
 }
@@ -6316,6 +7243,10 @@ _cbox_warden_cmd() {
       [[ -n "${2:-}" ]] || { echo "Usage: cbox warden test <resource>"; return 1; }
       _cbox_warden_python test "$CBOX_WARDEN_DIR" "$2"
       ;;
+    tools)
+      [[ -n "${2:-}" ]] || { echo "Usage: cbox warden tools <resource>  (an MCP server's tools, and what the rules do)"; return 1; }
+      _cbox_warden_python tools "$CBOX_WARDEN_DIR" "$2"
+      ;;
     log) tail -n "${2:-20}" "$CBOX_WARDEN_DIR/broker.log" 2>/dev/null || echo "No broker log yet." ;;
     whatsapp)
       if [[ "${2:-}" != "pick" || -z "${3:-}" ]]; then
@@ -6348,7 +7279,7 @@ _cbox_warden_cmd() {
       ;;
     *)
       echo "Unknown warden command: $1"
-      echo "Usage: cbox warden [list|edit|secret set <resource>|approve|test <resource>|whatsapp pick <resource>|mail|log]"
+      echo "Usage: cbox warden [list|edit|secret set <resource>|approve|test <resource>|tools <resource>|whatsapp pick <resource>|mail|log]"
       return 1
       ;;
   esac
@@ -6404,6 +7335,277 @@ _cbox_seed_playwright() {
 }
 
 # ---------------------------------------------------------
+# More coding agents
+# ---------------------------------------------------------
+
+# The agents cbox can start. Claude Code is built in: it is in claudebox's
+# image, and cbox works without anything else. The others have one folder each
+# in agents/ (see agents/README.md), next to claudebox's dockerfile; you add
+# them to your image (dockerfile.example), and cbox finds them there.
+# Installed by hand in a container, one works too until cbox reset.
+_CBOX_AGENTS_DIR="$_CBOX_OWN_BUILD_DIR/agents"
+_cbox_agents_dir() { echo "$_CBOX_AGENTS_DIR"; }
+
+# Claude Code's agent.conf, built in (the keys of agents/README.md).
+_CBOX_CLAUDE_CONF='agent.title=Claude Code
+agent.command=claude
+agent.package=@anthropic-ai/claude-code
+agent.capabilities=mcp mail voice account
+agent.builtin=true
+agent.mac=~/.claude'
+
+# Words an agent folder may not take: cbox's commands and start words.
+_CBOX_AGENT_RESERVED=" claude safe shell keepalive list stop reset prune rebuild update doctor mcp warden account version help cdot flux "
+
+# The agents' names, claude first; a folder with a reserved or odd name is
+# left out with a warning.
+_cbox_agent_names() {
+  local d n others=()
+  echo claude
+  for d in "$(_cbox_agents_dir)"/*/agent.conf; do
+    [[ -f "$d" ]] || continue
+    n=${d%/agent.conf}; n=${n##*/}
+    if [[ ! "$n" =~ ^[a-z][a-z0-9-]*$ || "$_CBOX_AGENT_RESERVED" == *" $n "* ]]; then
+      echo "⚠  agents/$n ignored: its name is a cbox command or not a plain word" >&2
+      continue
+    fi
+    others+=("$n")
+  done
+  [[ ${#others[@]} -eq 0 ]] || printf '%s\n' "${others[@]}"
+}
+
+# The agents other than those in claudebox's own image.
+_cbox_agent_extras() {
+  local IFS=$' \t\n' a
+  for a in $(_cbox_agent_names 2>/dev/null); do
+    [[ "$(_cbox_agent_conf "$a" builtin)" == "true" ]] || echo "$a"
+  done
+}
+
+# Key $2 of agent $1's agent.conf (read once per agent). Fails when unset.
+_cbox_agent_conf() {
+  local var="_CBOX_AGENT_CONF_${1//-/_}" line
+  if [[ -z "${!var+x}" && "$1" == "claude" ]]; then
+    printf -v "$var" '%s' "$_CBOX_CLAUDE_CONF"
+  elif [[ -z "${!var+x}" ]]; then
+    printf -v "$var" '%s' "$(git config -f "$(_cbox_agents_dir)/$1/agent.conf" --list 2>/dev/null)"
+  fi
+  while IFS= read -r line; do
+    [[ "$line" == "agent.$2="* ]] && { echo "${line#*=}"; return 0; }
+  done <<<"${!var}"
+  return 1
+}
+
+# Every value of key $2 of agent $1's agent.conf, one per line.
+_cbox_agent_conf_all() {
+  _cbox_agent_conf "$1" "" >/dev/null || true  # reads the file once
+  local var="_CBOX_AGENT_CONF_${1//-/_}" line
+  while IFS= read -r line; do
+    [[ "$line" == "agent.$2="* ]] && echo "${line#*=}"
+  done <<<"${!var}"
+  return 0
+}
+
+# Agent $1's own folders, as <folder on this computer>:<path in the container>.
+# agent.conf: home = <path in the container's home>[:<subfolder>]; each lives
+# in ~/.config/claudebox/.<agent>, or a subfolder of it, and survives cbox reset.
+_cbox_agent_homes() {
+  local h path sub
+  while IFS= read -r h; do
+    path=${h%%:*} sub=""
+    [[ "$h" == *:* ]] && sub="/${h#*:}"
+    if [[ ! "$path$sub" =~ ^[A-Za-z0-9._/-]+$ || "/$path$sub/" == *"/../"* || "$path" == /* ]]; then
+      echo "⚠  agents/$1: home = $h ignored: a path in the home folder, e.g. .codex" >&2
+      continue
+    fi
+    echo "$_CBOX_CONFIG_DIR/.$1$sub:/home/claude/$path"
+  done < <(_cbox_agent_conf_all "$1" home)
+}
+
+# The agents' folders on this computer, one per line (for warden and the
+# symlink mounts: a container can see them).
+_cbox_agent_home_dirs() {
+  local IFS=$' \t\n' a
+  for a in $(_cbox_agent_extras); do _cbox_agent_homes "$a" 2>/dev/null | sed 's/:[^:]*$//'; done
+}
+
+# True when agent $1 has capability $2 (mcp, mail, voice, account).
+_cbox_agent_can() { [[ " $(_cbox_agent_conf "$1" capabilities) " == *" $2 "* ]]; }
+
+# The agent a word names (its name or alias), e.g. oc -> opencode.
+_cbox_agent_word() {
+  local IFS=$' \t\n' a
+  [[ -n "$1" ]] || return 1
+  for a in $(_cbox_agent_names 2>/dev/null); do
+    [[ "$1" == "$a" || "$1" == "$(_cbox_agent_conf "$a" alias)" ]] && { echo "$a"; return 0; }
+  done
+  return 1
+}
+
+# The word that starts agent $1: its alias, else its name.
+_cbox_agent_start_word() { _cbox_agent_conf "$1" alias || echo "$1"; }
+
+# The npm package of agent $1.
+_cbox_agent_pkg_of() { _cbox_agent_conf "$1" package; }
+
+# Every agent package cbox updates: npm update skips those not installed.
+_cbox_agent_pkgs() {
+  local IFS=$' \t\n' a p list=""
+  for a in $(_cbox_agent_names 2>/dev/null); do
+    p=$(_cbox_agent_conf "$a" package) && list+="${list:+ }$p"
+  done
+  echo "$list"
+}
+
+# Runs hook $2 of agent $1 if it has one (agents/<name>/hooks.sh).
+_cbox_agent_hook() {
+  local fn="_cbox_agent_${1//-/_}_$2"
+  declare -F "$fn" >/dev/null || return 0
+  shift 2
+  "$fn" "$@"
+}
+
+for _f in "$(_cbox_agents_dir)"/*/hooks.sh; do
+  # shellcheck source=/dev/null
+  [[ "$_f" != */claude/hooks.sh && -f "$_f" ]] && . "$_f"
+done
+unset _f
+
+# Claude Code's hooks (built in, like its agent.conf above; see agents/README.md).
+
+# Every container has Claude Code: its settings file, the shared Claude folder
+# and the account .cbox pins (afterwards a change asks).
+_cbox_agent_claude_create() {
+  local name="$1" mode="$2"
+  _cbox_generate_claude_json "$name" "$mode"
+  _cbox_seed_claude_dir
+  mkdir -p "$CBOX_CLAUDE_DIR/projects"
+  _cbox_account_pin_set "$name" "$(_cbox_project_account)"
+  args+=(-v "$CBOX_DATA_DIR/.claude-$name.json:/home/claude/.claude.json")
+}
+
+# The saved account this session uses (cbox account).
+_cbox_agent_claude_prepare() {
+  _cbox_account_start "$1" "$3"
+}
+
+_cbox_agent_claude_start() {
+  local name="$1" mode="$2" command="$3"
+  # The account's token (cbox account). Docker takes the value from its
+  # environment, not from its arguments, which other users can read on
+  # Linux; macOS shows a process's arguments only to its own user.
+  if [[ -n "${_CBOX_ACCOUNT_TOKEN:-}" ]]; then
+    if [[ "$_CBOX_RUNTIME" == "docker" ]]; then
+      _exec_args+=(-e CLAUDE_CODE_OAUTH_TOKEN)
+    else
+      _exec_args+=(-e "CLAUDE_CODE_OAUTH_TOKEN=$_CBOX_ACCOUNT_TOKEN")
+    fi
+    # The account's name (not secret), e.g. for a statusline.
+    _exec_args+=(-e "CBOX_ACCOUNT=$_CBOX_ACCOUNT_ALIAS")
+    # Account names are [A-Za-z0-9._-] (_cbox_account_valid_name).
+    _run="mkdir -p ${_CBOX_ACCOUNT_MARK%/*} && print -r -- '$_CBOX_ACCOUNT_ALIAS' >| $_CBOX_ACCOUNT_MARK; $_run"
+  else
+    _run="rm -f $_CBOX_ACCOUNT_MARK; $_run"
+  fi
+  [[ "$mode" != "safe" ]] && _cbox_mcp_relay_start "$name"
+  _cbox_generate_claude_json "$name" "$mode" "$_warden_mcp"
+  # Safe sessions: WebFetch without Claude Code's question; a host not on the
+  # allow list is asked about on the host instead. Safe sessions have no mail,
+  # so this is the only --settings then.
+  if [[ "$mode" == "safe" && "$command" == "claude" ]]; then
+    local _safe_settings
+    _safe_settings=$(_cbox_safe_settings_json | base64 | tr -d '\n')
+    _run="mkdir -p ${_CBOX_SAFE_SETTINGS%/*} && print -rn -- '$_safe_settings' | base64 -d >| $_CBOX_SAFE_SETTINGS; $_run --settings $_CBOX_SAFE_SETTINGS"
+  fi
+  # Mail wakes the idle agent: hooks of cbox's own settings file, next to
+  # (not in) the user's settings.json.
+  if [[ -n "$_warden_mail" && "$command" == "claude" ]]; then
+    local _hooks
+    _hooks=$(_cbox_mail_hooks_json | base64 | tr -d '\n')
+    _run="mkdir -p ${_CBOX_MAIL_HOOKS%/*} && print -rn -- '$_hooks' | base64 -d >| $_CBOX_MAIL_HOOKS; $_run --settings $_CBOX_MAIL_HOOKS"
+  fi
+  return 0
+}
+
+_cbox_agent_claude_ready() {
+  _cbox_claude_wrapper_install "$1"
+}
+
+# Claude's config and, outside safe mode, the project's history through cdot.
+_cbox_agent_claude_pull() {
+  local name="$1" mode="$2"
+  if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
+    _cbox_cdot _pull
+    [[ "$mode" != "safe" ]] && _cbox_cdot _pull-history "$name"
+  else
+    _cbox_cdot _pull >/dev/null 2>&1
+    [[ "$mode" != "safe" ]] && _cbox_cdot _pull-history "$name" >/dev/null 2>&1
+  fi
+  return 0
+}
+
+_cbox_agent_claude_push() {
+  _cbox_cdot_push _push
+  _cbox_cdot_push _push-history "$1"
+}
+
+_cbox_agent_claude_doctor() {
+  [[ -d "$CBOX_CLAUDE_DIR" ]] \
+    && echo "✔ Claude config dir exists ($CBOX_CLAUDE_DIR)" \
+    || echo "✘ Claude config dir missing ($CBOX_CLAUDE_DIR)"
+}
+
+# The agents in cbox's image, found by `cbox rebuild` (or when the first
+# container is created from an image built before): one line, space-separated.
+_cbox_agents_file() { echo "$CBOX_DATA_DIR/.image-agents-${CBOX_IMAGE//[^A-Za-z0-9._-]/_}"; }
+
+_cbox_agents_probe() {
+  local IFS=$' \t\n' a agents=() commands=() found="" out
+  for a in $(_cbox_agent_extras); do
+    agents+=("$a"); commands+=("$(_cbox_agent_conf "$a" command || echo "$a")")
+  done
+  mkdir -p "$CBOX_DATA_DIR"
+  # Nothing to look for (cbox's agents folder missing): keep no list, so the
+  # next check, with the agents known again, looks at the image
+  (( ${#agents[@]} )) || { rm -f "$(_cbox_agents_file)"; return 0; }
+  # shellcheck disable=SC2016  # expanded in the container
+  out=$($_CBOX_CMD run --rm "$CBOX_IMAGE" sh -c 'for a; do command -v "$a" >/dev/null && echo "$a"; done; true' sh "${commands[@]}" 2>/dev/null) || return 1
+  for a in "${!agents[@]}"; do
+    grep -qx -- "${commands[a]}" <<<"$out" && found+="${found:+ }${agents[a]}"
+  done
+  printf '%s\n' "$found" > "$(_cbox_agents_file)"
+}
+
+# True when cbox's image has agent $1. With $2 = probe, an image not checked
+# yet is checked now (a throwaway container); without, it counts as absent.
+_cbox_image_has() {
+  local f
+  f=$(_cbox_agents_file)
+  if [[ ! -f "$f" ]]; then
+    [[ "${2:-}" == "probe" ]] && _cbox_agents_probe || return 1
+  fi
+  [[ " $(cat "$f" 2>/dev/null) " == *" $1 "* ]]
+}
+
+# For the help and completions: an image not checked yet (built by an older
+# cbox) may have agent $1, so its commands stay listed until it is checked.
+_cbox_image_may_have() { [[ ! -f "$(_cbox_agents_file)" ]] || _cbox_image_has "$1"; }
+
+# The agents besides Claude Code the help and completions offer.
+_cbox_agent_shown() {
+  local IFS=$' \t\n' a
+  for a in $(_cbox_agent_extras); do _cbox_image_may_have "$a" && echo "$a"; done
+  return 0
+}
+
+# Every agent's start word, for messages: "oc, codex".
+_cbox_agent_start_words() {
+  local IFS=$' \t\n' a out=""
+  for a in $(_cbox_agent_extras); do out+="${out:+, }$(_cbox_agent_start_word "$a")"; done
+  echo "$out"
+}
+
+# ---------------------------------------------------------
 # container creation
 # ---------------------------------------------------------
 
@@ -6417,6 +7619,58 @@ _cbox_holds_host_config() {
     [[ "$p" == "$dir" || "$p" == "$dir"/* ]] && return 0
   done
   return 1
+}
+
+# The Mac's own folders of every agent (mac in agent.conf), and what the links
+# in them point to, resolved: "<path><TAB><agent's title>" per line. The Mac
+# runs and follows what is there (hooks, MCP commands, instructions), so a
+# container never gets to write it.
+_cbox_mac_agent_paths() {
+  local IFS=$' \t\n' a m title link
+  for a in $(_cbox_agent_names 2>/dev/null); do
+    title=$(_cbox_agent_conf "$a" title || echo "$a")
+    while IFS= read -r m; do
+      # shellcheck disable=SC2088  # a literal ~ from agent.conf, expanded here
+      case "$m" in
+        "~/.config/"*) m="${XDG_CONFIG_HOME:-$HOME/.config}/${m#"~/.config/"}" ;;
+        "~/"*)         m="$HOME/${m#"~/"}" ;;
+        *)             continue ;;
+      esac
+      [[ "$a" == "claude" && -n "${CLAUDE_CONFIG_DIR:-}" ]] && m="$CLAUDE_CONFIG_DIR"
+      [[ -e "$m" ]] || continue
+      printf '%s\t%s\n' "$(_cbox_resolve_path "$m")" "$title"
+      while IFS= read -r link; do
+        printf '%s\t%s\n' "$(_cbox_resolve_path "$link")" "$title"
+      done < <(find "$m" -maxdepth 2 -type l 2>/dev/null)
+    done < <(_cbox_agent_conf_all "$a" mac)
+  done
+  return 0
+}
+
+# The title of the Mac agent that also uses path $1 (in it, or holding part
+# of it), from the list $2 (_cbox_mac_agent_paths). Fails when none does.
+_cbox_mac_owner() {
+  local p m title
+  p=$(_cbox_resolve_path "$1")
+  while IFS=$'\t' read -r m title; do
+    [[ -n "$m" ]] || continue
+    if [[ "$p" == "$m" || "$p" == "$m/"* || "$m" == "$p/"* ]]; then
+      echo "$title"
+      return 0
+    fi
+  done <<<"$2"
+  return 1
+}
+
+# After the first session of a container: what it got read-only because an
+# agent on the Mac uses it too (written by _cbox_create).
+_cbox_readonly_note() {
+  local f="$CBOX_DATA_DIR/.readonly-$1" line
+  [[ -f "$f" ]] || return 0
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && echo "ℹ  Read-only in containers, because your Mac's ${line##*|} uses it too: $(_cbox_shown "${line%|*}")"
+  done < "$f"
+  rm -f "$f"
 }
 
 # First use of the container's Claude folder: copy your settings, instructions
@@ -7409,9 +8663,15 @@ _cbox_build_image() {
     $_CBOX_CMD build "${args[@]}" -f "$combined" -t "$CBOX_IMAGE" "$_CBOX_BUILD_DIR"
     rc=$?
     rm -f "$combined"
-    return $rc
+  else
+    $_CBOX_CMD build "${args[@]}" -t "$CBOX_IMAGE" "$_CBOX_BUILD_DIR"
+    rc=$?
   fi
-  $_CBOX_CMD build "${args[@]}" -t "$CBOX_IMAGE" "$_CBOX_BUILD_DIR"
+  # Which coding agents the new image has (opencode, codex): for the help,
+  # and for what new containers get. Unknown until the next container if this fails.
+  rm -f "$(_cbox_agents_file)"
+  (( rc == 0 )) && { _cbox_agents_probe || true; }
+  return $rc
 }
 
 # Removes the old images that rebuilds leave behind: a rebuild moves the image
@@ -7450,7 +8710,9 @@ _cbox_create() {
   local mode="$2"
 
   # A new container still has the image's flux.
-  rm -f "$CBOX_DATA_DIR/.flux-installed-$name" "$CBOX_DATA_DIR/.claude-wrapper-$name"
+  rm -f "$CBOX_DATA_DIR/.flux-installed-$name" "$CBOX_DATA_DIR/.claude-wrapper-$name" "$CBOX_DATA_DIR/.readonly-$name"
+  # What an agent on the Mac also uses goes in read-only (see _cbox_mac_owner).
+  local _macp="" _owner _ronote=()
 
   local config_mounts="" _cm
   if [[ "$mode" == "normal" ]]; then
@@ -7459,14 +8721,6 @@ _cbox_create() {
 
   local agent_bin
   agent_bin=$(_cbox_agent_bin)
-
-  if [[ "$agent_bin" == "claude" ]]; then
-    _cbox_generate_claude_json "$name" "$mode"
-    _cbox_seed_claude_dir
-    mkdir -p "$CBOX_CLAUDE_DIR/projects"
-  fi
-
-  local claude_json="$CBOX_DATA_DIR/.claude-$name.json"
 
   _cbox_ensure_image || return 1
 
@@ -7477,11 +8731,6 @@ _cbox_create() {
   fi
   # Warnings about the .cbox came with the ports (normal mode); its errors once.
   _memory=$(_cbox_project_memory 2>/dev/null) || { _cbox_project_settings >/dev/null; return 1; }
-  # A new container takes the account .cbox pins (afterwards a change asks).
-  if [[ "$agent_bin" == "claude" ]]; then
-    _cbox_account_pin_set "$name" "$(_cbox_project_account)"
-  fi
-
   _cbox_step "Creating $mode container '$name' ($agent_bin)..."
 
   local args=(
@@ -7510,9 +8759,14 @@ _cbox_create() {
   # The pin is the container's from now on: .cbox is writable from inside,
   # a change there takes effect only through cbox reset (as ports do).
 
-  if [[ "$agent_bin" == "claude" ]]; then
-    args+=(-v "$claude_json:/home/claude/.claude.json")
-  fi
+  # What each agent in the image needs in a new container (agents/*/hooks.sh):
+  # Claude Code's is always there, whichever agent starts the container.
+  local _a _here=()
+  for _a in $(_cbox_agent_names); do
+    [[ "$(_cbox_agent_conf "$_a" builtin)" == "true" ]] || _cbox_image_has "$_a" probe || continue
+    _here+=("$_a")
+    _cbox_agent_hook "$_a" create "$name" "$mode" || return 1
+  done
 
   # git on the Mac runs commands named in .git/config (core.fsmonitor, filters,
   # core.sshCommand, …) and in .git/hooks — with your Keychain and SSH keys.
@@ -7589,6 +8843,23 @@ _cbox_create() {
     while IFS= read -r _cm; do
       [[ -n "$_cm" ]] && args+=(-v "$_cm")
     done <<<"$config_mounts"
+    # The agents' own folders (home in agent.conf), after ~/.config, which
+    # some of them lie in. A folder shared from the Mac (CBOX_SHARE_CONFIG)
+    # takes the place of its own.
+    local _h
+    _macp=$(_cbox_mac_agent_paths)
+    for _a in ${_here[@]+"${_here[@]}"}; do
+      while IFS= read -r _h; do
+        [[ -n "$_h" && $'\n'"$config_mounts" != *":${_h#*:}:ro"* ]] || continue
+        mkdir -p "${_h%%:*}"
+        if _owner=$(_cbox_mac_owner "${_h%%:*}" "$_macp"); then
+          _ronote+=("$(_cbox_resolve_path "${_h%%:*}")|$_owner")
+          _h+=":ro"
+        fi
+        args+=(-v "$_h")
+      done < <(_cbox_agent_homes "$_a")
+    done
+    unset _h
     # These folders are writable from the container, and claudedot (or you)
     # runs git in them on the Mac: a planted .git/config or hook would run
     # there. Their git dir is not needed inside, so all of it is read-only
@@ -7662,12 +8933,20 @@ _cbox_create() {
   local _ro="" _link _target _kept _nested _scan_dirs=("$CBOX_CLAUDE_DIR")
   local _targets=() _mounted=()
   [[ "$mode" == "safe" ]] && _ro=":ro"
-  [[ "$mode" == "normal" ]] && _scan_dirs+=("$CBOX_HOST_CONFIG_DIR")
+  if [[ "$mode" == "normal" ]]; then
+    _scan_dirs+=("$CBOX_HOST_CONFIG_DIR")
+    # The agents' own folders, e.g. opencode/opencode.jsonc into your dotfiles.
+    # Resolved: a folder that is itself a link is mounted as the folder.
+    while IFS= read -r _link; do
+      [[ -d "$_link" ]] && _scan_dirs+=("$(_cbox_resolve_path "$_link")")
+    done < <(_cbox_agent_home_dirs)
+  fi
   while IFS= read -r _link; do
     _target=$(_cbox_resolve_path "$_link")
     [[ -e "$_target" ]] || continue
     [[ "$_target" == "$CBOX_CLAUDE_DIR"* ]] && continue
     [[ "$mode" == "normal" && ( "$_target" == "$CBOX_HOST_CONFIG_DIR" || "$_target" == "$CBOX_HOST_CONFIG_DIR/"* ) ]] && continue
+    [[ "$mode" == "normal" && ( "$_target" == "$_CBOX_CONFIG_DIR/."* ) ]] && continue
     [[ "$_target" == "$PWD" || "$_target" == "$PWD/"* ]] && continue
     if _cbox_holds_host_config "$_target"; then
       echo "⚠  $_link points to $_target, which holds config that runs on this Mac — not mounted." >&2
@@ -7683,9 +8962,17 @@ _cbox_create() {
     done
     (( _nested )) && continue
     _mounted+=("$_target")
-    args+=(-v "$_target:$_target$_ro")
+    if [[ -z "$_ro" ]] && _owner=$(_cbox_mac_owner "$_target" "$_macp"); then
+      _ronote+=("$_target|$_owner")
+      args+=(-v "$_target:$_target:ro")
+    else
+      args+=(-v "$_target:$_target$_ro")
+    fi
   done < <(printf '%s\n' ${_targets[@]+"${_targets[@]}"} | LC_ALL=C sort)
   unset _ro _link _target _kept _nested _scan_dirs _targets _mounted
+  if (( ${#_ronote[@]} )); then
+    printf '%s\n' "${_ronote[@]}" | sort -u > "$CBOX_DATA_DIR/.readonly-$name"
+  fi
 
   # Ports the project's .cbox lists (normal mode): on the host's 127.0.0.1
   # only. The label lets a session tell when .cbox has changed since.
@@ -7932,9 +9219,14 @@ credentials, MCP servers, accounts, the image, what is new), read it and
 answer from it. `cbox` commands run in a terminal on the
 host, not in this container: tell the user what to run there.'
 _cbox_docs_install() {
-  local name="$1" src="$_CBOX_OWN_BUILD_DIR" sum stamp tmp f
+  local name="$1" src="$_CBOX_OWN_BUILD_DIR" sum stamp tmp f note="$_CBOX_DOCS_NOTE"
   [[ -f "$src/README.md" && -d "$src/docs" ]] || return 0
-  sum=$({ printf '%s\n' "$_CBOX_DOCS_NOTE"; cat "$src/README.md" "$src"/docs/*.md "$src/CHANGELOG.md" 2>/dev/null; } | cksum | cut -d' ' -f1)
+  # What the other agents add for Claude, e.g. how to ask Codex.
+  local _a _n
+  for _a in $(_cbox_agent_extras); do
+    _n=$(_cbox_agent_hook "$_a" note "$name") && [[ -n "$_n" ]] && note+=$'\n'"$_n"
+  done
+  sum=$({ printf '%s\n' "$note"; cat "$src/README.md" "$src"/docs/*.md "$src/CHANGELOG.md" 2>/dev/null; } | cksum | cut -d' ' -f1)
   stamp="$CBOX_DATA_DIR/.docs-installed-$name"
   [[ "$(cat "$stamp" 2>/dev/null)" == "$sum" ]] && return 0
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/cbox-docs.XXXXXX") || return 0
@@ -7942,7 +9234,7 @@ _cbox_docs_install() {
   command cp "$src/README.md" "$tmp/"
   [[ -f "$src/CHANGELOG.md" ]] && command cp "$src/CHANGELOG.md" "$tmp/"
   for f in "$src"/docs/*.md; do command cp "$f" "$tmp/docs/"; done
-  printf '%s\n' "$_CBOX_DOCS_NOTE" > "$tmp/.claude-note.md"
+  printf '%s\n' "$note" > "$tmp/.claude-note.md"
   # shellcheck disable=SC2016  # expanded in the container
   if tar -c -C "$tmp" . 2>/dev/null | $_CBOX_CMD exec -i --user root "$name" sh -c '
       set -e
@@ -8419,6 +9711,55 @@ _cbox_on_start() {
 # enter container
 # ---------------------------------------------------------
 
+# Compat, remove after 2027-01-31 (with _CBOX_OLD_PATH_VARS): after the
+# session, a cbox.env that still moves cbox's fixed folders.
+_cbox_old_path_note() {
+  local v now new
+  for v in $_CBOX_OLD_PATH_VARS; do
+    case "$v" in
+      CBOX_CLAUDE_DIR)      now=$CBOX_CLAUDE_DIR new="$_CBOX_CONFIG_DIR/.claude" ;;
+      CBOX_HOST_CONFIG_DIR) now=$CBOX_HOST_CONFIG_DIR new="$_CBOX_CONFIG_DIR/.config" ;;
+      CBOX_SHARE_DIR)       now=$CBOX_SHARE_DIR new="${XDG_CACHE_HOME:-$HOME/.cache}/claudebox/share" ;;
+      CBOX_PLAYWRIGHT_DIR)  now=$CBOX_PLAYWRIGHT_DIR new="$CBOX_DATA_DIR/ms-playwright" ;;
+      CBOX_MCP_CONFIG)      now=$CBOX_MCP_CONFIG new="$_CBOX_CONFIG_DIR/mcp.json" ;;
+      CBOX_WARDEN_DIR)      now=$CBOX_WARDEN_DIR new="$CBOX_DATA_DIR/warden" ;;
+      CBOX_BUILD_DIR)
+        echo "ℹ  CBOX_BUILD_DIR in cbox.env goes away soon: link your dockerfile as $(_cbox_shown "$_CBOX_CONFIG_DIR/image/dockerfile") and remove the line"
+        continue ;;
+      *) continue ;;
+    esac
+    if [[ "$(_cbox_resolve_path "$now")" == "$(_cbox_resolve_path "$new")" ]]; then
+      echo "ℹ  $v in cbox.env goes away soon: remove the line (it names the default)"
+    else
+      echo "ℹ  $v in cbox.env goes away soon: move $(_cbox_shown "$now") to $(_cbox_shown "$new") and remove the line"
+    fi
+  done
+  return 0
+}
+
+# Before a session: the agent is one cbox knows, may start in this mode, and
+# the container has it. Otherwise the start stops and says how to fix it, for
+# CBOX_AGENT as for an agent named at the start (cbox oc).
+_cbox_agent_check() {
+  local name="$1" mode="$2" agent title from=""
+  [[ -n "${_CBOX_AGENT_NAMED:-}" ]] || from=" (CBOX_AGENT)"
+  if ! agent=$(_cbox_agent_word "${CBOX_AGENT:-claude}"); then
+    echo "✘ CBOX_AGENT=$CBOX_AGENT is not an agent cbox knows: $(_cbox_agent_names | tr '\n' ' ' | sed 's/ $//; s/ /, /g')."
+    echo "  Change it in $(_cbox_shown "$_CBOX_ENV_FILE")"
+    return 1
+  fi
+  [[ "$(_cbox_agent_conf "$agent" builtin)" == "true" ]] && return 0
+  title=$(_cbox_agent_conf "$agent" title || echo "$agent")
+  if [[ " $(_cbox_agent_conf "$agent" modes || echo normal safe) " != *" $mode "* ]]; then
+    echo "✘ $title$from does not run in $mode mode yet. Claude Code instead: cbox $mode claude"
+    return 1
+  fi
+  $_CBOX_CMD exec "$name" sh -c "command -v $(_cbox_agent_conf "$agent" command || echo "$agent")" >/dev/null 2>&1 && return 0
+  echo "✘ $title$from is not in this container. Add it to your image (dockerfile.example, docs/image.md),"
+  echo "  or try it: cbox shell, then sudo npm install -g $(_cbox_agent_pkg_of "$agent")"
+  return 1
+}
+
 _cbox_enter() {
   local name="$1"
   local command="$2"
@@ -8428,33 +9769,26 @@ _cbox_enter() {
 
   local agent_bin
   agent_bin=$(_cbox_agent_bin)
+  if [[ "$command" != "zsh" ]] && ! _cbox_agent_check "$name" "$mode"; then
+    # Started just for this: stop it again, unless other sessions use it.
+    local _probe=0
+    _cbox_container_has_sessions "$name" || _probe=$?
+    [[ "$stop_on_exit" == "yes" ]] && (( _probe == 1 )) && $_CBOX_CMD stop "$name" >/dev/null 2>&1
+    return 1
+  fi
 
   if [[ "$command" != "zsh" ]]; then
     _cbox_busy_begin "checking for ${agent_bin} updates..."
     _cbox_maybe_update "$name" "$mode"
-    _cbox_busy_begin "syncing Claude config..."
+    _cbox_busy_begin "syncing config..."
     if command -v cdot >/dev/null 2>&1 && _cbox_check_companion_api cdot "$_CBOX_CDOT_API"; then
-      if [[ "$agent_bin" == "claude" ]]; then
-        if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
-          _cbox_cdot _pull
-          [[ "$mode" != "safe" ]] && _cbox_cdot _pull-history "$name"
-        else
-          _cbox_cdot _pull >/dev/null 2>&1
-          [[ "$mode" != "safe" ]] && _cbox_cdot _pull-history "$name" >/dev/null 2>&1
-        fi
-      elif [[ "$agent_bin" == "opencode" ]]; then
-        if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
-          _cbox_cdot _pull-opencode
-        else
-          _cbox_cdot _pull-opencode >/dev/null 2>&1
-        fi
-      fi
+      _cbox_agent_hook "$agent_bin" pull "$name" "$mode"
     fi
   fi
 
   _cbox_busy_begin "preparing session..."
   local _audio=0
-  if [[ -n "${CBOX_AUDIO:-}" ]] && [[ "$mode" != "safe" ]] && [[ "$agent_bin" == "claude" ]]; then
+  if [[ -n "${CBOX_AUDIO:-}" ]] && [[ "$mode" != "safe" ]] && _cbox_agent_can "$agent_bin" voice; then
     _cbox_audio_start && _audio=1
   fi
 
@@ -8463,7 +9797,10 @@ _cbox_enter() {
   local _exec_args=(-it -w "/Workspace/$name" -e "CBOX_CONTAINER=$name")
   # Which terminal window this session runs in, for host MCP servers (relay).
   _exec_args+=(-e "CBOX_SESSION_TERM=$(_cbox_session_term)")
+  # The agent's own start command (agents/<name>/agent.conf), e.g. Codex's
+  # with its sandbox off: the container is the sandbox.
   local _run="$command" _g _tunnel=$_audio _warden_mcp="" _warden_oc="" _warden_mail=""
+  [[ "$command" == "$agent_bin" ]] && _run=$(_cbox_agent_conf "$agent_bin" start || echo "$command")
   if (( _audio )); then
     # Through the tunnel, PulseAudio sees a local client and would offer shared
     # memory, which cannot cross it: the client has to turn it off.
@@ -8477,11 +9814,10 @@ _cbox_enter() {
   _cbox_mask_check "$name" "$mode"
   _cbox_ports_check "$name" "$mode"
   _cbox_memory_check "$name"
-  if [[ "$agent_bin" == "claude" ]]; then
-    _cbox_account_start "$name" "$command" || return 1
-  elif [[ -n "${_CBOX_ACCOUNT_ONCE:-}" ]]; then
-    echo "ℹ  --account applies to Claude Code only; $agent_bin keeps its own login."
+  if [[ -n "${_CBOX_ACCOUNT_ONCE:-}" ]] && ! _cbox_agent_can "$agent_bin" account; then
+    echo "ℹ  --account applies to Claude Code only; $(_cbox_agent_conf "$agent_bin" title) keeps its own login."
   fi
+  _cbox_agent_hook "$agent_bin" prepare "$name" "$mode" "$command" || return 1
   # Several agents can share a container: say so before one more would not fit.
   _run="$(_cbox_low_memory_note); $_run"
   _run="print $_CBOX_OOM_ADJ >| /proc/self/oom_score_adj 2>/dev/null; $_run"
@@ -8541,50 +9877,7 @@ _cbox_enter() {
     done < <(_cbox_warden_start "$name")
   fi
 
-  if [[ "$agent_bin" == "claude" ]]; then
-    # The account's token (cbox account). Docker takes the value from its
-    # environment, not from its arguments, which other users can read on
-    # Linux; macOS shows a process's arguments only to its own user.
-    if [[ -n "${_CBOX_ACCOUNT_TOKEN:-}" ]]; then
-      if [[ "$_CBOX_RUNTIME" == "docker" ]]; then
-        _exec_args+=(-e CLAUDE_CODE_OAUTH_TOKEN)
-      else
-        _exec_args+=(-e "CLAUDE_CODE_OAUTH_TOKEN=$_CBOX_ACCOUNT_TOKEN")
-      fi
-      # The account's name (not secret), e.g. for a statusline.
-      _exec_args+=(-e "CBOX_ACCOUNT=$_CBOX_ACCOUNT_ALIAS")
-      # Account names are [A-Za-z0-9._-] (_cbox_account_valid_name).
-      _run="mkdir -p ${_CBOX_ACCOUNT_MARK%/*} && print -r -- '$_CBOX_ACCOUNT_ALIAS' >| $_CBOX_ACCOUNT_MARK; $_run"
-    else
-      _run="rm -f $_CBOX_ACCOUNT_MARK; $_run"
-    fi
-    [[ "$mode" != "safe" ]] && _cbox_mcp_relay_start "$name"
-    _cbox_generate_claude_json "$name" "$mode" "$_warden_mcp"
-    # Safe sessions: WebFetch without Claude Code's question; a host not on the
-    # allow list is asked about on the host instead. Safe sessions have no mail,
-    # so this is the only --settings then.
-    if [[ "$mode" == "safe" && "$command" == "claude" ]]; then
-      local _safe_settings
-      _safe_settings=$(_cbox_safe_settings_json | base64 | tr -d '\n')
-      _run="mkdir -p ${_CBOX_SAFE_SETTINGS%/*} && print -rn -- '$_safe_settings' | base64 -d >| $_CBOX_SAFE_SETTINGS; $_run --settings $_CBOX_SAFE_SETTINGS"
-    fi
-    # Mail wakes the idle agent: hooks of cbox's own settings file, next to
-    # (not in) the user's settings.json.
-    if [[ -n "$_warden_mail" && "$command" == "claude" ]]; then
-      local _hooks
-      _hooks=$(_cbox_mail_hooks_json | base64 | tr -d '\n')
-      _run="mkdir -p ${_CBOX_MAIL_HOOKS%/*} && print -rn -- '$_hooks' | base64 -d >| $_CBOX_MAIL_HOOKS; $_run --settings $_CBOX_MAIL_HOOKS"
-    fi
-  elif [[ "$agent_bin" == "opencode" && "$mode" != "safe" ]]; then
-    _cbox_mcp_relay_start "$name"
-    local _oc
-    _oc=$(python3 -c "$(_cbox_mcp_py)" opencode-config "$CBOX_MCP_CONFIG" "$_CBOX_MCP_RELAY" \
-      "$_warden_mcp" "$_warden_oc" | base64 | tr -d '\n')
-    if [[ -n "$_oc" ]]; then
-      _exec_args+=(-e "OPENCODE_CONFIG=$_CBOX_OPENCODE_CONFIG")
-      _run="mkdir -p ${_CBOX_OPENCODE_CONFIG%/*} && print -rn -- '$_oc' | base64 -d >| $_CBOX_OPENCODE_CONFIG; $_run"
-    fi
-  fi
+  _cbox_agent_hook "$agent_bin" start "$name" "$mode" "$command"
 
   if (( _tunnel )); then
     _cbox_tunnel_start "$name" "$_egress"
@@ -8594,7 +9887,7 @@ _cbox_enter() {
 
   _cbox_flux_install "$name"
   _cbox_docs_install "$name"
-  [[ "$agent_bin" == "claude" ]] && _cbox_claude_wrapper_install "$name"
+  _cbox_agent_hook "$agent_bin" ready "$name"
 
   # A spinner only: after the session, Claude's last screen is what stays.
   _cbox_step "Entering container '$name'..."
@@ -8623,6 +9916,11 @@ _cbox_enter() {
   # including stopping the container.
   CLAUDE_CODE_OAUTH_TOKEN="${_CBOX_ACCOUNT_TOKEN:-}" $_CBOX_CMD exec "${_exec_args[@]}" "$name" zsh -ic "$_run" || true
   [[ -z "${_CBOX_ACCOUNT_ALIAS:-}" ]] || _cbox_account_age_check "$_CBOX_ACCOUNT_ALIAS"
+  # After the session: what each agent in the image would tell you.
+  local _a
+  for _a in $(_cbox_agent_names); do _cbox_agent_hook "$_a" after "$name" "$mode"; done
+  _cbox_readonly_note "$name"
+  _cbox_old_path_note
   trap - HUP TERM
   _cbox_awake_stop
 
@@ -8630,12 +9928,7 @@ _cbox_enter() {
 
   if [[ "$command" != "zsh" && "$mode" != "safe" ]]; then
     if command -v cdot >/dev/null 2>&1 && _cbox_check_companion_api cdot "$_CBOX_CDOT_API"; then
-      if [[ "$agent_bin" == "claude" ]]; then
-        _cbox_cdot_push _push
-        _cbox_cdot_push _push-history "$name"
-      elif [[ "$agent_bin" == "opencode" ]]; then
-        _cbox_cdot_push _push-opencode
-      fi
+      _cbox_agent_hook "$agent_bin" push "$name" "$mode"
     fi
   fi
 
@@ -8780,12 +10073,27 @@ _cbox_doctor_inline() {
   fi
 
   echo "Active agent: $(_cbox_agent_bin) (CBOX_AGENT=${CBOX_AGENT:-claude})"
+  local _a _shown
+  _shown=$(_cbox_agent_shown | paste -sd, - | sed 's/,/, /g')
+  if [[ -d "$(_cbox_agents_dir)" ]]; then
+    if [[ -n "$_shown" ]]; then
+      echo "ℹ other agents in the image: $_shown"
+    else
+      echo "ℹ other agents in the image: none (to add one, see dockerfile.example)"
+    fi
+  else
+    echo "✘ other agents unavailable: cbox's agents folder is missing ($(_cbox_shown "$(_cbox_agents_dir)")); reinstall claudebox"
+  fi
 
-  [[ -d "$CBOX_CLAUDE_DIR" ]] \
-    && echo "✔ Claude config dir exists ($CBOX_CLAUDE_DIR)" \
-    || echo "✘ Claude config dir missing ($CBOX_CLAUDE_DIR)"
+  _cbox_agent_hook claude doctor
 
   echo "ℹ settings: $(_cbox_shown "$_CBOX_ENV_FILE"), host MCP servers: $(_cbox_shown "$CBOX_MCP_CONFIG")"
+  local _add
+  if _add=$(_cbox_additions_dockerfile); then
+    echo "ℹ image additions: $(_cbox_shown "$_add")"
+  else
+    echo "ℹ image additions: none ($(_cbox_shown "$_CBOX_CONFIG_DIR/image/dockerfile"), see dockerfile.example)"
+  fi
   echo "ℹ data and logs (CBOX_DATA_DIR): $(_cbox_shown "$CBOX_DATA_DIR")"
 
   # Nothing prunes this cache automatically: unlike an image layer it survives
@@ -8801,12 +10109,7 @@ _cbox_doctor_inline() {
     echo "ℹ Playwright cache empty ($CBOX_PLAYWRIGHT_DIR) — filled on first use"
   fi
 
-  local _opencode_cfg="${CBOX_HOST_CONFIG_DIR}/opencode"
-  _cbox_shared_config_names | grep -qx opencode && _opencode_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
-  [[ -d "$_opencode_cfg" ]] \
-    && echo "✔ opencode config dir exists ($_opencode_cfg)" \
-    || echo "ℹ opencode config dir absent ($_opencode_cfg) — created on first run"
-  unset _opencode_cfg
+  for _a in $(_cbox_agent_extras); do _cbox_agent_hook "$_a" doctor; done
 
   if [[ -n "${CBOX_ZSHRC:-}" ]]; then
     [[ -f "$CBOX_ZSHRC" ]] \
@@ -8935,14 +10238,18 @@ cbox() {
       -h|--help) _cbox_help; return 0 ;;
       safe) _safe=1 _start=1 ;;
       shell) _shell=1 _start=1 ;;
-      oc|opencode) local CBOX_AGENT=opencode ;;
       -*) echo "✘ Unknown option: $1  (see cbox help)" >&2; return 1 ;;
       *)
-        if [[ -n "$_start" ]]; then
-          echo "✘ Unknown word '$1'. A session start combines: safe, shell, oc  (see cbox help)" >&2
+        # An agent's name or alias (agents/): cbox oc, cbox codex.
+        local _agent
+        if _agent=$(_cbox_agent_word "$1"); then
+          local CBOX_AGENT="$_agent" _CBOX_AGENT_NAMED=1
+        elif [[ -n "$_start" ]]; then
+          echo "✘ Unknown word '$1'. A session start combines: safe, shell, $(_cbox_agent_start_words)  (see cbox help)" >&2
           return 1
-        fi
-        break ;;
+        else
+          break
+        fi ;;
     esac
     shift
   done
@@ -9157,7 +10464,6 @@ _cbox_complete() {
     case "${1:-}" in
       -v|--verbose|--awake|--no-awake) shift ;;
       --keep) used="$used --keep"; shift ;;
-      oc|opencode) used="$used oc"; shift ;;
       --account)
         # The word after --account: a saved account's name.
         # Leaves out the account a plain start uses anyway (pin, else default).
@@ -9170,7 +10476,10 @@ _cbox_complete() {
           return 0
         fi
         shift 2 ;;
-      *) break ;;
+      *)
+        # One agent per start: cbox oc, cbox codex.
+        _cbox_agent_word "${1:-}" >/dev/null || break
+        used="$used agent"; shift ;;
     esac
   done
   # After start words: the ones not used yet (any order).
@@ -9178,13 +10487,20 @@ _cbox_complete() {
   for w in "$@"; do
     case "$w" in safe|shell|keepalive) ;; *) only_start=0 ;; esac
   done
+  local a agents=() words=()
+  for a in $(_cbox_agent_shown | tr '\n' ' '); do
+    agents+=("$(_cbox_agent_start_word "$a")")
+    words+=("$(_cbox_agent_start_word "$a")")
+    [[ "${words[${#words[@]}-1]}" == "$a" ]] || words+=("$a")
+  done
+  [[ " $used " == *" agent "* ]] && agents=()
   if (( $# > 0 && only_start )); then
-    for w in safe shell oc --keep; do [[ " $* $used " == *" $w "* ]] || echo "$w"; done
+    for w in safe shell ${agents[@]+"${agents[@]}"} --keep; do [[ " $* $used " == *" $w "* ]] || echo "$w"; done
     return 0
   fi
   case "$*" in
     "")
-      printf '%s\n' -v --verbose --awake --no-awake --account --keep safe shell oc opencode list stop reset \
+      printf '%s\n' -v --verbose --awake --no-awake --account --keep safe shell ${words[@]+"${words[@]}"} list stop reset \
         prune rebuild update doctor mcp warden account version help
       ;;
     help)                           printf '%s\n' warden account mcp ;;
@@ -9192,12 +10508,13 @@ _cbox_complete() {
     mcp)                            printf '%s\n' list import ;;
     account)                        printf '%s\n' list add use remove ;;
     "account use"|"account remove") _cbox_account_names ;;
-    warden)                         printf '%s\n' list edit secret approve test whatsapp mail log ;;
+    warden)                         printf '%s\n' list edit secret approve test tools whatsapp mail log ;;
     "warden secret")                echo set ;;
     "warden secret set"|"warden test") _cbox_warden_python names "$CBOX_WARDEN_DIR" 2>/dev/null ;;
     "warden whatsapp")              echo pick ;;
     "warden mail")                  printf '%s\n' show resume -f ;;
     "warden whatsapp pick")         _cbox_warden_python names "$CBOX_WARDEN_DIR" whatsapp 2>/dev/null ;;
+    "warden tools")                 _cbox_warden_python names "$CBOX_WARDEN_DIR" mcp 2>/dev/null ;;
     "warden whatsapp pick "*)
       if (( $# == 4 )); then echo --all; fi
       ;;

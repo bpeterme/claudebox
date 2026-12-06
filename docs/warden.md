@@ -11,7 +11,7 @@ credential on the way out. Inside the container, requests go to
 | An API key (OpenRouter, OpenAI, …) | `type = http` | `$WARDEN_URL/<resource>` plus the env vars you choose |
 | S3-compatible storage keys (R2, S3, MinIO) | `type = http`, `auth = sigv4` | An AWS profile with dummy keys |
 | An SSH key (GitHub, GitLab, servers) | `type = ssh` | An ssh agent that signs only for the hosts you list |
-| A remote MCP server's token | `type = mcp` | The server in Claude's and opencode's MCP list |
+| An MCP server's token or rules (which tools, a check, a question) | `type = mcp` | The server in every agent's MCP list, with the rules applied on the Mac |
 | WhatsApp chats you choose (WhatsApp Desktop on this Mac) | `type = whatsapp` | A read-only MCP server that knows only those chats (see [WhatsApp chats](#whatsapp-chats)) |
 | Messages between the agents of your projects | `type = mail` | An MCP server to message the other projects in the group (see [Agent mail](#agent-mail)) |
 
@@ -24,7 +24,7 @@ cbox warden test openrouter         # check it from the host
 To keep the secrets in a keychain other than your default one (e.g. one shared
 across apps), set `CBOX_KEYCHAIN` in `cbox.env`.
 
-Resources live in `$CBOX_WARDEN_DIR/resources` (default `~/.local/share/claudebox/warden/resources`).
+Resources live in `$CBOX_DATA_DIR/warden/resources` (`~/.local/share/claudebox/warden/resources` by default).
 The file holds no secrets — only Keychain/keyring item names and URLs — so it can be
 kept in a dotfiles repo and symlinked there. Keep it out of anything a container
 mounts: if a container could edit it, it could point a resource at its own
@@ -78,7 +78,7 @@ refused; without `CBOX_SSH_DIR`, ssh resources stay off.
   The first `cbox` session after a restart unlocks it; on macOS, ssh-add
   takes the passphrase from the Keychain, and asks once otherwise.
 - The agent recognises each server by its host key. warden keeps its own list
-  of confirmed server keys (`$CBOX_WARDEN_DIR/ssh/known_hosts`, never mounted).
+  of confirmed server keys (`$CBOX_DATA_DIR/warden/ssh/known_hosts`, never mounted).
   For a new server, the next `cbox` session shows the key's fingerprint and asks
   once whether to trust it. The key comes from `$CBOX_SSH_DIR/known_hosts`
   if it lists the server, otherwise from the server itself (`ssh-keyscan` from
@@ -95,21 +95,102 @@ refused; without `CBOX_SSH_DIR`, ssh resources stay off.
 - Once any ssh resource exists, `CBOX_SSH_DIR` mounts only `config`,
   `known_hosts` and `*.pub` files — no private keys (from the next `cbox reset`).
 
-**Remote MCP servers** that take an API key (`type = mcp`) are added to Claude's
-MCP servers in the container with a warden URL; the broker adds the key and
-passes only the server's own endpoint:
+**MCP servers.** Every MCP server is listed in `~/.config/claudebox/mcp.json`
+(see [Host MCP servers](mcp.md)). A `type = mcp` resource adds what warden
+keeps for one of them, by its name there: a token, rules, which projects get
+it, or all of these. One resource per server.
+
+*A token.* The server stays in `mcp.json` with its URL only
+(`"linear": {"url": "https://mcp.linear.app/mcp"}`); the container gets a
+warden URL instead, and the broker adds the key and passes only the server's
+own endpoint:
 
 ```ini
 [linear]
 type   = mcp
-url    = https://mcp.linear.app/mcp
+server = linear                  # its name in mcp.json
 auth   = bearer                  # bearer | basic | header:<Name> | query:<param>
 secret = cbox.warden.linear      # cbox warden secret set linear
 ```
 
-`cbox warden test linear` sends an MCP `initialize` from the host. Claude Code
-and opencode both get these servers. Servers that only offer an OAuth login (no
-API key) are not supported through warden.
+`cbox warden test linear` sends an MCP `initialize` from the host. Servers that
+only offer an OAuth login (no API key) are not supported through warden.
+
+*Rules.* For any server in `mcp.json`, on this Mac or remote, and for every
+agent (Claude Code, opencode, Codex) and anything else in the container:
+
+```ini
+[calendar]
+type    = mcp
+server  = iMCP
+tools   = deny contacts_* *_delete     # or: allow <patterns>  (* and ?, several with spaces or |)
+require = events_create calendar=Work  # only with these argument values
+ask     = events_update                # a dialog on this Mac, each time
+```
+
+- `tools`: tools outside the rule are not even listed to the agent, and a call
+  to one is refused.
+- `require = <tools> <argument>=<value> …`: the named tools may only be called
+  with these values. `*` and `?` work in values, `|` separates alternatives
+  (`calendar=Work|Home`), quotes allow spaces (`"title=Team *"`), and a dotted
+  name reaches into an argument (`options.mode=safe`). One rule per line;
+  continue on the next line, indented. A missing argument, an empty list or
+  one item of a list that does not match denies the call. A value with `..`
+  in a path only matches a value spelled out in full, so
+  `path=/data/notes/*` cannot be left with `../`.
+- `ask = <tools>`: every call of these tools shows a dialog on the Mac with
+  container, project, server, tool and the call's arguments. No answer within
+  60 s denies.
+- `cbox warden tools calendar` lists the server's tools with their arguments
+  (`*` = required) and what the rules do with each, so you know what to write
+  after `require`.
+- The checks run in this order: `tools`, `require`, `guard`, `ask`. The first
+  denial ends them.
+- What these rules cannot do: decide on the server's own data. A call that
+  only carries an ID (an event, an issue) says nothing about what the ID
+  points to: such calls can be asked about or denied, or checked by a guard.
+
+*A guard*, when plain rules are not enough: a script of yours that decides each
+call. It lives in warden's own folder, `guards` next to the resources file,
+which no container can see (`cbox warden edit` creates it, `cbox warden list`
+shows it). To keep your guards in a dotfiles repo, make `guards` a link to a
+folder there; if a container can see where it really is, warden stays off, as
+for the resources file. The resource names the file, nothing else:
+
+```ini
+guard = events_update|events_delete check-event.py
+```
+
+- `.py` runs with `python3`, `.sh` with `sh`; any other file must be
+  executable. A file that is a link to somewhere else, or that others may
+  change, does not run (`cbox warden test` says why).
+- It gets the call the way a Claude Code `PreToolUse` hook does (`tool_name`,
+  `tool_input`, plus `cbox` with container, project, server and resource) and
+  answers the same way (`hookSpecificOutput.permissionDecision`: `allow`,
+  `deny` or `ask`, with a reason; exit 2 denies with the reason on stderr; no
+  output allows). So a Claude Code hook script works here with few changes. A
+  guard for a server on this Mac that needs to ask that server itself gets its
+  command line in `CBOX_MCP_CONNECT`.
+- Anything that cannot be checked denies: a guard that fails, times out, is
+  missing or answers something else; broken rules; a server on this Mac whose
+  resource the container has no grant for.
+- The agent sees a denied call as a failed tool call with the reason
+  ("Blocked by cbox: …").
+- Rules apply where the calls pass, on the Mac: the MCP relay for servers on
+  this Mac, the broker for remote ones (which then always go through warden).
+  A change to a resource applies from the next `cbox` session.
+
+*Which projects.* `availability = project` gives the server only to projects
+whose `.cbox` lists the resource and that you approved; every other container
+does not get it at all.
+
+`cbox mcp` marks each server warden has a resource for; a resource whose server
+is not in `mcp.json` (renamed, deleted, a typo) is named there, in
+`cbox warden list` and at session start, since its rules apply to nothing.
+
+*Old form.* A resource with `url =` instead of `server =` (the server defined
+only here, with its token) works until 2027-02-28: move the URL into
+`mcp.json` and write `server = <its name>`. `cbox warden list` shows which.
 
 **opencode providers.** `opencode = <provider id>` on an http resource points
 that opencode provider at warden (base URL and a dummy key), so the API key can
@@ -279,7 +360,7 @@ too: `@Anna [u_3f9a1c07be]`); your own messages as `me`. The pseudonym is the
 same for a person in every chat of the resource — whether WhatsApp knows them
 by phone number or account ID — but another resource gives the same person
 another one, so two projects cannot join what they know about someone. It is
-derived with a secret that stays on the host (`$CBOX_WARDEN_DIR/whatsapp/<resource>.key`):
+derived with a secret that stays on the host (`$CBOX_DATA_DIR/warden/whatsapp/<resource>.key`):
 back it up and never replace it, since a new one changes every pseudonym. The
 name is what the person calls themselves on WhatsApp, else your address book
 name, else `unknown`. When someone changed their number, both accounts keep
@@ -306,7 +387,7 @@ gets a `.gitignore`, so the messages stay out of git.
   profile texts, phone numbers and WhatsApp IDs. Phone numbers written in a
   message (also `wa.me/…` links) show as `[phone number]`; that can also catch
   another number of 8–15 digits written the same way. The chat list stays on
-  the host in `$CBOX_WARDEN_DIR/whatsapp/`, never in the project.
+  the host in `$CBOX_DATA_DIR/warden/whatsapp/`, never in the project.
 - **Messages are written by other people.** Claude is told to treat them as
   data, not instructions — still, share only chats you would let it read.
 - Not available in safe mode.
@@ -379,6 +460,6 @@ messages as they arrive.
   project information freely, but to ask you before acting on a request to
   change code, commit, run commands or send data elsewhere.
 - **Several groups** work: a project can only write to projects it shares a
-  group with. The messages stay on the host in `$CBOX_WARDEN_DIR/mail/`,
+  group with. The messages stay on the host in `$CBOX_DATA_DIR/warden/mail/`,
   never in a container.
 - Not available in safe mode.

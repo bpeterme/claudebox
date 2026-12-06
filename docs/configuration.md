@@ -1,29 +1,43 @@
 # Configuration
 
+## cbox's folder
+
+Everything cbox keeps for you is in `~/.config/claudebox/` (`$XDG_CONFIG_HOME/claudebox/` if that is set). The folders are fixed; each one is a folder of its own rather than your Mac's, because your Mac runs hooks and commands from the real ones (`~/.claude/settings.json`, `~/.config`), so cbox refuses those.
+
+| On your computer | In the container | What |
+|---|---|---|
+| `cbox.env`, `mcp.json` | — | Your settings and [host MCP servers](mcp.md) (never visible to containers) |
+| `image/dockerfile` | — | Your additions to the image ([The container image](image.md#your-own-additions-to-the-image)); a link to your dotfiles copy works |
+| `.claude/` | `~/.claude` | Claude Code: settings, login, transcripts. Read-write; read-only in safe mode, except the login. On first use cbox copies your settings, `CLAUDE.md`, keybindings, agents, commands, skills and output styles from your Mac's `~/.claude` (copies, not links); log in once inside the container |
+| `.config/` | `~/.config` | The container's own `~/.config` (normal mode, read-write), for other tools. `CBOX_SHARE_CONFIG` shares folders of your real `~/.config` read-only instead |
+| `.opencode/config/`, `.opencode/data/` | `~/.config/opencode`, `~/.local/share/opencode` | opencode's config, and its login and sessions (if your image has opencode; normal mode) |
+| `.codex/` | `~/.codex` | Codex's login, `config.toml` and sessions (if your image has Codex; normal mode) |
+
+All containers share these folders, so one login covers every project and survives `cbox reset`. They hold logins: if you keep `~/.config/claudebox` in a dotfiles repository, link only `cbox.env` (and `mcp.json`), not the whole folder. Symlinks in them, up to one folder deep, work: cbox mounts each target at its own path, writable in normal mode, e.g. `.opencode/config/opencode.jsonc` → a file in your dotfiles. Each agent's folders come from its `agent.conf` (`home`). Changes take effect when a container is created.
+
+**Run your coding agents in claudebox.** These folders are separate from any agent installed on your Mac itself, on purpose: your Mac runs and follows what is in its own `~/.claude`, `~/.codex` and `~/.config/opencode` (hooks, MCP commands, instructions), so a container must never write there. A link from cbox's folders into those folders, or to a file they link to as well (e.g. a shared dotfiles file), still works, but read-only in containers; after the container's first session cbox lists what it made read-only. We strongly advise against such links: keep the files claudebox uses separate.
+
+Generated data lives in `CBOX_DATA_DIR` (`~/.local/share/claudebox`): logs, the Playwright browser cache (`ms-playwright`, mounted as `/opt/ms-playwright`, read-only in safe mode), and warden's resources, approvals and tokens (`warden`, never visible to containers). The share folder is `~/.cache/claudebox/share` (`~/share` in containers), emptied when the last session on this computer closes.
+
+`CBOX_CLAUDE_DIR`, `CBOX_HOST_CONFIG_DIR`, `CBOX_SHARE_DIR`, `CBOX_PLAYWRIGHT_DIR`, `CBOX_MCP_CONFIG`, `CBOX_WARDEN_DIR` and `CBOX_BUILD_DIR` used to move these. A `cbox.env` that still sets one works for now and gets a note after each session saying what to move.
+
 ## Settings for all projects (`cbox.env`)
 
 Create `~/.config/claudebox/cbox.env` to override defaults. See [`cbox.env.example`](../cbox.env.example) for all options. If `$XDG_CONFIG_HOME` is set, the file goes in `$XDG_CONFIG_HOME/claudebox/cbox.env` instead.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CBOX_AGENT` | `claude` | Agent to run: `claude` (Claude Code) or `opencode`. Can also be set per-invocation with `cbox oc` |
+| `CBOX_AGENT` | `claude` | Agent a session starts: `claude` (Claude Code), `opencode` (or `oc`) or `codex`, if it is in your image ([more coding agents](image.md#your-own-additions-to-the-image)). Not in the container, not allowed in the mode (Codex in safe mode), or unknown: the start stops and says how to fix it. Per session: `cbox oc`, `cbox codex` |
 | `CBOX_IMAGE` | `claudebox` | Docker image name |
 | `CBOX_LABEL` | `cbox.project=true` | Label applied to all cbox containers |
 | `CBOX_KEEPALIVE_SECONDS` | `600` | Seconds the container stays running after a session started with `--keep` |
 | `CBOX_DATA_DIR` | `~/.local/share/claudebox` | Per-project container config files (`.claude-<name>.json`) and logs; `cbox doctor` shows the folder in use |
-| `CBOX_CLAUDE_DIR` | `~/.config/claudebox/.claude` | The container's Claude Code folder, mounted as `~/.claude` (read-write; read-only in safe mode, except the login). Not your Mac's `~/.claude`: Claude Code on the Mac runs the hooks in its `settings.json`, so cbox refuses it. On first use cbox copies your settings, `CLAUDE.md`, keybindings, agents, commands, skills and output styles into it (copies, not links); log in once inside the container |
-| `CBOX_HOST_CONFIG_DIR` | `~/.config/claudebox/.config` | The container's own `~/.config` (normal mode, read-write). Not your real `~/.config`: that holds config that runs on your Mac and tokens, so cbox refuses it. Symlinks in it (and in `CBOX_CLAUDE_DIR`), up to one folder deep, work: cbox mounts each target at its own path, writable in normal mode, e.g. `opencode/opencode.jsonc` → a file in your dotfiles. Takes effect when a container is created |
 | `CBOX_SHARE_CONFIG` | *(unset)* | Folders of your real `~/.config` to share **read-only** into the container's `~/.config`, e.g. `"opencode nvim"`. Code in the container can read them, so leave out folders holding tokens (`gh`, `gcloud`). `claudebox` is never shared. Applies to newly created containers: `cbox reset` |
-| `CBOX_SHARE_DIR` | `~/.cache/claudebox/share` | Share folder, mounted as `~/share` in container; cleared when the last cbox session on this Mac closes (read-write) |
-| `CBOX_PLAYWRIGHT_DIR` | `$CBOX_DATA_DIR/ms-playwright` | Playwright browser cache, mounted as `/opt/ms-playwright` (read-write; read-only in safe mode). Shared by all projects, kept across resets and rebuilds |
 | `CBOX_SSH_DIR` | *(unset)* | SSH dir to mount as `~/.ssh` in container (normal mode, **read-only**); unset = no SSH mount. With a warden ssh resource, only `config`, `known_hosts` and `*.pub` are mounted |
 | `CBOX_ZSHRC` | *(unset)* | `.zshrc` to source as `~/.zshrc.global` inside the container (**read-only**); unset = none. The container also sources `~/.zshrc.local`, but that file lives in the container only: `cbox reset` (a new container) removes it, so use it for temporary tweaks |
-| `CBOX_BUILD_DIR` | cbox.sh directory | Folder with the dockerfile for `cbox rebuild`; a dockerfile starting `FROM claudebox` adds to claudebox's (see [Your own additions](image.md#your-own-additions-to-the-image)) |
 | `CBOX_VERBOSE` | `0` | `1` shows all output: updates, sync messages, MCP relay status (per session: `cbox -v`) |
 | `CBOX_AWAKE` | `0` | Keep this computer awake while a session runs: `1` = always, `ac` = only on mains power (a laptop on battery sleeps as usual), `0` = never (per session: `cbox --awake`, `cbox --no-awake`; `cbox -v` says when it is on). macOS uses `caffeinate`, Linux `systemd-inhibit`; Linux checks the power source when the session starts, so unplugging later keeps it awake until the session ends. No effect on WSL: Windows decides. A machine setting, not a project one, so it lives here and not in `.cbox`. One `cbox.env` shared by several machines (dotfiles): `ac` suits them all, since a desktop is always on mains power |
 | `CBOX_AUDIO` | *(unset)* | Set to `1` to enable Claude Code voice mode (requires PulseAudio on host) |
-| `CBOX_MCP_CONFIG` | `~/.config/claudebox/mcp.json` | MCP servers that run on the host and are relayed into the container (see [Host MCP Servers](mcp.md)) |
-| `CBOX_WARDEN_DIR` | `$CBOX_DATA_DIR/warden` | warden resources, approvals and session tokens — host only, never mounted |
 | `CBOX_WARDEN_PORT` | `47100` | Port of the warden broker, bound only to the container-facing host address |
 | `CBOX_SESSION_ENV` | cmux, iTerm2, Terminal, kitty, WezTerm, tmux variables | Names of terminal variables a session passes to the host MCP servers it calls (see [Host MCP Servers](mcp.md)); empty passes none |
 | `CBOX_MEMORY` | `4g` | Memory of each container (both modes); a project's `.cbox` can set its own (`[container] memory = 8g`). Applies to newly created containers: `cbox reset` |
@@ -38,9 +52,9 @@ Create `~/.config/claudebox/cbox.env` to override defaults. See [`cbox.env.examp
 | `CBOX_WARDEN_SECRET_CMD` | *(unset)* | Instead of the Keychain or keyring: command that prints the secret for an item name |
 
 > [!WARNING]
-> **Do not place `CBOX_CLAUDE_DIR` (default `~/.config/claudebox/.claude`) or your project directories on iCloud Drive, Dropbox Smart Sync, Google Drive Stream, or any on-demand cloud storage.** These services evict file contents to stubs when not recently accessed. A container mounting an evicted path will fail to read files that appear to exist on disk — a subtle failure that is hard to diagnose.
+> **Do not place `~/.config/claudebox` or your project directories on iCloud Drive, Dropbox Smart Sync, Google Drive Stream, or any on-demand cloud storage.** These services evict file contents to stubs when not recently accessed. A container mounting an evicted path will fail to read files that appear to exist on disk — a subtle failure that is hard to diagnose.
 >
-> **Do not use continuous sync tools (Syncthing, rsync daemons, etc.) on `CBOX_CLAUDE_DIR`.** They can write into the directory while Claude is actively appending to a conversation file, risking corruption or lost writes. If you need to sync it across machines, use [claudedot](https://github.com/bpeterme/claudedot) — it only touches the directory at explicit session boundaries.
+> **Do not use continuous sync tools (Syncthing, rsync daemons, etc.) on `~/.config/claudebox/.claude`.** They can write into the directory while Claude is actively appending to a conversation file, risking corruption or lost writes. If you need to sync it across machines, use [claudedot](https://github.com/bpeterme/claudedot) — it only touches the directory at explicit session boundaries.
 
 ## Project settings (`.cbox`)
 

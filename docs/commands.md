@@ -2,7 +2,7 @@
 
 `cbox help` shows the commands; `cbox help warden`, `cbox help account` and `cbox help mcp` show one area each.
 
-**Start a session.** The words `safe`, `shell` and `oc` combine, in any order, with each other and with the start options: `cbox safe shell`, `cbox shell safe` and `cbox oc safe --keep` all work.
+**Start a session.** The words `safe`, `shell` and an agent's name (`oc`, `codex`) combine, in any order, with each other and with the start options: `cbox safe shell`, `cbox shell safe` and `cbox oc safe --keep` all work.
 
 | Command | Description |
 |---------|-------------|
@@ -10,7 +10,10 @@
 | `cbox safe` | The same, sandboxed (see [Normal and safe mode](modes.md)) |
 | `cbox shell` | A zsh shell instead of the agent, in the container's mode (a new one is normal) |
 | `cbox safe shell` | A zsh shell in a safe container |
-| `cbox oc` | opencode instead of Claude Code; also before other commands, e.g. `cbox oc update` |
+| `cbox oc` | opencode instead of Claude Code, once you added it to your image ([more coding agents](image.md#your-own-additions-to-the-image)) |
+| `cbox codex` | Codex instead of Claude Code (normal mode), once you added it to your image; see [Codex](codex.md) |
+
+`cbox help` lists only the agents your image has. An agent that is not in the container (named at the start or set as `CBOX_AGENT`) stops the start and says how to add it. `cbox claude` starts Claude Code when `CBOX_AGENT` names another agent.
 
 **Options for a start**
 
@@ -35,7 +38,7 @@
 
 | Command | Description |
 |---------|-------------|
-| `cbox update` | Force-update the active agent inside a running container |
+| `cbox update` | Force-update the coding agents inside a running container |
 | `cbox doctor` | Run environment diagnostics: where your settings, data and logs are, companion tool status and, on macOS, whether Apple container is up to date |
 | `cbox mcp` | Show host MCP servers and relay status |
 | `cbox mcp import` | Import MCP servers from Claude Desktop / Claude Code on the host |
@@ -45,6 +48,7 @@
 | `cbox warden secret set <resource>` | Store a resource's secret in the macOS Keychain (Linux: keyring) |
 | `cbox warden approve` | Approve what this project's `.cbox` asks warden for |
 | `cbox warden test <resource>` | Check a resource from the host |
+| `cbox warden tools <resource>` | An MCP server's tools and their arguments, and what the rules do with each |
 | `cbox warden whatsapp pick <resource>` | Choose the WhatsApp chats Claude may read (read-only) |
 | `cbox warden mail [show <thread>\|-f]` | Read what agents sent each other; `resume <thread>` lets a paused thread go on (see [Agent mail](warden.md#agent-mail)) |
 | `cbox warden log` | Show recent broker requests |

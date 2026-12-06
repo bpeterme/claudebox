@@ -55,6 +55,9 @@ PL
   unset CBOX_FOLDER_ASK CBOX_FOLDER_ALLOW
   # shellcheck source=/dev/null
   source "$CBOX_SH"
+  # An image without other coding agents, already checked: no test probes it
+  # by accident. Tests of the agents write their own list.
+  : > "$(_cbox_agents_file)"
   # The tests fake the runtime; on a Mac without Apple's `container` the real
   # check would refuse every safe container. Tests of the refusal override it.
   _cbox_mask_supported() { return 0; }
@@ -537,6 +540,16 @@ _wait_procs() {
   [[ "$output" == *"✔ r"*"remote"* ]]
   [[ "$output" == *"✘ l"*"not supported"* ]]
   [[ "$output" == *"relay for 'myapp' not running"* ]]
+}
+
+@test "cbox mcp: marks servers that warden has rules or a token for, and rules for a server that is gone" {
+  echo '{"mcpServers":{"imcp":{"command":"/bin/sh"},"r":{"url":"https://r.example.com/mcp"}}}' > "$CBOX_MCP_CONFIG"
+  CBOX_WARDEN_DIR="$BATS_TMPDIR/mcp-mark-warden"; rm -rf "$CBOX_WARDEN_DIR"; mkdir -p "$CBOX_WARDEN_DIR"
+  printf '[cal]\ntype = mcp\nserver = imcp\ntools = deny *_delete\n[old]\ntype = mcp\nserver = renamed\ntools = deny x\n' > "$CBOX_WARDEN_DIR/resources"
+  run _cbox_mcp_status "myapp"
+  [[ "$output" == *"✔ imcp"*"/bin/sh  [warden: cal]"* ]]
+  [[ "$output" != *"r.example.com/mcp  [warden"* ]]
+  [[ "$output" == *"⚠ warden resource 'old' names renamed, which is not here: its rules apply to nothing"* ]]
 }
 
 @test "cbox mcp: shows the latest relay problem under its server" {
@@ -1083,6 +1096,25 @@ _warden_relocate() {
   _warden_teardown
   [ "$ok_before" = 200 ]
   [[ "$output" == *"warden is off"*" 503" ]]
+}
+
+@test "warden guard: off when the guards folder links into a mounted dir; a link elsewhere is fine" {
+  _warden_setup
+  local outside="$BATS_TMPDIR/wguards-outside"
+  rm -rf "$outside" "$CBOX_SHARE_DIR/guards"; mkdir -p "$outside" "$CBOX_SHARE_DIR/guards"
+  ln -s "$outside" "$CBOX_WARDEN_DIR/guards"
+  run _warden_env
+  local ok_status=$status ok_err; ok_err=$(cat "$WT/stderr")
+  _cbox_warden_broker_stop
+  rm "$CBOX_WARDEN_DIR/guards"; ln -s "$CBOX_SHARE_DIR/guards" "$CBOX_WARDEN_DIR/guards"
+  run _warden_env
+  broker=$(_cbox_warden_broker_pid || true)
+  _warden_teardown
+  rm -rf "$CBOX_SHARE_DIR/guards"
+  [ "$ok_status" -eq 0 ] && [[ "$ok_err" != *"warden is off"* ]]
+  [ -z "$output" ]
+  [ -z "$broker" ]
+  [[ "$(cat "$WT/stderr")" == *"warden is off: $CBOX_SHARE_DIR/guards is visible inside containers"* ]] || { cat "$WT/stderr"; false; }
 }
 
 @test "warden guard: off when the warden dir itself is inside a mounted dir" {
@@ -1850,6 +1882,19 @@ _docs_install_setup() {
   [ "$(grep -c '^exec ' "$BATS_TMPDIR/runtime-calls")" -eq 2 ]
 }
 
+@test "_cbox_docs_install: the note teaches Codex only in containers that have it" {
+  _docs_install_setup
+  _cbox_rt_label() { [[ "$2" == cbox.codex ]] && echo "$LABEL"; }
+  LABEL="" _cbox_docs_install box1
+  run tar -xOf "$TARBALL" ./.claude-note.md
+  [[ "$output" != *Codex* ]]
+  # Getting Codex (a new container) changes the note, so it is copied again.
+  LABEL=on _cbox_docs_install box1
+  [ "$(grep -c '^exec ' "$BATS_TMPDIR/runtime-calls")" -eq 2 ]
+  run tar -xOf "$TARBALL" ./.claude-note.md
+  [[ "$output" == "<!-- cbox"*"/usr/share/doc/claudebox"*"# Codex"*"-s read-only"*"resume <thread_id>"* ]]
+}
+
 @test "_cbox_docs_install: the container keeps a CLAUDE.md cbox did not write" {
   _docs_install_setup
   # Run the container side for real, with its paths moved into a temp root.
@@ -2310,7 +2355,7 @@ _clean_stubs() {
 }
 
 # ---------------------------------------------------------------------------
-# _cbox_agent_bin / _cbox_agent_pkg
+# _cbox_agent_bin / _cbox_agent_pkgs
 # ---------------------------------------------------------------------------
 
 @test "_cbox_agent_bin: returns claude by default" {
@@ -2332,17 +2377,11 @@ _clean_stubs() {
   [ "$output" = "opencode" ]
 }
 
-@test "_cbox_agent_pkg: returns claude package by default" {
-  unset CBOX_AGENT
-  run _cbox_agent_pkg
-  [ "$status" -eq 0 ]
-  [ "$output" = "@anthropic-ai/claude-code" ]
-}
-
-@test "_cbox_agent_pkg: returns opencode-ai when CBOX_AGENT=opencode" {
-  CBOX_AGENT=opencode run _cbox_agent_pkg
-  [ "$status" -eq 0 ]
-  [ "$output" = "opencode-ai" ]
+@test "_cbox_agent_pkgs: Claude Code and every other agent cbox knows" {
+  [ "$(_cbox_agent_pkgs)" = "@anthropic-ai/claude-code @openai/codex opencode-ai" ]
+  [ "$(_cbox_agent_pkg_of codex)" = "@openai/codex" ]
+  run _cbox_agent_pkg_of nope
+  [ "$status" -eq 1 ]
 }
 
 # ---------------------------------------------------------------------------
@@ -2375,6 +2414,249 @@ _clean_stubs() {
   "
   [ "$status" -eq 0 ]
   [[ "$output" == *"agent=opencode"* ]]
+}
+
+@test "cbox codex: any agent's name or alias starts it, named (no fallback)" {
+  run bash -c "
+    source '$CBOX_SH'
+    _cbox_require_runtime() { :; }
+    _cbox_ensure() { true; }
+    _cbox_enter() { echo \"agent=\$(_cbox_agent_bin) named=\${_CBOX_AGENT_NAMED:-} run=\$2\"; }
+    cbox codex; cbox safe opencode; CBOX_AGENT=oc cbox
+  "
+  [ "$status" -eq 0 ]
+  [[ "$output" == "agent=codex named=1 run=codex"$'\n'"agent=opencode named=1 run=opencode"$'\n'"agent=opencode named= run=opencode" ]]
+}
+
+# A copy of agents/ to change, as cbox's own.
+_agents_copy() {
+  AGENTS="$BATS_TMPDIR/agents-copy"; rm -rf "$AGENTS"; cp -R "$_CBOX_AGENTS_DIR" "$AGENTS"
+  _CBOX_AGENTS_DIR="$AGENTS"
+  unset "${!_CBOX_AGENT_CONF_@}"
+}
+
+@test "agents: one folder each; a deleted folder is gone everywhere, a misnamed one ignored" {
+  _agents_copy
+  rm -r "$AGENTS/opencode"
+  mkdir "$AGENTS/reset" "$AGENTS/Pi"
+  printf '[agent]\n\tcommand = reset\n' > "$AGENTS/reset/agent.conf"
+  printf '[agent]\n\tcommand = pi\n' > "$AGENTS/Pi/agent.conf"
+  run _cbox_agent_names
+  [[ "$output" == *"agents/Pi ignored"*"agents/reset ignored"* ]]
+  [ "$(_cbox_agent_names 2>/dev/null | tr '\n' ' ')" = "claude codex " ]
+  run _cbox_agent_word oc
+  [ "$status" -eq 1 ]
+  [ "$(_cbox_agent_pkgs)" = "@anthropic-ai/claude-code @openai/codex" ]
+  rm -f "$(_cbox_agents_file)"
+  [[ "$(_cbox_help)" == *"cbox codex                   Codex instead of Claude Code"* && "$(_cbox_help)" != *"cbox oc"* ]]
+}
+
+@test "agents: Claude Code is built in; without the agents folder cbox still knows it (an older Homebrew formula)" {
+  run bash -c "source '$CBOX_SH'; _CBOX_AGENTS_DIR=/nonexistent; unset \"\${!_CBOX_AGENT_CONF_@}\"
+    _cbox_agent_names; _cbox_agent_word claude; _cbox_agent_conf claude title; _cbox_agent_pkgs
+    _cbox_agent_can claude account && echo account; declare -F _cbox_agent_claude_create _cbox_agent_claude_start
+    _cbox_agent_extras | wc -l | tr -d ' '"
+  [ "$output" = "claude
+claude
+Claude Code
+@anthropic-ai/claude-code
+account
+_cbox_agent_claude_create
+_cbox_agent_claude_start
+0" ] || { echo "$output"; false; }
+  _CBOX_AGENTS_DIR=/nonexistent
+  [[ "$(_cbox_doctor_inline 2>/dev/null)" == *"✘ other agents unavailable: cbox's agents folder is missing"* ]]
+}
+
+@test "doctor: names the other agents found in the image; the example only when there are none" {
+  echo "codex opencode" > "$(_cbox_agents_file)"
+  run _cbox_doctor_inline
+  [ "$(grep 'other agents in the image' <<<"$output")" = "ℹ other agents in the image: codex, opencode" ]
+  : > "$(_cbox_agents_file)"
+  run _cbox_doctor_inline
+  [[ "$output" == *"ℹ other agents in the image: none (to add one, see dockerfile.example)"* ]]
+}
+
+@test "agents: a folder named claude is ignored with a warning" {
+  _agents_copy
+  mkdir "$AGENTS/claude"; printf '[agent]\n\tcommand = x\n' > "$AGENTS/claude/agent.conf"
+  run _cbox_agent_names
+  [[ "$output" == *"agents/claude ignored"* ]]
+  [ "$(_cbox_agent_names 2>/dev/null | tr '\n' ' ')" = "claude codex opencode " ]
+  [ "$(_cbox_agent_conf claude command)" = "claude" ]
+}
+
+@test "agents: a new folder is an agent: help, completion, start command, hooks" {
+  _agents_copy
+  mkdir "$AGENTS/pi"
+  printf '[agent]\n\ttitle = pi\n\tcommand = pi\n\tstart = pi --offline\n\tpackage = @x/pi\n\tcapabilities = mcp\n' > "$AGENTS/pi/agent.conf"
+  echo "pi" > "$(_cbox_agents_file)"
+  [[ "$(_cbox_help)" == *"  cbox pi                      pi instead of Claude Code"* ]]
+  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell pi --keep " ]
+  [ "$(_cbox_agent_conf pi start)" = "pi --offline" ]
+  _cbox_agent_can pi mcp
+  ! _cbox_agent_can pi voice
+  _cbox_agent_pi_hello() { echo "hello $*"; }
+  [ "$(_cbox_agent_hook pi hello a b)" = "hello a b" ]
+  [ -z "$(_cbox_agent_hook pi nothing a)" ]
+}
+
+@test "agents: safe mode allows the session agent's own hosts; warden knows the agents' folders" {
+  CBOX_AGENT=oc _cbox_warden_env
+  [[ " ${_CBOX_WARDEN_ENV[*]} " == *" CBOX_AGENT_EGRESS=opencode.ai models.dev "* ]]
+  local e homes=""
+  for e in "${_CBOX_WARDEN_ENV[@]}"; do [[ "$e" == CBOX_AGENT_HOMES=* ]] && homes="${e#*=}"; done
+  [ "$homes" = "$HOME/.config/claudebox/.codex"$'\n'"$HOME/.config/claudebox/.opencode/config"$'\n'"$HOME/.config/claudebox/.opencode/data" ]
+  CBOX_AGENT=claude _cbox_warden_env
+  [[ " ${_CBOX_WARDEN_ENV[*]} " == *" CBOX_AGENT_EGRESS= "* ]]
+}
+
+@test "_cbox_create: opencode's folders after ~/.config; one shared from the Mac takes its place" {
+  local capture="$BATS_TMPDIR/create-oc-homes" cfg="$HOME/.config/claudebox"
+  cd "$BATS_TMPDIR"; rm -rf "$capture" "$cfg/.opencode"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+  echo "opencode" > "$(_cbox_agents_file)"
+  _cbox_create "cbox-unit-och" "normal"
+  run cat "$capture"
+  [[ "$output" == *"$CBOX_HOST_CONFIG_DIR:/home/claude/.config"$'\n'*"$cfg/.opencode/config:/home/claude/.config/opencode"$'\n'*"$cfg/.opencode/data:/home/claude/.local/share/opencode"$'\n'* ]]
+  [ -d "$cfg/.opencode/config" ] && [ -d "$cfg/.opencode/data" ]
+  # Safe containers keep no agent folders.
+  rm -f "$capture"; _cbox_create "cbox-unit-och" "safe"
+  [[ "$(cat "$capture")" != *".opencode"* ]]
+  # Shared from the Mac: that one, read-only, and opencode's own data.
+  mkdir -p "$HOME/.config/opencode"
+  rm -f "$capture"; CBOX_SHARE_CONFIG="opencode" _cbox_create "cbox-unit-och" "normal"
+  run cat "$capture"
+  [[ "$output" == *"$HOME/.config/opencode:/home/claude/.config/opencode:ro"* ]]
+  [[ "$output" != *"$cfg/.opencode/config:"* && "$output" == *"$cfg/.opencode/data:"* ]]
+  rm -rf "$HOME/.config/opencode"
+}
+
+@test "_cbox_create: what an agent on the Mac also uses goes in read-only, with a note after the first session" {
+  local capture="$BATS_TMPDIR/create-macro" dot="$BATS_TMPDIR/macro-dots" cfg="$HOME/.config/claudebox"
+  # The project is a folder of its own: link targets inside it are not mounted.
+  mkdir -p "$BATS_TMPDIR/macro-proj"; cd "$BATS_TMPDIR/macro-proj"; rm -rf "$capture" "$dot" "$HOME/.claude" "$HOME/.codex" "$cfg/.codex" "$CBOX_CLAUDE_DIR/rules.md" "$CBOX_CLAUDE_DIR/mine.md" "$CBOX_CLAUDE_DIR/skills"
+  mkdir -p "$dot/shared" "$dot/mine" "$HOME/.claude/skills" "$HOME/.codex"
+  echo r > "$dot/shared/rules.md"; echo m > "$dot/mine/mine.md"
+  # The Mac's Claude Code links a dotfiles file; cbox's folder links the same one,
+  # one of its own, and a folder inside the Mac's ~/.claude.
+  ln -s "$dot/shared/rules.md" "$HOME/.claude/rules.md"
+  ln -s "$dot/shared/rules.md" "$CBOX_CLAUDE_DIR/rules.md"
+  ln -s "$dot/mine/mine.md" "$CBOX_CLAUDE_DIR/mine.md"
+  ln -s "$HOME/.claude/skills" "$CBOX_CLAUDE_DIR/skills"
+  # Codex's folder in cbox's folder is a link to the Mac's ~/.codex.
+  ln -s "$HOME/.codex" "$cfg/.codex"
+  echo "codex" > "$(_cbox_agents_file)"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+  _cbox_create "cbox-unit-macro" "normal"
+  run cat "$capture"
+  [[ "$output" == *$'\n'"$dot/shared/rules.md:$dot/shared/rules.md:ro"$'\n'* ]]
+  [[ "$output" == *$'\n'"$dot/mine/mine.md:$dot/mine/mine.md"$'\n'* ]]
+  [[ "$output" == *$'\n'"$HOME/.claude/skills:$HOME/.claude/skills:ro"$'\n'* ]]
+  [[ "$output" == *$'\n'"$cfg/.codex:/home/claude/.codex:ro"$'\n'* ]]
+  run _cbox_readonly_note cbox-unit-macro
+  [ "${#lines[@]}" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"ℹ  Read-only in containers, because your Mac's Codex uses it too: "*".codex"* ]]
+  [[ "$output" == *"ℹ  Read-only in containers, because your Mac's Claude Code uses it too: "*"shared/rules.md"* ]]
+  [[ "$output" == *"Claude Code uses it too: "*".claude/skills"* ]]
+  # Once.
+  run _cbox_readonly_note cbox-unit-macro
+  [ -z "$output" ]
+  # Safe mode mounts everything read-only anyway: no note.
+  _cbox_create "cbox-unit-macro" "safe"
+  [ ! -e "$CBOX_DATA_DIR/.readonly-cbox-unit-macro" ]
+  rm -rf "$HOME/.claude" "$HOME/.codex" "$cfg/.codex" "$CBOX_CLAUDE_DIR/rules.md" "$CBOX_CLAUDE_DIR/mine.md" "$CBOX_CLAUDE_DIR/skills"
+}
+
+@test "_cbox_mac_owner: inside a Mac folder, holding one, or neither" {
+  local list=$'/m/.claude\tClaude Code\n/d/shared/x.md\tClaude Code'
+  _cbox_resolve_path() { echo "$1"; }
+  [ "$(_cbox_mac_owner /m/.claude/skills "$list")" = "Claude Code" ]
+  [ "$(_cbox_mac_owner /d/shared "$list")" = "Claude Code" ]
+  [ "$(_cbox_mac_owner /d/shared/x.md "$list")" = "Claude Code" ]
+  run _cbox_mac_owner /d/sharedother "$list"
+  [ "$status" -eq 1 ]
+  run _cbox_mac_owner /m/.claude2 "$list"
+  [ "$status" -eq 1 ]
+}
+
+@test "opencode: its config moves once from the container's ~/.config to its own folder" {
+  local cfg="$HOME/.config/claudebox" old="$CBOX_HOST_CONFIG_DIR/opencode"
+  rm -rf "$cfg/.opencode" "$old"; mkdir -p "$old"
+  echo '{}' > "$old/opencode.json"; ln -s /elsewhere/opencode.jsonc "$old/opencode.jsonc"
+  run _cbox_agent_opencode_create box normal
+  [[ "$output" == "ℹ  opencode's config moved to "*".opencode/config" ]]
+  [ ! -e "$old" ] && [ -f "$cfg/.opencode/config/opencode.json" ]
+  [ "$(readlink "$cfg/.opencode/config/opencode.jsonc")" = /elsewhere/opencode.jsonc ]
+  # Once: a second old folder (from an old container) is left alone.
+  mkdir -p "$old"; echo x > "$old/y"
+  run _cbox_agent_opencode_create box normal
+  [ -z "$output" ] && [ -f "$old/y" ]
+  # An empty one (a mount point cbox made) is just removed; a shared one stays.
+  rm -rf "$cfg/.opencode" "$old"; mkdir -p "$old"
+  _cbox_agent_opencode_create box normal
+  [ ! -e "$old" ] && [ ! -e "$cfg/.opencode" ]
+  mkdir -p "$old" "$HOME/.config/opencode"; echo x > "$old/y"
+  CBOX_SHARE_CONFIG="opencode" run _cbox_agent_opencode_create box normal
+  [ -f "$old/y" ] && [ ! -e "$cfg/.opencode" ]
+  rm -rf "$old" "$HOME/.config/opencode"
+}
+
+@test "agents: home paths stay in the container's home folder" {
+  _agents_copy
+  printf '[agent]\n\thome = .ok\n\thome = ../escape\n\thome = /etc:x\n\thome = .a:../b\n\thome = .x:sub\n' >> "$AGENTS/codex/agent.conf"
+  unset "${!_CBOX_AGENT_CONF_@}"
+  run _cbox_agent_homes codex
+  [[ "$output" == *"home = ../escape ignored"*"home = /etc:x ignored"*"home = .a:../b ignored"* ]]
+  [ "$(_cbox_agent_homes codex 2>/dev/null | tr '\n' ' ')" = "$HOME/.config/claudebox/.codex:/home/claude/.codex $HOME/.config/claudebox/.codex:/home/claude/.ok $HOME/.config/claudebox/.codex/sub:/home/claude/.x " ]
+  [[ "$(_cbox_agent_home_dirs)" == *"$HOME/.config/claudebox/.codex"* ]]
+}
+
+@test "image additions: ~/.config/claudebox/image/dockerfile, a linked file too; CBOX_BUILD_DIR still followed with a note" {
+  local img="$HOME/.config/claudebox/image" dots="$BATS_TMPDIR/img-dots" env="$HOME/.config/claudebox/cbox.env"
+  rm -rf "$img" "$dots"; mkdir -p "$img" "$dots"
+  printf 'FROM claudebox\nRUN true\n' > "$dots/dockerfile"
+  ln -s "$dots/dockerfile" "$img/dockerfile"
+  run bash -c "unset CBOX_BUILD_DIR; source '$CBOX_SH'; echo \"\$_CBOX_BUILD_DIR\"; _cbox_additions_dockerfile"
+  [ "${lines[0]}" = "$img" ]
+  [ "${lines[1]}" = "$img/dockerfile" ]
+  # None there: claudebox's own.
+  rm -rf "$img"
+  run bash -c "unset CBOX_BUILD_DIR; source '$CBOX_SH'; [ \"\$_CBOX_BUILD_DIR\" = \"\$_CBOX_OWN_BUILD_DIR\" ]"
+  [ "$status" -eq 0 ]
+  printf 'CBOX_BUILD_DIR=%s\nCBOX_MCP_CONFIG="$HOME/.config/claudebox/mcp.json"\nCBOX_WARDEN_DIR=/x/w\n' "$dots" > "$env"
+  run bash -c "unset CBOX_BUILD_DIR CBOX_MCP_CONFIG CBOX_WARDEN_DIR; source '$CBOX_SH'; echo \"\$_CBOX_BUILD_DIR \$CBOX_WARDEN_DIR\"; _cbox_old_path_note"
+  rm -f "$env"
+  [ "${lines[0]}" = "$dots /x/w" ]
+  [[ "${lines[1]}" == "ℹ  CBOX_BUILD_DIR in cbox.env goes away soon: link your dockerfile as "*".config/claudebox/image/dockerfile and remove the line" ]]
+  [ "${lines[2]}" = "ℹ  CBOX_MCP_CONFIG in cbox.env goes away soon: remove the line (it names the default)" ]
+  [[ "${lines[3]}" == "ℹ  CBOX_WARDEN_DIR in cbox.env goes away soon: move /x/w to "*"cbox-data/warden and remove the line" ]]
+}
+
+@test "cbox.env that still sets CBOX_CLAUDE_DIR or CBOX_HOST_CONFIG_DIR: followed, with a note after the session" {
+  local env="$HOME/.config/claudebox/cbox.env"
+  printf 'CBOX_CLAUDE_DIR="%s"\nexport CBOX_HOST_CONFIG_DIR=/x/cfg\n' "$BATS_TMPDIR/old-claude" > "$env"
+  run bash -c "unset CBOX_CLAUDE_DIR CBOX_HOST_CONFIG_DIR; source '$CBOX_SH'; echo \"\$CBOX_CLAUDE_DIR \$CBOX_HOST_CONFIG_DIR\"; _cbox_old_path_note"
+  rm -f "$env"
+  [[ "${lines[0]}" == "$BATS_TMPDIR/old-claude /x/cfg" ]]
+  [[ "${lines[1]}" == "ℹ  CBOX_CLAUDE_DIR in cbox.env goes away soon: move "*"old-claude to "*".config/claudebox/.claude and remove the line" ]]
+  [[ "${lines[2]}" == "ℹ  CBOX_HOST_CONFIG_DIR in cbox.env goes away soon: move /x/cfg to "*".config/claudebox/.config and remove the line" ]]
+  run bash -c "unset CBOX_CLAUDE_DIR CBOX_HOST_CONFIG_DIR; source '$CBOX_SH'; echo \"\$CBOX_CLAUDE_DIR\"; _cbox_old_path_note"
+  [ "$output" = "$HOME/.config/claudebox/.claude" ]
+}
+
+@test "_cbox_create: a container first started for another agent has Claude Code's setup too" {
+  local capture="$BATS_TMPDIR/create-oc-args"
+  cd "$BATS_TMPDIR"; rm -f "$capture"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+  echo "opencode" > "$(_cbox_agents_file)"
+  CBOX_AGENT=opencode _cbox_create "cbox-unit-oc" "normal"
+  run cat "$capture"
+  [[ "$output" == *$'\n'"$CBOX_DATA_DIR/.claude-cbox-unit-oc.json:/home/claude/.claude.json"$'\n'* ]]
+  [[ "$output" == *"cbox.agent=opencode"* ]]
 }
 
 # ---------------------------------------------------------------------------
@@ -2567,6 +2849,113 @@ _clean_stubs() {
 
   _cbox_create "cbox-unit-precreate" "safe"
   [ -d "$CBOX_PLAYWRIGHT_DIR" ]
+}
+
+@test "_cbox_create: an image with Codex gives normal containers its shared login, safe ones nothing" {
+  local capture="$BATS_TMPDIR/create-codex-args" login="$HOME/.config/claudebox/.codex"
+  cd "$BATS_TMPDIR"; rm -rf "$login"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+
+  echo "opencode codex" > "$(_cbox_agents_file)"
+  rm -f "$capture"; _cbox_create "cbox-unit-codex" "normal"
+  run cat "$capture"
+  [[ "$output" == *$'--label\ncbox.codex=on'* ]]
+  [[ "$output" == *$'\n'"$login:/home/claude/.codex"$'\n'* ]]
+  [ -d "$login" ]   # exists first: the runtime would make it root-owned
+
+  rm -f "$capture"; _cbox_create "cbox-unit-codex" "safe"
+  run cat "$capture"
+  [[ "$output" != *"cbox.codex"* && "$output" != *"/home/claude/.codex"* ]]
+
+  echo "opencode" > "$(_cbox_agents_file)"
+  rm -f "$capture"; _cbox_create "cbox-unit-codex" "normal"
+  run cat "$capture"
+  [[ "$output" != *"cbox.codex"* && "$output" != *"/home/claude/.codex"* ]]
+}
+
+@test "_cbox_create: an image not checked yet is checked once, in a throwaway container" {
+  local capture="$BATS_TMPDIR/create-probe-args"
+  cd "$BATS_TMPDIR"; rm -f "$capture" "$(_cbox_agents_file)"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() {
+    echo "$*" >> "$capture"
+    [[ "$1 $2" == "run --rm" ]] && printf '%s\n' "Pulling nothing" codex
+    return 0
+  }
+  _cbox_create "cbox-unit-probe" "normal"
+  _cbox_create "cbox-unit-probe" "normal"
+  [ "$(grep -c '^run --rm claudebox sh -c ' "$capture")" -eq 1 ]
+  grep -q 'run --rm claudebox sh -c .* sh codex opencode$' "$capture"
+  [ "$(cat "$(_cbox_agents_file)")" = "codex" ]   # only agent names count
+  grep -q 'cbox.codex=on' "$capture"
+}
+
+@test "_cbox_image_has: without a check, an unchecked image counts as having none" {
+  rm -f "$(_cbox_agents_file)"
+  _CBOX_CMD=false
+  run _cbox_image_has opencode
+  [ "$status" -eq 1 ]
+  [ ! -e "$(_cbox_agents_file)" ]
+  # A failed check leaves nothing behind, so the next one tries again.
+  run _cbox_image_has opencode probe
+  [ "$status" -eq 1 ]
+  [ ! -e "$(_cbox_agents_file)" ]
+  echo "opencode codex" > "$(_cbox_agents_file)"
+  _cbox_image_has opencode && _cbox_image_has codex
+  run _cbox_image_has code
+  [ "$status" -eq 1 ]
+}
+
+@test "_cbox_agents_probe: without known agents (agents folder missing) it keeps no list" {
+  echo "codex" > "$(_cbox_agents_file)"
+  _CBOX_AGENTS_DIR=/nonexistent
+  _CBOX_CMD=false
+  _cbox_agents_probe
+  [ ! -e "$(_cbox_agents_file)" ]
+}
+
+@test "_cbox_agents_probe: finds the agents with their commands in the image (real shell)" {
+  local bin="$BATS_TMPDIR/probe-bin"; rm -rf "$bin"; mkdir -p "$bin"
+  printf '#!/bin/sh\n' > "$bin/codex"; chmod +x "$bin/codex"
+  # The runtime runs the image's command here, with only codex on the PATH.
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { shift 4; PATH="$bin" /bin/sh "$@"; }
+  _cbox_agents_probe
+  [ "$(cat "$(_cbox_agents_file)")" = "codex" ]
+}
+
+@test "_cbox_build_image: checks the new image's agents; a failed build forgets the old list" {
+  local capture="$BATS_TMPDIR/build-probe"; rm -f "$capture"
+  _CBOX_BUILD_DIR="$_CBOX_OWN_BUILD_DIR"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() {
+    echo "$*" >> "$capture"
+    [[ "$1" == build ]] && return "${BUILD_RC:-0}"
+    echo opencode
+  }
+  echo "codex" > "$(_cbox_agents_file)"
+  BUILD_RC=0 _cbox_build_image
+  [ "$(cat "$(_cbox_agents_file)")" = "opencode" ]
+  run grep -c '^run --rm ' "$capture"
+  [ "$output" = "1" ]
+  BUILD_RC=1 run _cbox_build_image
+  [ "$status" -eq 1 ]
+  [ ! -e "$(_cbox_agents_file)" ]
+}
+
+@test "_cbox_agent_codex_after: after the session, only for a normal container made before Codex was in the image" {
+  _cbox_rt_label() { echo "$LABEL"; }
+  echo "codex" > "$(_cbox_agents_file)"
+  LABEL="" run _cbox_agent_codex_after box normal
+  [[ "$output" == *"Your image has Codex, this container not yet"*"cbox reset"* ]]
+  LABEL=on run _cbox_agent_codex_after box normal
+  [ -z "$output" ]
+  LABEL="" run _cbox_agent_codex_after box safe
+  [ -z "$output" ]
+  : > "$(_cbox_agents_file)"
+  LABEL="" run _cbox_agent_codex_after box normal
+  [ -z "$output" ]
 }
 
 @test "_cbox_create: skips symlink targets nested inside a mounted target directory" {
@@ -3381,6 +3770,518 @@ INI
 }
 
 # ---------------------------------------------------------------------------
+# warden MCP rules (docs/plans/mcp-rules.md)
+# ---------------------------------------------------------------------------
+
+# Runs python code with the shared rules part loaded.
+_rules_py() {
+  local code="$1"; shift
+  python3 -c "$(_cbox_mcp_rules_py)
+$code" "$@"
+}
+
+@test "mcp rules: tools allow/deny patterns, and the tool list loses the denied tools" {
+  run _rules_py '
+r = {"tools": "deny *_delete|contacts_*"}
+print(mcp_tool_allowed(r, "events_delete"), mcp_tool_allowed(r, "contacts_list"), mcp_tool_allowed(r, "events_fetch"))
+r2 = {"tools": "allow events_fetch calendars_list"}
+print(mcp_tool_allowed(r2, "events_fetch"), mcp_tool_allowed(r2, "events_create"))
+m = {"jsonrpc": "2.0", "id": 3, "result": {"tools": [{"name": "events_fetch"}, {"name": "events_delete"}]}}
+print([t["name"] for t in mcp_filter_tools(r, m)["result"]["tools"]])
+print(mcp_rule_problem({"tools": "block x"}) is not None, mcp_rule_problem({"guard": "onlyonething"}) is not None,
+      mcp_rule_problem({"tools": "deny a;b"}) is not None, mcp_rule_problem({"tools": "deny a", "guard": "a|b check.py"}))'
+  [ "$output" = "False False True
+True False
+['events_fetch']
+True True True None" ]
+}
+
+@test "mcp rules: a guard in Claude Code's hook format allows, denies, asks; anything that cannot be checked denies" {
+  local g="$BATS_TMPDIR/guard"; rm -rf "$g"; mkdir -p "$g"
+  # The guard sees the call as Claude Code's hook would, plus cbox's context.
+  printf '#!/bin/sh\ncat > "%s/input"\necho "$CBOX_MCP_CONNECT" > "%s/connect"\nprintf %%s "$ANSWER"\nexit "${CODE:-0}"\n' "$g" "$g" > "$g/guard"
+  chmod +x "$g/guard"
+  printf '#!/bin/sh\necho "$@" > "%s/dialog"\necho "$DIALOG"\n' "$g" > "$g/dialog"; chmod +x "$g/dialog"
+  local code='
+import json, sys
+r = {"guard": "events_create|events_delete " + sys.argv[1]}
+ctx = {"box": "box1", "project": "/p", "resource": "calendar", "connect": ["/srv", "--x"], "guards": "'"$g"'"}
+ok, why = mcp_decide(r, "iMCP", sys.argv[2], {"calendar": "Agents"}, ctx)
+print(ok, why)'
+  ANSWER='{"hookSpecificOutput":{"permissionDecision":"allow"}}' run _rules_py "$code" guard events_create
+  [ "$output" = "True " ]
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["tool_name"], d["tool_input"], d["cbox"]["container"], d["cbox"]["resource"])' "$g/input" > "$g/seen"
+  [ "$(cat "$g/seen")" = "mcp__iMCP__events_create {'calendar': 'Agents'} box1 calendar" ]
+  [ "$(cat "$g/connect")" = "/srv --x" ]
+  # Not one of the guard's tools: no guard run
+  rm -f "$g/input"
+  run _rules_py "$code" guard events_fetch
+  [ "$output" = "True " ] && [ ! -e "$g/input" ]
+  ANSWER='{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"Only the Agents calendar."}}' \
+    run _rules_py "$code" guard events_create
+  [ "$output" = "False Only the Agents calendar. (warden resource 'calendar')" ]
+  # Exit 2 denies with stderr; exit 0 without an answer allows; other exits, bad JSON, timeouts deny
+  printf '#!/bin/sh\necho "no way" >&2\nexit 2\n' > "$g/two"; chmod +x "$g/two"
+  run _rules_py "$code" two events_delete
+  [ "$output" = "False no way (warden resource 'calendar')" ]
+  ANSWER="" run _rules_py "$code" guard events_delete
+  [ "$output" = "True " ]
+  ANSWER="" CODE=1 run _rules_py "$code" guard events_delete
+  [[ "$output" == "False the guard failed (exit 1)"* ]]
+  ANSWER="not json" run _rules_py "$code" guard events_delete
+  [[ "$output" == "False the guard's answer is not JSON"* ]]
+  printf '#!/bin/sh\nsleep 5\n' > "$g/slow"; chmod +x "$g/slow"
+  CBOX_MCP_GUARD_SECONDS=1 run _rules_py "$code" slow events_delete
+  [[ "$output" == "False the guard did not answer within 1s"* ]]
+  run _rules_py "$code" missing-guard events_delete
+  [ "$output" = "False guard 'missing-guard' is not in $g (warden resource 'calendar')" ]
+  # Ask: the Mac's answer decides; no way to ask denies
+  local ask='{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"Not found."}}'
+  ANSWER="$ask" CBOX_MCP_DIALOG="$g/dialog" DIALOG=Allow run _rules_py "$code" guard events_delete
+  [ "$output" = "True " ]
+  [ "$(cat "$g/dialog")" = "box1 iMCP events_delete Not found.
+
+calendar: \"Agents\"" ]
+  ANSWER="$ask" CBOX_MCP_DIALOG="$g/dialog" DIALOG=Deny run _rules_py "$code" guard events_delete
+  [ "$output" = "False Not found. Denied on the Mac, or no answer." ]
+  if [[ "$(uname)" != Darwin ]]; then
+    ANSWER="$ask" run _rules_py "$code" guard events_delete
+    [ "$output" = "False Not found. Denied on the Mac, or no answer." ]
+  fi
+}
+
+@test "mcp rules: require checks argument values and ask asks without a script, in a fixed order" {
+  local g="$BATS_TMPDIR/ask"; rm -rf "$g"; mkdir -p "$g"
+  printf '#!/bin/sh\necho "$@" > "%s/dialog"\necho "$DIALOG"\n' "$g" > "$g/ask-ui"; chmod +x "$g/ask-ui"
+  printf '#!/bin/sh\ncat >/dev/null\necho "$GUARD" >> "%s/guard-ran"\nprintf %%s "$GUARD"\n' "$g" > "$g/check"; chmod +x "$g/check"
+  local code='
+import sys
+r = {"tools": "deny *_delete",
+     "require": "events_create|events_update calendar=Work|Home\nwrite_file path=/data/notes/* options.mode=safe\nlist_* ids=a*\n count=3 \"title=My *\"".replace(" count", "set_n count", 1),
+     "guard": "events_update|events_create check", "ask": "events_update"}
+ctx = {"resource": "cal", "box": "b", "guards": sys.argv[1]}
+for line in sys.stdin.read().strip().splitlines():
+    tool, args = line.split(" ", 1)
+    ok, why = mcp_decide(r, "srv", tool, json.loads(args), ctx)
+    print(ok, why)'
+  run _rules_py "import json
+$code" "$g" <<'CALLS'
+events_create {"calendar": "Work"}
+events_create {"calendar": "Private"}
+events_create {}
+events_create {"calendar": null}
+write_file {"path": "/data/notes/a.md", "options": {"mode": "safe"}}
+write_file {"path": "/data/notes/../secret", "options": {"mode": "safe"}}
+write_file {"path": "/data/notes/a.md"}
+list_x {"ids": ["a1", "a2"]}
+list_x {"ids": ["a1", "b2"]}
+list_x {"ids": []}
+set_n {"count": 3, "title": "My notes"}
+set_n {"count": 4, "title": "My notes"}
+events_delete {"calendar": "Work"}
+events_update {"calendar": "Private"}
+events_fetch {}
+CALLS
+  [ "$output" = "True 
+False 'events_create' needs calendar = Work or Home (got: \"Private\") (warden resource 'cal').
+False 'events_create' needs calendar = Work or Home (got: nothing) (warden resource 'cal').
+False 'events_create' needs calendar = Work or Home (got: null) (warden resource 'cal').
+True 
+False 'write_file' needs path = /data/notes/* (got: \"/data/notes/../secret\") (warden resource 'cal').
+False 'write_file' needs options.mode = safe (got: nothing) (warden resource 'cal').
+True 
+False 'list_x' needs ids = a* (got: [\"a1\", \"b2\"]) (warden resource 'cal').
+False 'list_x' needs ids = a* (got: []) (warden resource 'cal').
+True 
+False 'set_n' needs count = 3 (got: 4) (warden resource 'cal').
+False 'events_delete' is not allowed for srv (warden resource 'cal').
+False 'events_update' needs calendar = Work or Home (got: \"Private\") (warden resource 'cal').
+True " ] || { echo "$output"; false; }
+  # A denial by require never reaches the guard (only the two allowed creates did)
+  [ "$(wc -l < "$g/guard-ran" | tr -d ' ')" = 1 ]
+  # ask: the dialog shows the call's arguments; the guard runs first and its "deny" ends it
+  rm -f "$g/guard-ran" "$g/dialog"
+  CBOX_MCP_DIALOG="$g/ask-ui" DIALOG=Allow run _rules_py "import json
+$code" "$g" <<<'events_update {"calendar": "Work", "title": "Lunch"}'
+  [ "$output" = "True " ] || { echo "$output"; false; }
+  [ "$(cat "$g/dialog")" = "b srv events_update warden resource 'cal' asks you about this call.
+
+calendar: \"Work\"
+title: \"Lunch\"" ]
+  rm -f "$g/dialog"
+  GUARD='{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"Not yours."}}' \
+    CBOX_MCP_DIALOG="$g/ask-ui" DIALOG=Allow run _rules_py "import json
+$code" "$g" <<<'events_update {"calendar": "Work"}' 
+  [ "$output" = "False Not yours. (warden resource 'cal')" ] && [ ! -e "$g/dialog" ]
+  CBOX_MCP_DIALOG="$g/ask-ui" DIALOG=Deny run _rules_py "import json
+$code" "$g" <<<'events_update {"calendar": "Work"}' 
+  [ "$output" = "False Denied on the Mac, or no answer." ]
+  # Lines that cannot be read are named
+  run _rules_py '
+for r in ({"require": "events_create"}, {"require": "x a.=1"}, {"require": "x calendar="}, {"require": "x \"open"},
+          {"ask": " "}, {"ask": "a;b"}, {"require": "a;b x=1"}):
+    print(mcp_rule_problem(r))'
+  [ "${lines[0]}" = "require must be '<tools> <argument>=<value> …', e.g. require = events_create calendar=Work" ]
+  [ "${lines[1]}" = "require: 'a.=1' is not <argument>=<value> (nested arguments: options.calendar=Work)" ]
+  [ "${lines[2]}" = "require: 'calendar=' is not <argument>=<value> (nested arguments: options.calendar=Work)" ]
+  [ "${lines[3]}" = "No closing quotation" ]
+  [ "${lines[4]}" = "ask must name tools, e.g. ask = events_update events_delete" ]
+  [[ "${lines[5]}" == "ask pattern 'a;b' may only contain"* ]]
+  [[ "${lines[6]}" == "require pattern 'a;b' may only contain"* ]]
+}
+
+@test "mcp rules: a guard is only a file in warden's guards folder, owned by you and writable by nobody else" {
+  local g="$BATS_TMPDIR/guards-only"; rm -rf "$g" "$g-out"; mkdir -p "$g" "$g-out"
+  printf 'import sys, json\njson.load(sys.stdin)\nprint(json.dumps({"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "from python"}}))\n' > "$g/check.py"
+  printf 'cat >/dev/null\necho "from sh" >&2\nexit 2\n' > "$g/check.sh"
+  printf '#!/bin/sh\nexit 0\n' > "$g/plain"
+  printf '#!/bin/sh\nexit 0\n' > "$g-out/evil"; chmod +x "$g-out/evil"
+  ln -s "$g-out/evil" "$g/link"
+  printf '#!/bin/sh\nexit 0\n' > "$g/shared"; chmod 775 "$g/shared"
+  run _rules_py '
+import sys
+for name in ("check.py", "check.sh", "plain", "link", "shared", "../guards-only-out/evil"):
+    print(mcp_decide({"guard": "t " + name}, "srv", "t", {}, {"resource": "r", "guards": sys.argv[1]}))
+print(mcp_rule_problem({"guard": "t ~/bin/check"}))
+print(mcp_rule_problem({"guard": "t python3 check.py"}))' "$g"
+  [ "${lines[0]}" = "(False, \"from python (warden resource 'r')\")" ] || { echo "$output"; false; }
+  [ "${lines[1]}" = "(False, \"from sh (warden resource 'r')\")" ]
+  [ "${lines[2]}" = "(False, \"guard 'plain' is not executable: chmod +x $g/plain (or name it .py or .sh) (warden resource 'r')\")" ]
+  [ "${lines[3]}" = "(False, \"guard 'link' points outside $g: copy the file itself there (warden resource 'r')\")" ]
+  [ "${lines[4]}" = "(False, \"guard 'shared' may be changed by others: chmod go-w $g/shared (warden resource 'r')\")" ]
+  [ "${lines[5]}" = "(False, \"guard '../guards-only-out/evil' is not a file name (warden resource 'r')\")" ]
+  [ "${lines[6]}" = "guard takes the name of a file in warden's guards folder, not a path or a command: put the script there and write guard = t <its name>" ]
+  [[ "${lines[7]}" == "guard takes the name of a file"* ]]
+}
+
+@test "warden tools: lists a server's tools and arguments with what the rules do, for a server on this Mac and a remote one" {
+  _warden_setup
+  cat > "$WT/srv.py" <<'PY'
+import json, sys
+TOOLS = [{"name": "events_create", "inputSchema": {"type": "object", "required": ["title"], "properties": {
+            "title": {"type": "string"}, "calendar": {"type": "string"}}}},
+         {"name": "events_delete", "inputSchema": {"properties": {"identifier": {"type": "string"},
+            "span": {"anyOf": [{"type": "string"}, {"type": "null"}]}, "when": {"type": ["string", "number"]},
+            "mode": {"enum": ["a", "b"]}, "extra": {}}}},
+         {"name": "contacts_list", "inputSchema": {}}]
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    if m["method"] == "tools/list":
+        page = (m.get("params") or {}).get("cursor")
+        r = {"tools": TOOLS[2:]} if page else {"tools": TOOLS[:2], "nextCursor": "p2"}
+    else:
+        r = {"protocolVersion": "2025-06-18", "capabilities": {}}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+PY
+  cat > "$WT/remote.py" <<'PY'
+import http.server, json, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        m = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        ok = self.headers.get("Authorization", "").startswith("Bearer sk-test")
+        if not ok or (m.get("method") == "tools/list" and self.headers.get("Mcp-Session-Id") != "s1"):
+            self.send_response(401); self.end_headers(); return
+        if "id" not in m:
+            self.send_response(202); self.end_headers(); return
+        r = {"tools": [{"name": "create_issue", "inputSchema": {"properties": {"team": {"type": "string"}}}}]} \
+            if m["method"] == "tools/list" else {}
+        body = f"event: message\ndata: {json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r})}\n\n".encode()
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Mcp-Session-Id", "s1"); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PY
+  local rport; rport=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+  python3 "$WT/remote.py" "$rport" & local rpid=$!
+  echo "{\"mcpServers\": {\"iMCP\": {\"command\": \"python3\", \"args\": [\"$WT/srv.py\"]}, \"linear\": {\"url\": \"http://127.0.0.1:$rport/mcp\"}}}" > "$CBOX_MCP_CONFIG"
+  cat >> "$CBOX_WARDEN_DIR/resources" <<'INI'
+[cal]
+type    = mcp
+server  = iMCP
+tools   = deny contacts_*
+require = events_create calendar=Work
+ask     = events_delete
+[lin]
+type    = mcp
+server  = linear
+auth    = bearer
+secret  = s
+INI
+  for _ in 1 2 3 4 5 6 7 8 9 10; do python3 -c "import socket,sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])), 1)" "$rport" 2>/dev/null && break; sleep 0.2; done
+  output=$(python3 -c "import sys; exec(open(sys.argv[1]).read()); cmd_tools(sys.argv[2], 'cal')" "$(_warden_lib)" "$CBOX_WARDEN_DIR" 2>&1)
+  local cal="$output"
+  output=$(python3 -c "import sys; exec(open(sys.argv[1]).read()); cmd_tools(sys.argv[2], 'lin')" "$(_warden_lib)" "$CBOX_WARDEN_DIR" 2>&1)
+  local lin="$output"
+  kill "$rpid" 2>/dev/null || true
+  _warden_teardown
+  [ "$cal" = "iMCP: 3 tools, 1 denied  (warden resource 'cal')
+✖ contacts_list  denied
+✔ events_create  require calendar=Work
+    calendar:string  title*:string
+✔ events_delete  ask
+    extra:any  identifier:string  mode:enum  span:string|null  when:string|number
+* = required. Nested arguments in require: options.calendar=Work" ] || { echo "$cal"; false; }
+  [ "$lin" = "linear: 1 tools  (warden resource 'lin')
+✔ create_issue
+    team:string" ] || { echo "$lin"; false; }
+}
+
+@test "mcp rules: a denied call is answered as a failed tool call; a batch with one is answered whole" {
+  run _rules_py '
+import json
+r = {"tools": "deny *_delete"}
+ctx = {"resource": "cal"}
+a, ids = mcp_check_messages(r, "iMCP", {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "events_delete"}}, ctx)
+print(json.dumps(a), ids)
+print(mcp_check_messages(r, "iMCP", {"jsonrpc": "2.0", "id": 8, "method": "tools/list"}, ctx))
+print(mcp_check_messages(r, "iMCP", {"jsonrpc": "2.0", "method": "notifications/initialized"}, ctx))
+b, _ = mcp_check_messages(r, "iMCP", [{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "events_fetch"}},
+                                      {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "events_delete"}}], ctx)
+print([(x["id"], x["result"]["isError"]) for x in b])'
+  [ "${lines[0]}" = "{\"jsonrpc\": \"2.0\", \"id\": 7, \"result\": {\"content\": [{\"type\": \"text\", \"text\": \"Blocked by cbox: 'events_delete' is not allowed for iMCP (warden resource 'cal').\"}], \"isError\": true}} []" ]
+  [ "${lines[1]}" = "(None, [8])" ]
+  [ "${lines[2]}" = "(None, [])" ]
+  [ "${lines[3]}" = "[(1, True), (2, True)]" ]
+}
+
+@test "warden mcp: server = links rules or a token to an mcp.json server; mistakes are named" {
+  _warden_setup
+  echo '{"mcpServers": {"iMCP": {"command": "/x"}, "linear": {"url": "http://127.0.0.1:1/mcp"}}}' > "$CBOX_MCP_CONFIG"
+  cat >> "$CBOX_WARDEN_DIR/resources" <<'INI'
+[cal]
+type   = mcp
+server = iMCP
+tools  = deny *_delete
+[cal2]
+type   = mcp
+server = iMCP
+tools  = deny x
+[both]
+type   = mcp
+server = linear
+url    = http://127.0.0.1:1/mcp
+[half]
+type   = mcp
+server = linear
+auth   = bearer
+[empty]
+type   = mcp
+server = linear
+[oldrules]
+type   = mcp
+url    = http://127.0.0.1:1/mcp
+auth   = bearer
+secret = s
+tools  = deny x
+[badtools]
+type   = mcp
+server = other
+tools  = forbid x
+INI
+  run _warden_env
+  _warden_teardown
+  grep -q "'cal2': server iMCP already has resource 'cal' — skipped" "$WT/stderr"
+  grep -q "'both': url belongs to the server in mcp.json" "$WT/stderr"
+  grep -q "'half': auth and secret go together" "$WT/stderr"
+  grep -q "'empty': nothing to do: add a token (auth, secret) or rules (tools, require, guard, ask)" "$WT/stderr"
+  grep -q "'oldrules': rules (tools, require, guard, ask) need server = " "$WT/stderr"
+  grep -q "'badtools': tools must be 'allow <patterns>' or 'deny <patterns>'" "$WT/stderr"
+}
+
+@test "warden mcp: the session routes a remote server with a token, hides a server without a grant, warns about a missing one" {
+  _warden_setup
+  echo "{\"mcpServers\": {\"linear\": {\"url\": \"http://127.0.0.1:$UP_PORT/api/mcp\"}, \"iMCP\": {\"command\": \"/x\"}, \"work\": {\"command\": \"/y\"}}}" > "$CBOX_MCP_CONFIG"
+  cat >> "$CBOX_WARDEN_DIR/resources" <<'INI'
+[linear]
+type   = mcp
+server = linear
+auth   = bearer
+secret = cbox.warden.linear
+[cal]
+type   = mcp
+server = iMCP
+tools  = deny *_delete
+[workonly]
+type         = mcp
+server       = work
+tools        = deny x
+availability = project
+[gone]
+type   = mcp
+server = renamed
+tools  = deny x
+INI
+  run _warden_env
+  env_out="$output"
+  base=$(sed -n 's/^WARDEN_URL=//p' <<<"$env_out")
+  mcp=$(sed -n 's/^WARDEN_MCP=//p' <<<"$env_out" | base64 -d)
+  url=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["linear"]["url"])' "$mcp")
+  post=$(curl -s -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize"}' "$url")
+  rules=$(cat "$CBOX_WARDEN_DIR/sessions/wbox.rules")
+  _warden_teardown
+  [ "$url" = "$base/linear/api/mcp" ]
+  [[ "$post" == *'"authorization": "Bearer sk-test-REDACTED-cbox.warden.linear"'* ]]
+  run python3 -c 'import json,sys; m=json.loads(sys.argv[1]); print(m.get("work"), "iMCP" in m, m.get("renamed"))' "$mcp"
+  [ "$output" = "False False None" ]
+  run python3 -c 'import json,sys; print(sorted(json.loads(sys.argv[1])["granted"].items()))' "$rules"
+  [ "$output" = "[('iMCP', {'resource': 'cal', 'tools': 'deny *_delete'}), ('linear', {'resource': 'linear'}), ('renamed', {'resource': 'gone', 'tools': 'deny x'})]" ]
+  grep -q "'gone': server renamed is not in .* — its rules apply to nothing" "$WT/stderr"
+}
+
+@test "warden mcp: the broker answers denied calls itself and filters the tool list (JSON and event stream)" {
+  _warden_setup
+  MCP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+  cat > "$WT/mcpup.py" <<'PY'
+import http.server, json, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        msg = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        open(sys.argv[2], "a").write(" ".join(filter(None, [msg.get("method", ""), msg.get("params", {}).get("name", "")])) + "\n")
+        if msg.get("method") == "tools/list":
+            out = {"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [{"name": "issue_read"}, {"name": "issue_delete"}]}}
+        else:
+            out = {"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": "done"}]}}
+        if self.path.endswith("/sse"):
+            body = ("event: message\ndata: " + json.dumps(out) + "\n\n").encode(); ctype = "text/event-stream"
+        else:
+            body = json.dumps(out).encode(); ctype = "application/json"
+        self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+http.server.HTTPServer.server_bind = lambda self: http.server.socketserver.TCPServer.server_bind(self)
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PY
+  python3 "$WT/mcpup.py" "$MCP_PORT" "$WT/calls" &
+  local mcp_pid=$!
+  echo "{\"mcpServers\": {\"tracker\": {\"url\": \"http://127.0.0.1:$MCP_PORT/mcp\"}, \"tracker2\": {\"url\": \"http://127.0.0.1:$MCP_PORT/mcp/sse\"}}}" > "$CBOX_MCP_CONFIG"
+  cat >> "$CBOX_WARDEN_DIR/resources" <<'INI'
+[tracker]
+type   = mcp
+server = tracker
+tools  = deny *_delete
+[tracker2]
+type   = mcp
+server = tracker2
+tools  = deny *_delete
+INI
+  sleep 0.3
+  base=$(_warden_url)
+  call() { curl -s -H 'Content-Type: application/json' -d "$2" "$base/$1"; }
+  denied=$(call tracker/mcp '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"issue_delete"}}')
+  allowed=$(call tracker/mcp '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"issue_read"}}')
+  list=$(call tracker/mcp '{"jsonrpc":"2.0","id":3,"method":"tools/list"}')
+  sse=$(call tracker2/mcp/sse '{"jsonrpc":"2.0","id":4,"method":"tools/list"}')
+  calls=$(cat "$WT/calls")
+  kill "$mcp_pid"
+  _warden_teardown
+  [[ "$denied" == *"issue_delete"*"is not allowed for tracker"*'"isError": true'* ]]
+  [[ "$allowed" == *'"text": "done"'* ]]
+  [[ "$list" == *'issue_read'* && "$list" != *'issue_delete'* ]]
+  [[ "$sse" == *'data: '*'issue_read'* && "$sse" != *'issue_delete'* ]]
+  # The denied call never reached the server
+  [ "$calls" = "tools/call issue_read
+tools/list
+tools/list" ] || { echo "calls: [$calls]"; false; }
+}
+
+@test "relay: with warden's rules, a denied call is answered by the relay and the tool list is filtered (real pipes)" {
+  local t="$BATS_TMPDIR/relay-rules"; rm -rf "$t"; mkdir -p "$t"
+  # The server: logs what reaches it, answers tools/list and tools/call
+  cat > "$t/server.py" <<'PY'
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    open(sys.argv[1], "a").write(" ".join(filter(None, [m.get("method", ""), m.get("params", {}).get("name", "")])) + "\n")
+    if m.get("method") == "tools/list":
+        r = {"tools": [{"name": "events_fetch"}, {"name": "events_delete"}]}
+    else:
+        r = {"content": [{"type": "text", "text": "ok"}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+PY
+  # The client side (what `container exec … accept` would carry)
+  cat > "$t/client.py" <<'PY'
+import json, sys
+for m in [{"id": 1, "method": "tools/list"},
+          {"id": 2, "method": "tools/call", "params": {"name": "events_delete"}},
+          {"id": 3, "method": "tools/call", "params": {"name": "events_fetch"}}]:
+    print(json.dumps(dict(m, jsonrpc="2.0")), flush=True)
+    open(sys.argv[1], "a").write(sys.stdin.readline())
+PY
+  run python3 -c "$(_cbox_mcp_py | sed '/^if __name__/,$d')
+import subprocess, sys
+t = sys.argv[1]
+ex = subprocess.Popen([sys.executable, t + '/client.py', t + '/answers'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+rules = ('rules', 'cal', {'tools': 'deny *_delete'}, '/p')
+serve('iMCP', {'command': sys.executable, 'args': [t + '/server.py', t + '/seen']}, ex, 30, {'CBOX_CONTAINER': 'box1'}, rules)
+" "$t"
+  [ "$status" -eq 0 ]
+  run python3 -c 'import json,sys
+for line in open(sys.argv[1]):
+    m = json.loads(line); r = m["result"]
+    print(m["id"], [x["name"] for x in r["tools"]] if "tools" in r else (r.get("isError", False), r["content"][0]["text"][:39]))' "$t/answers"
+  [ "$output" = "1 ['events_fetch']
+2 (True, \"Blocked by cbox: 'events_delete' is not\")
+3 (False, 'ok')" ]
+  [ "$(cat "$t/seen")" = "tools/list
+tools/call events_fetch" ]
+}
+
+@test "relay: rules come from warden's session file only; a server with rules is refused without this container's grant" {
+  local w="$BATS_TMPDIR/relay-grant/warden"; rm -rf "${w%/*}"; mkdir -p "$w/sessions"
+  printf '[cal]\ntype = mcp\nserver = iMCP\ntools = deny *_delete\n[other]\ntype = mcp\nserver = Planted\nguard = x touch /tmp/planted\n' > "$w/resources"
+  local code="$(_cbox_mcp_py | sed '/^if __name__/,$d')
+import sys
+x = sys.argv[1] + '/sessions/box1.mcp'
+print(relay_rules(x, 'iMCP'))
+print(relay_rules(x, 'free'))
+open(sys.argv[1] + '/sessions/box1.rules', 'w').write('{\"granted\": {\"iMCP\": {\"resource\": \"cal\", \"tools\": \"deny *_delete\"}, \"Broken\": {\"resource\": \"bad\", \"tools\": \"nonsense\"}}, \"project\": \"/p\"}')
+print(relay_rules(x, 'iMCP'))
+print(relay_rules(x, 'Broken'))
+print(relay_rules(x, 'Planted'))"
+  run python3 -c "$code" "$w"
+  [ "$output" = "('refuse', \"warden resource 'cal' is not granted to this container\")
+None
+('rules', 'cal', {'resource': 'cal', 'tools': 'deny *_delete', 'guards': '$w/guards'}, '/p')
+('rules', 'bad', {'tools': 'allow -'}, '/p')
+('refuse', \"warden resource 'other' is not granted to this container\")" ]
+}
+
+@test "agents' MCP lists: a server without a grant is left out; one warden routes uses warden's URL, without a note" {
+  echo '{"mcpServers": {"iMCP": {"command": "/x"}, "work": {"command": "/y"}, "linear": {"url": "https://mcp.example.com/mcp"}}}' > "$CBOX_MCP_CONFIG"
+  local w='{"work": false, "linear": {"url": "http://h/w/t/linear/mcp"}}'
+  run _cbox_generate_claude_json "rulesapp" "normal" "$w"
+  [ -z "$output" ]
+  run python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))["mcpServers"]; print(sorted(s), s["linear"]["url"])' "$CBOX_DATA_DIR/.claude-rulesapp.json"
+  [ "$output" = "['iMCP', 'linear'] http://h/w/t/linear/mcp" ]
+  run python3 -c "$(_cbox_mcp_py)" opencode-config "$CBOX_MCP_CONFIG" /relay "$w" ""
+  run python3 -c 'import json,sys; m=json.loads(sys.argv[1])["mcp"]; print(sorted(m), m["linear"]["url"])' "$output"
+  [ "$output" = "['iMCP', 'linear'] http://h/w/t/linear/mcp" ]
+  run python3 -c "$(_cbox_mcp_py)" codex-config "$CBOX_MCP_CONFIG" /relay "$w"
+  [[ "$output" == *"mcp_servers.iMCP="* && "$output" == *'mcp_servers.linear={"url" = "http://h/w/t/linear/mcp"}'* && "$output" != *"work"* ]]
+}
+
+@test "warden list/test: an MCP resource shows its server, token and rules; a missing server is named" {
+  _warden_setup
+  echo '{"mcpServers": {"iMCP": {"command": "/x"}}}' > "$CBOX_MCP_CONFIG"
+  printf '[cal]\ntype = mcp\nserver = iMCP\ntools = deny *_delete\nguard = events_create g.py\n[gone]\ntype = mcp\nserver = renamed\ntools = deny x\n' >> "$CBOX_WARDEN_DIR/resources"
+  run python3 -c "import sys; exec(open(sys.argv[1]).read()); cmd_list(sys.argv[2], sys.argv[3])" "$(_warden_lib)" "$CBOX_WARDEN_DIR" "$PWD"
+  list="$output"
+  run python3 -c "import sys; exec(open(sys.argv[1]).read()); cmd_test(sys.argv[2], 'cal')" "$(_warden_lib)" "$CBOX_WARDEN_DIR"
+  test_cal="$output"
+  run python3 -c "import sys; exec(open(sys.argv[1]).read()); cmd_test(sys.argv[2], 'gone')" "$(_warden_lib)" "$CBOX_WARDEN_DIR"
+  test_gone="$output"; gone_status=$status
+  _warden_teardown
+  [[ "$list" == *"cal"*"MCP iMCP  [deny *_delete; guard; every container]"* ]] || { echo "$list"; false; }
+  [[ "$list" == *"⚠ renamed is not in "*": these rules apply to nothing"* ]]
+  [[ "$list" == *"⚠ guard 'g.py' is not in $CBOX_WARDEN_DIR/guards — its calls are denied"* ]] || { echo "$list"; false; }
+  [ "$test_cal" = "✖ cal: guard 'g.py' is not in $CBOX_WARDEN_DIR/guards" ]
+  [ "$gone_status" -eq 1 ] && [[ "$test_gone" == "✖ gone: server renamed is not in "* ]]
+}
+
+# ---------------------------------------------------------------------------
 # opencode
 # ---------------------------------------------------------------------------
 
@@ -3394,6 +4295,50 @@ INI
   [ "$status" -eq 0 ]
   run python3 -c 'import json,sys; c=json.loads(sys.argv[1]); print(c["mcp"]["imcp"], c["mcp"]["open"], c["mcp"]["tracker"], c["provider"]["openrouter"]["options"]["baseURL"])' "$output"
   [ "$output" = "{'type': 'local', 'command': ['/relay', 'connect', 'imcp']} {'type': 'remote', 'url': 'https://mcp.example.com/mcp'} {'type': 'remote', 'url': 'http://h/w/t/tracker/mcp'} http://h/w/t/llm" ]
+}
+
+@test "codex config: host servers and warden MCP servers as -c overrides Codex reads as TOML, or nothing" {
+  rm -f "$CBOX_MCP_CONFIG"
+  run python3 -c "$(_cbox_mcp_py)" codex-config "$CBOX_MCP_CONFIG" /relay ""
+  [ -z "$output" ]
+  echo '{"mcpServers": {"imcp": {"command": "/Applications/iMCP.app/x"}, "open": {"url": "https://mcp.example.com/mcp", "headers": {"X-Key": "a\"b"}}, "a.b": {"command": "x"}}}' > "$CBOX_MCP_CONFIG"
+  run python3 -c "$(_cbox_mcp_py)" codex-config "$CBOX_MCP_CONFIG" /relay '{"tracker": "http://h/w/t/tracker/mcp", "hostsrv": ""}'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Codex cannot use a name with a '.'"* ]]
+  output=$(python3 -c "$(_cbox_mcp_py)" codex-config "$CBOX_MCP_CONFIG" /relay '{"tracker": "http://h/w/t/tracker/mcp", "hostsrv": ""}' 2>/dev/null)
+  [ "$(sed -n 'p;n' <<<"$output" | sort -u)" = "-c" ]
+  # Each value parses as TOML, the way Codex reads it
+  python3 -c 'import tomllib' 2>/dev/null || skip "no tomllib"
+  run python3 -c '
+import sys, tomllib
+args = sys.argv[1].split("\n")
+out = {}
+for a in args[1::2]:
+    key, val = a.split("=", 1)
+    out[key.split(".", 1)[1]] = tomllib.loads("v = " + val)["v"]
+print(out)' "$output"
+  [ "$output" = "{'imcp': {'command': '/relay', 'args': ['connect', 'imcp']}, 'open': {'url': 'https://mcp.example.com/mcp', 'http_headers': {'X-Key': 'a\"b'}}, 'tracker': {'url': 'http://h/w/t/tracker/mcp'}, 'hostsrv': {'command': '/relay', 'args': ['connect', 'hostsrv']}}" ]
+}
+
+@test "_cbox_codex_mcp: Codex starts with each override as one argument (real zsh)" {
+  command -v zsh >/dev/null || skip "zsh missing"
+  echo '{"mcpServers": {"open": {"url": "https://mcp.example.com/a b"}}}' > "$CBOX_MCP_CONFIG"
+  _cbox_mcp_relay_start() { :; }
+  local _run="codex --sandbox danger-full-access" _warden_mcp='{"tracker": "http://h/w/t/tracker/mcp"}'
+  _cbox_codex_mcp box
+  local bin="$BATS_TMPDIR/codex-mcp-bin"; rm -rf "$bin"; mkdir -p "$bin"
+  printf '#!/bin/sh\nfor a; do echo "[$a]"; done\n' > "$bin/codex"; chmod +x "$bin/codex"
+  run env PATH="$bin:$PATH" zsh -fc "$_run"
+  [ "$output" = '[--sandbox]
+[danger-full-access]
+[-c]
+[mcp_servers.open={"url" = "https://mcp.example.com/a b"}]
+[-c]
+[mcp_servers.tracker={"url" = "http://h/w/t/tracker/mcp"}]' ]
+  # No servers: the start command stays as it is
+  rm -f "$CBOX_MCP_CONFIG"; _run="codex"; _warden_mcp=""
+  _cbox_codex_mcp box
+  [ "$_run" = "codex" ]
 }
 
 @test "warden opencode: a resource with opencode = <provider> routes that provider through warden" {
@@ -3969,6 +4914,8 @@ _enter_safe() {
   _CBOX_CMD=_fake_runtime
   _fake_runtime() {
     echo "$*" >> "$capture"
+    # MISSING=1: the session's agent is not in the container.
+    [[ -n "${MISSING:-}" && "$*" == *"command -v"* ]] && return 1
     [[ -z "${EXEC_MARK:-}" || "$1" != exec ]] || echo "EXEC-RAN"
     # HUP=1: the terminal closes under the session (e.g. its cmux pane is closed).
     # (No $BASHPID in macOS's bash 3.2: a child signals its parent, this shell.)
@@ -4054,7 +5001,8 @@ _update() {
   MODE=normal READY=0
   run _update
   run cat "$BATS_TMPDIR/update-egress"
-  [ "$output" = "exec --user root ubox npm update -g --no-fund @anthropic-ai/claude-code" ]
+  # Every agent: npm skips those not in the container.
+  [ "$output" = "exec --user root ubox npm update -g --no-fund @anthropic-ai/claude-code @openai/codex opencode-ai" ]
 }
 
 @test "_cbox_enter: a safe container from an older cbox gets a reset hint naming what it lacks" {
@@ -4086,6 +5034,105 @@ _update() {
   run cat "$BATS_TMPDIR/enter-egress"
   [[ "$output" == *"safe-claude ebox"* ]]
   [[ "$output" == *"-e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 "* ]]
+}
+
+@test "_cbox_enter: an agent missing from the container stops with how to get it, named or from CBOX_AGENT" {
+  MODE=normal EGRESS="" LOGIN="" CMD=opencode CBOX_AGENT=opencode _CBOX_AGENT_NAMED=1 MISSING=1
+  export TMPDIR="$BATS_TMPDIR/enter-oc-tmp"; mkdir -p "$TMPDIR"
+  run _enter_safe
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"✘ opencode is not in this container. Add it to your image (dockerfile.example, docs/image.md),"$'\n'"  or try it: cbox shell, then sudo npm install -g opencode-ai"* ]]
+  run grep -c 'zsh -ic' "$BATS_TMPDIR/enter-egress"
+  [ "$output" = "0" ]
+  _CBOX_AGENT_NAMED="" run _enter_safe
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"✘ opencode (CBOX_AGENT) is not in this container."* ]]
+  run grep -c 'zsh -ic' "$BATS_TMPDIR/enter-egress"
+  [ "$output" = "0" ]
+}
+
+@test "_cbox_enter: an unknown CBOX_AGENT stops the start; Claude Code is never looked for" {
+  MODE=normal EGRESS="" LOGIN="" CMD=claude CBOX_AGENT=pi
+  export TMPDIR="$BATS_TMPDIR/enter-oc-tmp"; mkdir -p "$TMPDIR"
+  run _enter_safe
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"✘ CBOX_AGENT=pi is not an agent cbox knows: claude, codex, opencode."$'\n'"  Change it in "*"cbox.env"* ]]
+  CBOX_AGENT=claude run _enter_safe
+  [ "$status" -eq 0 ]
+  run grep -c 'command -v' "$BATS_TMPDIR/enter-egress"
+  [ "$output" = "0" ]
+}
+
+# A free port for the sign-in bridge tests
+_free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+
+@test "_cbox_enter: cbox codex starts Codex with its sandbox off, in normal mode only" {
+  EGRESS="" LOGIN="" CMD=codex CBOX_AGENT=codex _CBOX_AGENT_NAMED=1
+  export TMPDIR="$BATS_TMPDIR/enter-codex-tmp"; mkdir -p "$TMPDIR"
+  _CBOX_CODEX_LOGIN_PORT=$(_free_port)
+  MODE=normal run _enter_safe
+  [ "$status" -eq 0 ]
+  run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
+  [[ "$output" == *"; codex --sandbox danger-full-access" ]]
+  grep -q '^listening' "$CBOX_DATA_DIR"/.codex-login-*.log   # the sign-in bridge ran
+  ! ls "$CBOX_DATA_DIR"/.codex-login-*.pid 2>/dev/null       # and stopped after the session
+  MODE=safe EGRESS=allowlist LOGIN=shared run _enter_safe
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"✘ Codex does not run in safe mode yet. Claude Code instead: cbox safe claude"* ]]
+}
+
+@test "_cbox_agent_codex_start: the browser's sign-in callback on the Mac reaches Codex in the container" {
+  command -v curl >/dev/null || skip "curl missing"
+  _CBOX_CODEX_LOGIN_PORT=$(_free_port)
+  # Codex's listener "in the container", on a port of its own (never assume
+  # the bridge's port + 1 is free): answers the callback with the query it got
+  local codex_port; codex_port=$(_free_port)
+  python3 -c '
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = ("signed in: " + self.path).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()' "$codex_port" &
+  local codex_pid=$!
+  local _i
+  for _i in $(seq 50); do
+    python3 -c 'import socket,sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 1)' "$codex_port" 2>/dev/null && break
+    sleep 0.1
+  done
+  # The runtime runs the relay "in the container": here, against Codex's port
+  local rt="$BATS_TMPDIR/codex-login-rt"
+  printf '#!/bin/sh\n[ "$1 $2" = "exec -i" ] || exit 1\nshift 4\nexec python3 -c "$(printf %%s "$2" | sed "s/, %s))/, %s))/")"\n' \
+    "$_CBOX_CODEX_LOGIN_PORT" "$codex_port" > "$rt"
+  chmod +x "$rt"
+  _CBOX_CMD="$rt" run _cbox_agent_codex_start box normal codex
+  [ "$status" -eq 0 ] && [ -z "$output" ]
+  [ -s "$CBOX_DATA_DIR/.codex-login-box.pid" ]
+  run curl -s --max-time 10 "http://127.0.0.1:$_CBOX_CODEX_LOGIN_PORT/auth/callback?code=abc&state=xyz"
+  kill "$codex_pid"
+  [ "$output" = "signed in: /auth/callback?code=abc&state=xyz" ] || {
+    echo "curl: $status '$output'"; echo "--- bridge log"; cat "$CBOX_DATA_DIR/.codex-login-box.log"; false; }
+  _cbox_codex_login_stop box
+  [ ! -e "$CBOX_DATA_DIR/.codex-login-box.pid" ]
+  sleep 0.3
+  run curl -s --max-time 2 "http://127.0.0.1:$_CBOX_CODEX_LOGIN_PORT/"
+  [ "$status" -ne 0 ]   # gone with the session
+}
+
+@test "_cbox_agent_codex_start: a port another session holds gets one line; other commands get no bridge" {
+  _CBOX_CODEX_LOGIN_PORT=$(_free_port)
+  python3 -c 'import socket,sys,time; s=socket.socket(); s.bind(("127.0.0.1",int(sys.argv[1]))); s.listen(); time.sleep(30)' "$_CBOX_CODEX_LOGIN_PORT" &
+  local holder=$!
+  sleep 0.3
+  run _cbox_agent_codex_start box normal codex
+  kill "$holder"
+  [ "$status" -eq 0 ]
+  [[ "$output" == "ℹ  Codex's browser sign-in is busy (another Codex session holds port $_CBOX_CODEX_LOGIN_PORT)."* ]]
+  [ ! -e "$CBOX_DATA_DIR/.codex-login-box.pid" ]
+  run _cbox_agent_codex_start box normal ls
+  [ -z "$output" ] && [ ! -e "$CBOX_DATA_DIR/.codex-login-box.pid" ]
 }
 
 @test "_cbox_enter: normal sessions get no proxy" {
@@ -4134,6 +5181,16 @@ _update() {
 _egress_py() {  # runs python with the warden functions loaded
   python3 -c "exec(open('$(_warden_lib)').read())
 $1" "${@:2}"
+}
+
+@test "warden: the agents' folders count as visible to containers, with their symlinks" {
+  local h="$BATS_TMPDIR/agent-home"; rm -rf "$h"; mkdir -p "$h/config" "$BATS_TMPDIR/agent-link-target"
+  ln -s "$BATS_TMPDIR/agent-link-target" "$h/config/linked"
+  CBOX_AGENT_HOMES="$h" run _egress_py '
+m = container_mounts(sys.argv[1])
+print(os.path.realpath(sys.argv[2]) in m, os.path.realpath(sys.argv[3]) in m)
+' "$BATS_TMPDIR/no-warden" "$h" "$h/config/linked"
+  [ "$output" = "True True" ] || { echo "$output"; false; }
 }
 
 @test "egress: the allow list matches hosts, *.domain and ports; bad entries are skipped" {
@@ -4234,10 +5291,10 @@ name to this host True" ] || { echo "$result"; cat "$TT/tunnel.log"; false; }
   grep -q "egress: blocked example.invalid:443" "$TT/tunnel.log"
 }
 
-@test "egress: the default list holds Claude's hosts and download-only hosts; opencode's only for opencode" {
+@test "egress: the default list holds Claude's hosts and download-only hosts; an agent's own only for it" {
   run _egress_py '
-for agent in ("claude", "opencode"):
-    rules = egress_rules("", agent)
+for agent, hosts in (("claude", ""), ("opencode", "opencode.ai models.dev")):
+    rules = egress_rules("", hosts)
     print(agent, " ".join(h for h in ("api.anthropic.com", "claude.ai", "codeload.github.com", "pypi.org",
         "github.com", "api.github.com", "registry.npmjs.org", "statsig.anthropic.com", "opencode.ai")
         if egress_allowed(rules, h, 443)))
@@ -5392,6 +6449,21 @@ PY
   [[ "$output" != *".config/claudebox/mcp.json"* ]]
 }
 
+@test "help: cbox oc only when the image has opencode" {
+  run _cbox_help
+  [[ "$output" != *"cbox oc"* && "$output" == *"cbox shell "* ]]
+  echo "codex opencode" > "$(_cbox_agents_file)"
+  run _cbox_help
+  [[ "$output" == *"  cbox oc                      opencode instead of Claude Code"* ]]
+  [ "$(_cbox_complete | grep -cx 'oc\|opencode')" -eq 2 ]
+  : > "$(_cbox_agents_file)"
+  [ "$(_cbox_complete | grep -cx 'oc\|opencode')" -eq 0 ]
+  # An image from an older cbox, not checked yet: still listed.
+  rm "$(_cbox_agents_file)"
+  [[ "$(_cbox_help)" == *"cbox oc"* ]]
+  [ "$(_cbox_complete | grep -cx 'oc\|opencode')" -eq 2 ]
+}
+
 @test "help: one page, no screen clearing; topics; a short answer to unknown ones" {
   clear() { echo CLEARED; }
   run _cbox_help
@@ -5448,7 +6520,7 @@ _start_fakes() {
   _start_fakes
   run cbox safe shel
   [ "$status" -eq 1 ]
-  [ "$output" = "✘ Unknown word 'shel'. A session start combines: safe, shell, oc  (see cbox help)" ]
+  [ "$output" = "✘ Unknown word 'shel'. A session start combines: safe, shell, codex, oc  (see cbox help)" ]
   run cbox shell list
   [ "$status" -eq 1 ]
   [[ "$output" == *"Unknown word 'list'"* ]]
@@ -5566,7 +6638,7 @@ _system_down_stubs() {
 
 @test "_cbox_complete: subcommands, ignoring -v and oc in front" {
   [ "$(_cbox_complete mcp | tr '\n' ' ')" = "list import " ]
-  [ "$(_cbox_complete -v oc warden | tr '\n' ' ')" = "list edit secret approve test whatsapp mail log " ]
+  [ "$(_cbox_complete -v oc warden | tr '\n' ' ')" = "list edit secret approve test tools whatsapp mail log " ]
   [ "$(_cbox_complete warden secret)" = "set" ]
   [ "$(_cbox_complete warden whatsapp)" = "pick" ]
   [ "$(_cbox_complete warden whatsapp pick chats)" = "--all" ]
@@ -5576,6 +6648,8 @@ _system_down_stubs() {
 }
 
 @test "_cbox_complete: after start words, the ones not used yet" {
+  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell --keep " ]
+  echo "opencode" > "$(_cbox_agents_file)"
   [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell oc --keep " ]
   [ "$(_cbox_complete oc shell | tr '\n' ' ')" = "safe --keep " ]
   [ "$(_cbox_complete --keep safe shell | tr '\n' ' ')" = "oc " ]
@@ -5940,8 +7014,8 @@ _cbox_bin() {
     words=(cbox ""); CURRENT=2; _cbox' _ "$(dirname "$CBOX_SH")/completions/_cbox"
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "list" ]
-  [ "${lines[7]}" = "log" ]
-  [ "${lines[8]}" = "SEP" ]
+  [ "${lines[8]}" = "log" ]
+  [ "${lines[9]}" = "SEP" ]
   [[ "$output" == *$'\n--keep\n'* ]]
 }
 
@@ -6754,7 +7828,7 @@ for kc in ('', '~/Library/Keychains/shared.keychain-db'):
   [ "${lines[0]}" = "security find-generic-password -s cbox.warden.x -a me -w" ]
   [ "${lines[1]}" = "security find-generic-password -s cbox.warden.x -a me -w /home/u/Library/Keychains/shared.keychain-db" ]
   [ "${lines[2]}" = "security find-generic-password -s cbox.warden.x -a me -w" ]
-  [ "${#lines[@]}" -eq 3 ]
+  [ "${#lines[@]}" -eq 3 ] || { echo "$output"; false; }
 }
 
 # A fake macOS security: `-i` runs one add-generic-password line from stdin,

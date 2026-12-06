@@ -1,6 +1,6 @@
 # claudebox
 
-Runs AI coding agents ([Claude Code](https://github.com/anthropics/claude-code) or [opencode](https://github.com/opencode-ai/opencode)) in a container that sees only your current project. Uses [Apple Container](https://github.com/apple/container) on macOS and Docker on Linux, including WSL2 on Windows.
+Runs AI coding agents ([Claude Code](https://github.com/anthropics/claude-code), and [opencode](https://github.com/opencode-ai/opencode) or Codex if you add them to the image) in a container that sees only your current project. Uses [Apple Container](https://github.com/apple/container) on macOS and Docker on Linux, including WSL2 on Windows.
 
 Each project gets its own container, named after its folder. Two modes: **normal** for trusted work, and **safe** for code you don't trust (sandboxed, internet only to hosts you allow).
 
@@ -24,7 +24,7 @@ cbox              # Claude Code in this project's container
 cbox safe         # the same, sandboxed
 cbox shell        # a zsh shell instead of the agent
 cbox safe shell   # the words combine, in any order
-cbox oc           # opencode instead of Claude Code
+cbox oc           # opencode instead of Claude Code (once it is in your image)
 cbox doctor       # what is set up, and where
 cbox help         # all commands
 ```
@@ -60,13 +60,14 @@ cbox copies these docs into every container (`/usr/share/doc/claudebox`) and tel
 | [Credentials (warden)](docs/warden.md) | APIs, storage, SSH, MCP servers, WhatsApp chats, agent mail |
 | [Host MCP servers](docs/mcp.md) | Mac apps (Calendar, Reminders, …) in the container |
 | [Several Claude accounts](docs/accounts.md) | switch subscriptions, pin one per project |
+| [Codex as Claude's helper](docs/codex.md) | a second opinion from OpenAI's Codex, read-only |
 | [The container image](docs/image.md) | what's inside, your own additions |
 | [Voice and screenshots](docs/voice-and-screenshots.md) | `/voice` dictation, screenshots into the container (macOS) |
 | [How it works](docs/how-it-works.md) | names, mounts, updates, sessions |
 
 ## Companion tools
 
-- [claudedot](https://github.com/bpeterme/claudedot) (`cdot`) syncs your Claude config and project history across machines. cbox runs it at session start and end when it is installed. It syncs the folder containers use (`CBOX_CLAUDE_DIR`), unless `CDOT_CLAUDE_DIR` in `cdot.env` names another.
+- [claudedot](https://github.com/bpeterme/claudedot) (`cdot`) syncs your Claude config and project history across machines. cbox runs it at session start and end when it is installed. It syncs the folder containers use (`~/.config/claudebox/.claude`), unless `CDOT_CLAUDE_DIR` in `cdot.env` names another.
 - [flux](https://github.com/bpeterme/flux) routes large files between git and Cloudflare R2. In a container, flux projects reach their storage through warden; the container never holds the R2 keys.
 
 ## License

@@ -117,7 +117,7 @@ lists it; another resource gives them another ID, so projects with different
 resources cannot join their data about someone. The ID is never a phone number
 and cannot be turned back into one.
 
-The secret is `$CBOX_WARDEN_DIR/whatsapp/<resource>.key` on the Mac (default
+The secret is `$CBOX_DATA_DIR/warden/whatsapp/<resource>.key` on the Mac (default
 `~/.local/share/claudebox/warden/whatsapp/`). **Back it up and never replace
 it**: a new key changes every ID, and whatever keys on them downstream no
 longer matches. Copy it to another Mac to get the same IDs there.

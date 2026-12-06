@@ -6654,7 +6654,9 @@ _cbox_agents_probe() {
     agents+=("$a"); commands+=("$(_cbox_agent_conf "$a" command || echo "$a")")
   done
   mkdir -p "$CBOX_DATA_DIR"
-  (( ${#agents[@]} )) || { : > "$(_cbox_agents_file)"; return 0; }
+  # Nothing to look for (cbox's agents folder missing): keep no list, so the
+  # next check, with the agents known again, looks at the image
+  (( ${#agents[@]} )) || { rm -f "$(_cbox_agents_file)"; return 0; }
   # shellcheck disable=SC2016  # expanded in the container
   out=$($_CBOX_CMD run --rm "$CBOX_IMAGE" sh -c 'for a; do command -v "$a" >/dev/null && echo "$a"; done; true' sh "${commands[@]}" 2>/dev/null) || return 1
   for a in "${!agents[@]}"; do

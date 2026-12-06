@@ -2869,6 +2869,14 @@ _cbox_agent_claude_start
   [ "$status" -eq 1 ]
 }
 
+@test "_cbox_agents_probe: without known agents (agents folder missing) it keeps no list" {
+  echo "codex" > "$(_cbox_agents_file)"
+  _CBOX_AGENTS_DIR=/nonexistent
+  _CBOX_CMD=false
+  _cbox_agents_probe
+  [ ! -e "$(_cbox_agents_file)" ]
+}
+
 @test "_cbox_agents_probe: finds the agents with their commands in the image (real shell)" {
   local bin="$BATS_TMPDIR/probe-bin"; rm -rf "$bin"; mkdir -p "$bin"
   printf '#!/bin/sh\n' > "$bin/codex"; chmod +x "$bin/codex"

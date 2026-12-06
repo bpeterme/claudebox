@@ -6609,6 +6609,58 @@ _cbox_holds_host_config() {
   return 1
 }
 
+# The Mac's own folders of every agent (mac in agent.conf), and what the links
+# in them point to, resolved: "<path><TAB><agent's title>" per line. The Mac
+# runs and follows what is there (hooks, MCP commands, instructions), so a
+# container never gets to write it.
+_cbox_mac_agent_paths() {
+  local IFS=$' \t\n' a m title link
+  for a in $(_cbox_agent_names 2>/dev/null); do
+    title=$(_cbox_agent_conf "$a" title || echo "$a")
+    while IFS= read -r m; do
+      # shellcheck disable=SC2088  # a literal ~ from agent.conf, expanded here
+      case "$m" in
+        "~/.config/"*) m="${XDG_CONFIG_HOME:-$HOME/.config}/${m#"~/.config/"}" ;;
+        "~/"*)         m="$HOME/${m#"~/"}" ;;
+        *)             continue ;;
+      esac
+      [[ "$a" == "claude" && -n "${CLAUDE_CONFIG_DIR:-}" ]] && m="$CLAUDE_CONFIG_DIR"
+      [[ -e "$m" ]] || continue
+      printf '%s\t%s\n' "$(_cbox_resolve_path "$m")" "$title"
+      while IFS= read -r link; do
+        printf '%s\t%s\n' "$(_cbox_resolve_path "$link")" "$title"
+      done < <(find "$m" -maxdepth 2 -type l 2>/dev/null)
+    done < <(_cbox_agent_conf_all "$a" mac)
+  done
+  return 0
+}
+
+# The title of the Mac agent that also uses path $1 (in it, or holding part
+# of it), from the list $2 (_cbox_mac_agent_paths). Fails when none does.
+_cbox_mac_owner() {
+  local p m title
+  p=$(_cbox_resolve_path "$1")
+  while IFS=$'\t' read -r m title; do
+    [[ -n "$m" ]] || continue
+    if [[ "$p" == "$m" || "$p" == "$m/"* || "$m" == "$p/"* ]]; then
+      echo "$title"
+      return 0
+    fi
+  done <<<"$2"
+  return 1
+}
+
+# After the first session of a container: what it got read-only because an
+# agent on the Mac uses it too (written by _cbox_create).
+_cbox_readonly_note() {
+  local f="$CBOX_DATA_DIR/.readonly-$1" line
+  [[ -f "$f" ]] || return 0
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && echo "ℹ  Read-only in containers, because your Mac's ${line##*|} uses it too: $(_cbox_shown "${line%|*}")"
+  done < "$f"
+  rm -f "$f"
+}
+
 # First use of the container's Claude folder: copy your settings, instructions
 # and add-ons from the Mac's ~/.claude. Copies, never links: a link's target
 # would be mounted into the container writable. History and login stay out.
@@ -7646,7 +7698,9 @@ _cbox_create() {
   local mode="$2"
 
   # A new container still has the image's flux.
-  rm -f "$CBOX_DATA_DIR/.flux-installed-$name" "$CBOX_DATA_DIR/.claude-wrapper-$name"
+  rm -f "$CBOX_DATA_DIR/.flux-installed-$name" "$CBOX_DATA_DIR/.claude-wrapper-$name" "$CBOX_DATA_DIR/.readonly-$name"
+  # What an agent on the Mac also uses goes in read-only (see _cbox_mac_owner).
+  local _macp="" _owner _ronote=()
 
   local config_mounts="" _cm
   if [[ "$mode" == "normal" ]]; then
@@ -7781,10 +7835,15 @@ _cbox_create() {
     # some of them lie in. A folder shared from the Mac (CBOX_SHARE_CONFIG)
     # takes the place of its own.
     local _h
+    _macp=$(_cbox_mac_agent_paths)
     for _a in ${_here[@]+"${_here[@]}"}; do
       while IFS= read -r _h; do
         [[ -n "$_h" && $'\n'"$config_mounts" != *":${_h#*:}:ro"* ]] || continue
         mkdir -p "${_h%%:*}"
+        if _owner=$(_cbox_mac_owner "${_h%%:*}" "$_macp"); then
+          _ronote+=("$(_cbox_resolve_path "${_h%%:*}")|$_owner")
+          _h+=":ro"
+        fi
         args+=(-v "$_h")
       done < <(_cbox_agent_homes "$_a")
     done
@@ -7865,8 +7924,9 @@ _cbox_create() {
   if [[ "$mode" == "normal" ]]; then
     _scan_dirs+=("$CBOX_HOST_CONFIG_DIR")
     # The agents' own folders, e.g. opencode/opencode.jsonc into your dotfiles.
+    # Resolved: a folder that is itself a link is mounted as the folder.
     while IFS= read -r _link; do
-      [[ -d "$_link" ]] && _scan_dirs+=("$_link")
+      [[ -d "$_link" ]] && _scan_dirs+=("$(_cbox_resolve_path "$_link")")
     done < <(_cbox_agent_home_dirs)
   fi
   while IFS= read -r _link; do
@@ -7890,9 +7950,17 @@ _cbox_create() {
     done
     (( _nested )) && continue
     _mounted+=("$_target")
-    args+=(-v "$_target:$_target$_ro")
+    if [[ -z "$_ro" ]] && _owner=$(_cbox_mac_owner "$_target" "$_macp"); then
+      _ronote+=("$_target|$_owner")
+      args+=(-v "$_target:$_target:ro")
+    else
+      args+=(-v "$_target:$_target$_ro")
+    fi
   done < <(printf '%s\n' ${_targets[@]+"${_targets[@]}"} | LC_ALL=C sort)
   unset _ro _link _target _kept _nested _scan_dirs _targets _mounted
+  if (( ${#_ronote[@]} )); then
+    printf '%s\n' "${_ronote[@]}" | sort -u > "$CBOX_DATA_DIR/.readonly-$name"
+  fi
 
   # Ports the project's .cbox lists (normal mode): on the host's 127.0.0.1
   # only. The label lets a session tell when .cbox has changed since.
@@ -8826,6 +8894,7 @@ _cbox_enter() {
   # After the session: what each agent in the image would tell you.
   local _a
   for _a in $(_cbox_agent_names); do _cbox_agent_hook "$_a" after "$name" "$mode"; done
+  _cbox_readonly_note "$name"
   _cbox_old_path_note
   trap - HUP TERM
   _cbox_awake_stop

@@ -22,12 +22,19 @@ git-config format, like `.cbox`:
 	builtin      = true                   # in claudebox's own image (claude only)
 	home         = .config/opencode:config  # its folders, see below (one line each)
 	home         = .local/share/opencode:data
+	mac          = ~/.config/opencode     # its folders on the Mac (one line each)
 ```
 
 `home` is a path in the container's home folder that survives `cbox reset`:
 cbox keeps it in `~/.config/claudebox/.<agent>` on the computer, or in the
 subfolder named after the colon, shared by all normal containers. Claude
 Code's own folder (`.claude`) is cbox's core, not a `home` line.
+
+`mac` names the folders the agent uses when installed on the Mac itself
+(`~/` and `~/.config/` follow your settings). The Mac runs and follows what
+is there, so whatever a container would see of them, directly or through a
+symlink in cbox's folders, it sees read-only, with a note after its first
+session.
 
 Capabilities are what cbox asks instead of the agent's name:
 

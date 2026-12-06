@@ -2469,6 +2469,55 @@ _agents_copy() {
   rm -rf "$HOME/.config/opencode"
 }
 
+@test "_cbox_create: what an agent on the Mac also uses goes in read-only, with a note after the first session" {
+  local capture="$BATS_TMPDIR/create-macro" dot="$BATS_TMPDIR/macro-dots" cfg="$HOME/.config/claudebox"
+  # The project is a folder of its own: link targets inside it are not mounted.
+  mkdir -p "$BATS_TMPDIR/macro-proj"; cd "$BATS_TMPDIR/macro-proj"; rm -rf "$capture" "$dot" "$HOME/.claude" "$HOME/.codex" "$cfg/.codex" "$CBOX_CLAUDE_DIR/rules.md" "$CBOX_CLAUDE_DIR/mine.md" "$CBOX_CLAUDE_DIR/skills"
+  mkdir -p "$dot/shared" "$dot/mine" "$HOME/.claude/skills" "$HOME/.codex"
+  echo r > "$dot/shared/rules.md"; echo m > "$dot/mine/mine.md"
+  # The Mac's Claude Code links a dotfiles file; cbox's folder links the same one,
+  # one of its own, and a folder inside the Mac's ~/.claude.
+  ln -s "$dot/shared/rules.md" "$HOME/.claude/rules.md"
+  ln -s "$dot/shared/rules.md" "$CBOX_CLAUDE_DIR/rules.md"
+  ln -s "$dot/mine/mine.md" "$CBOX_CLAUDE_DIR/mine.md"
+  ln -s "$HOME/.claude/skills" "$CBOX_CLAUDE_DIR/skills"
+  # Codex's folder in cbox's folder is a link to the Mac's ~/.codex.
+  ln -s "$HOME/.codex" "$cfg/.codex"
+  echo "codex" > "$(_cbox_agents_file)"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+  _cbox_create "cbox-unit-macro" "normal"
+  run cat "$capture"
+  [[ "$output" == *$'\n'"$dot/shared/rules.md:$dot/shared/rules.md:ro"$'\n'* ]]
+  [[ "$output" == *$'\n'"$dot/mine/mine.md:$dot/mine/mine.md"$'\n'* ]]
+  [[ "$output" == *$'\n'"$HOME/.claude/skills:$HOME/.claude/skills:ro"$'\n'* ]]
+  [[ "$output" == *$'\n'"$cfg/.codex:/home/claude/.codex:ro"$'\n'* ]]
+  run _cbox_readonly_note cbox-unit-macro
+  [ "${#lines[@]}" -eq 3 ] || { echo "$output"; false; }
+  [[ "$output" == *"ℹ  Read-only in containers, because your Mac's Codex uses it too: "*".codex"* ]]
+  [[ "$output" == *"ℹ  Read-only in containers, because your Mac's Claude Code uses it too: "*"shared/rules.md"* ]]
+  [[ "$output" == *"Claude Code uses it too: "*".claude/skills"* ]]
+  # Once.
+  run _cbox_readonly_note cbox-unit-macro
+  [ -z "$output" ]
+  # Safe mode mounts everything read-only anyway: no note.
+  _cbox_create "cbox-unit-macro" "safe"
+  [ ! -e "$CBOX_DATA_DIR/.readonly-cbox-unit-macro" ]
+  rm -rf "$HOME/.claude" "$HOME/.codex" "$cfg/.codex" "$CBOX_CLAUDE_DIR/rules.md" "$CBOX_CLAUDE_DIR/mine.md" "$CBOX_CLAUDE_DIR/skills"
+}
+
+@test "_cbox_mac_owner: inside a Mac folder, holding one, or neither" {
+  local list=$'/m/.claude\tClaude Code\n/d/shared/x.md\tClaude Code'
+  _cbox_resolve_path() { echo "$1"; }
+  [ "$(_cbox_mac_owner /m/.claude/skills "$list")" = "Claude Code" ]
+  [ "$(_cbox_mac_owner /d/shared "$list")" = "Claude Code" ]
+  [ "$(_cbox_mac_owner /d/shared/x.md "$list")" = "Claude Code" ]
+  run _cbox_mac_owner /d/sharedother "$list"
+  [ "$status" -eq 1 ]
+  run _cbox_mac_owner /m/.claude2 "$list"
+  [ "$status" -eq 1 ]
+}
+
 @test "opencode: its config moves once from the container's ~/.config to its own folder" {
   local cfg="$HOME/.config/claudebox" old="$CBOX_HOST_CONFIG_DIR/opencode"
   rm -rf "$cfg/.opencode" "$old"; mkdir -p "$old"
@@ -7070,7 +7119,7 @@ for kc in ('', '~/Library/Keychains/shared.keychain-db'):
   [ "${lines[0]}" = "security find-generic-password -s cbox.warden.x -a me -w" ]
   [ "${lines[1]}" = "security find-generic-password -s cbox.warden.x -a me -w /home/u/Library/Keychains/shared.keychain-db" ]
   [ "${lines[2]}" = "security find-generic-password -s cbox.warden.x -a me -w" ]
-  [ "${#lines[@]}" -eq 3 ]
+  [ "${#lines[@]}" -eq 3 ] || { echo "$output"; false; }
 }
 
 # A fake macOS security: `-i` runs one add-generic-password line from stdin,

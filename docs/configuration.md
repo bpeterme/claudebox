@@ -14,6 +14,8 @@ Everything cbox keeps for you is in `~/.config/claudebox/` (`$XDG_CONFIG_HOME/cl
 
 All containers share these folders, so one login covers every project and survives `cbox reset`. They hold logins: if you keep `~/.config/claudebox` in a dotfiles repository, link only `cbox.env` (and `mcp.json`), not the whole folder. Symlinks in them, up to one folder deep, work: cbox mounts each target at its own path, writable in normal mode, e.g. `.opencode/config/opencode.jsonc` → a file in your dotfiles. Each agent's folders come from its `agent.conf` (`home`). Changes take effect when a container is created.
 
+**Run your coding agents in claudebox.** These folders are separate from any agent installed on your Mac itself, on purpose: your Mac runs and follows what is in its own `~/.claude`, `~/.codex` and `~/.config/opencode` (hooks, MCP commands, instructions), so a container must never write there. A link from cbox's folders into those folders, or to a file they link to as well (e.g. a shared dotfiles file), still works, but read-only in containers; after the container's first session cbox lists what it made read-only. We strongly advise against such links: keep the files claudebox uses separate.
+
 `CBOX_CLAUDE_DIR` and `CBOX_HOST_CONFIG_DIR` used to move `.claude` and `.config`. A `cbox.env` that still sets them works for now and gets a note after each session: move the folder and remove the line.
 
 ## Settings for all projects (`cbox.env`)

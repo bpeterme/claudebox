@@ -3941,7 +3941,9 @@ print(mcp_rule_problem({"guard": "t python3 check.py"}))' "$g"
 import json, sys
 TOOLS = [{"name": "events_create", "inputSchema": {"type": "object", "required": ["title"], "properties": {
             "title": {"type": "string"}, "calendar": {"type": "string"}}}},
-         {"name": "events_delete", "inputSchema": {"properties": {"identifier": {"type": "string"}}}},
+         {"name": "events_delete", "inputSchema": {"properties": {"identifier": {"type": "string"},
+            "span": {"anyOf": [{"type": "string"}, {"type": "null"}]}, "when": {"type": ["string", "number"]},
+            "mode": {"enum": ["a", "b"]}, "extra": {}}}},
          {"name": "contacts_list", "inputSchema": {}}]
 for line in sys.stdin:
     m = json.loads(line)
@@ -4001,7 +4003,7 @@ INI
 ✔ events_create  require calendar=Work
     calendar:string  title*:string
 ✔ events_delete  ask
-    identifier:string
+    extra:any  identifier:string  mode:enum  span:string|null  when:string|number
 * = required. Nested arguments in require: options.calendar=Work" ] || { echo "$cal"; false; }
   [ "$lin" = "linear: 1 tools  (warden resource 'lin')
 ✔ create_issue

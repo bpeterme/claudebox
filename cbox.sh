@@ -6820,11 +6820,30 @@ def mcp_tool_args(tool):
     schema = tool.get("inputSchema") if isinstance(tool.get("inputSchema"), dict) else {}
     props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
     required = set(schema.get("required") or [])
-    out = []
-    for k in sorted(props):
-        t = props[k].get("type", "?") if isinstance(props[k], dict) else "?"
-        out.append(f"{k}{'*' if k in required else ''}:{'|'.join(t) if isinstance(t, list) else t}")
-    return out
+    return [f"{k}{'*' if k in required else ''}:{mcp_schema_type(props[k])}" for k in sorted(props)]
+
+
+def mcp_schema_type(schema, depth=0):
+    """A JSON schema's type for people: 'string', 'string|null' (from
+    anyOf/oneOf or a list of types), 'any' when it does not say."""
+    if not isinstance(schema, dict) or depth > 3:
+        return "any"
+    t = schema.get("type")
+    if isinstance(t, str):
+        return t
+    if isinstance(t, list) and t:
+        return "|".join(str(x) for x in t)
+    for key in ("anyOf", "oneOf"):
+        if isinstance(schema.get(key), list) and schema[key]:
+            seen = []
+            for sub in schema[key]:
+                for x in mcp_schema_type(sub, depth + 1).split("|"):
+                    if x not in seen:
+                        seen.append(x)
+            return "|".join(seen)
+    if "enum" in schema or "const" in schema:
+        return "enum"
+    return "any"
 
 
 def cmd_tools(d, name):

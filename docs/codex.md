@@ -11,7 +11,7 @@ Claude can ask Codex, OpenAI's coding agent, for a second opinion: a review of a
 2. Run `cbox rebuild`, then `cbox reset` in each project that should get Codex. A container made before the rebuild has no Codex: after its session, cbox says so.
 3. Sign in once: ask Claude to sign Codex in. It runs `codex login --device-auth` and shows you a link and a code. Open the link, sign in to your ChatGPT account and enter the code. A free ChatGPT account works, with a small usage allowance.
 
-The login is kept in `$CBOX_DATA_DIR/codex` and shared by all your containers, so one sign-in covers every project and survives `cbox reset`.
+The login is kept in `~/.config/claudebox/.codex` and shared by all your containers, so one sign-in covers every project and survives `cbox reset`.
 
 ## What Codex can do
 
@@ -33,4 +33,4 @@ Ask Claude to install Codex in the container (`sudo npm install -g @openai/codex
 
 ## Turn it off
 
-Remove its line from your dockerfile, run `cbox rebuild` and `cbox reset`. To also delete the login, remove `$CBOX_DATA_DIR/codex` on your computer (`cbox doctor` shows where `CBOX_DATA_DIR` is).
+Remove its line from your dockerfile, run `cbox rebuild` and `cbox reset`. To also delete the login, remove `~/.config/claudebox/.codex` on your computer.

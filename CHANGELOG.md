@@ -10,6 +10,8 @@ What changed for you in each release. Newest first; releases are named by date.
 - **`cbox codex`** starts Codex instead of Claude Code (normal mode), once Codex is in your image.
 - `CBOX_AGENT` set to an agent that is not in the container, not allowed in safe mode, or unknown now stops the start and says how to fix it (an unknown value used to start Claude Code silently). `cbox claude` starts Claude Code whatever `CBOX_AGENT` says.
 - A container first started with `cbox oc` now also has Claude Code's settings, so `cbox` works in it right away.
+- **One folder for everything:** each agent keeps its files in `~/.config/claudebox/` (`.claude`, `.opencode`, `.codex`), shared by all containers. opencode's login now survives `cbox reset`; its config moves from `~/.config/claudebox/.config/opencode` to `.opencode/config` by itself, the first time a container is created.
+- `CBOX_CLAUDE_DIR` and `CBOX_HOST_CONFIG_DIR` are going away: the folders are fixed. If your `cbox.env` sets them, they still work for now, and cbox says after each session what to move.
 
 ## 2026-12-05
 

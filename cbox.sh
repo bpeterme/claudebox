@@ -164,7 +164,10 @@ _CBOX_CDOT_API=2
 _CBOX_FLUX_API=1
 
 # Source user config if present (~/.config/claudebox/cbox.env)
-_CBOX_ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/claudebox/cbox.env"
+# cbox's folder on this computer: cbox.env, mcp.json, and the folders the
+# container's agents keep (.claude, .opencode, .codex, …) and its ~/.config.
+_CBOX_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/claudebox"
+_CBOX_ENV_FILE="$_CBOX_CONFIG_DIR/cbox.env"
 # shellcheck source=/dev/null
 [[ -f "$_CBOX_ENV_FILE" ]] && . "$_CBOX_ENV_FILE"
 
@@ -173,11 +176,15 @@ CBOX_AGENT="${CBOX_AGENT:-claude}"
 CBOX_DATA_DIR="${CBOX_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/claudebox}"
 # The container's ~/.claude: a folder of its own, because Claude Code on the Mac
 # runs the hooks in ~/.claude/settings.json. Seeded from ~/.claude on first use.
-CBOX_CLAUDE_DIR="${CBOX_CLAUDE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/claudebox/.claude}"
 # The container's ~/.config (normal mode): a folder of its own, because the real
 # ~/.config holds config that runs on this Mac (cbox.env, mcp.json, git) and
 # tokens. CBOX_SHARE_CONFIG shares chosen folders of it read-only.
-CBOX_HOST_CONFIG_DIR="${CBOX_HOST_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/claudebox/.config}"
+# Both are fixed. Compat, remove after 2027-01-31: a cbox.env that still sets
+# either is followed, with a note after the session (_cbox_old_path_note).
+_CBOX_OLD_PATH_VARS=$(grep -oE '^[[:space:]]*(export[[:space:]]+)?CBOX_(CLAUDE|HOST_CONFIG)_DIR=' "$_CBOX_ENV_FILE" 2>/dev/null \
+  | grep -oE 'CBOX_[A-Z_]+' | sort -u | tr '\n' ' ') || true
+CBOX_CLAUDE_DIR="${CBOX_CLAUDE_DIR:-$_CBOX_CONFIG_DIR/.claude}"
+CBOX_HOST_CONFIG_DIR="${CBOX_HOST_CONFIG_DIR:-$_CBOX_CONFIG_DIR/.config}"
 CBOX_SHARE_DIR="${CBOX_SHARE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/claudebox/share}"
 # Playwright browser cache, mounted over the image's /opt/ms-playwright. Lives in
 # CBOX_DATA_DIR, not CBOX_SHARE_DIR: the share dir is wiped when the last cbox
@@ -4184,7 +4191,9 @@ def container_mounts(d, extra=()):
     found = [os.environ.get(v) for v in ("CBOX_CLAUDE_DIR", "CBOX_HOST_CONFIG_DIR", "CBOX_SHARE_DIR",
                                           "CBOX_PLAYWRIGHT_DIR", "CBOX_SSH_DIR", "CBOX_ZSHRC")]
     found += os.environ.get("CBOX_SHARED_CONFIG_PATHS", "").split("\n")
-    scanned = [os.environ.get(v) for v in ("CBOX_CLAUDE_DIR", "CBOX_HOST_CONFIG_DIR")]
+    homes = os.environ.get("CBOX_AGENT_HOMES", "").split("\n")
+    found += homes
+    scanned = [os.environ.get(v) for v in ("CBOX_CLAUDE_DIR", "CBOX_HOST_CONFIG_DIR")] + homes
     for level in [d for d in scanned if d and os.path.isdir(d)]:
         for e in os.scandir(level):
             if e.is_symlink():
@@ -6060,7 +6069,8 @@ _cbox_warden_env() {
     "CBOX_SSH_DIR=${CBOX_SSH_DIR:-}" "CBOX_ZSHRC=${CBOX_ZSHRC:-}"
     "CBOX_EGRESS_ALLOW=${CBOX_EGRESS_ALLOW:-}" "CBOX_EGRESS_PROMPT=${CBOX_EGRESS_PROMPT:-on}"
     "CBOX_AGENT=${CBOX_AGENT:-claude}" "CBOX_KEYCHAIN=${CBOX_KEYCHAIN:-}"
-    "CBOX_AGENT_EGRESS=$(_cbox_agent_conf "$(_cbox_agent_bin)" egress)"
+    "CBOX_AGENT_EGRESS=$(_cbox_agent_conf "$(_cbox_agent_bin)" egress || true)"
+    "CBOX_AGENT_HOMES=$(_cbox_agent_home_dirs)"
     "CBOX_VERBOSE=${CBOX_VERBOSE:-0}"
     "CBOX_SHARED_CONFIG_PATHS=$(_cbox_shared_config_names | sed "s|^|${XDG_CONFIG_HOME:-$HOME/.config}/|")"
   )
@@ -6458,6 +6468,39 @@ _cbox_agent_conf() {
     [[ "$line" == "agent.$2="* ]] && { echo "${line#*=}"; return 0; }
   done <<<"${!var}"
   return 1
+}
+
+# Every value of key $2 of agent $1's agent.conf, one per line.
+_cbox_agent_conf_all() {
+  _cbox_agent_conf "$1" "" >/dev/null || true  # reads the file once
+  local var="_CBOX_AGENT_CONF_${1//-/_}" line
+  while IFS= read -r line; do
+    [[ "$line" == "agent.$2="* ]] && echo "${line#*=}"
+  done <<<"${!var}"
+  return 0
+}
+
+# Agent $1's own folders, as <folder on this computer>:<path in the container>.
+# agent.conf: home = <path in the container's home>[:<subfolder>]; each lives
+# in ~/.config/claudebox/.<agent>, or a subfolder of it, and survives cbox reset.
+_cbox_agent_homes() {
+  local h path sub
+  while IFS= read -r h; do
+    path=${h%%:*} sub=""
+    [[ "$h" == *:* ]] && sub="/${h#*:}"
+    if [[ ! "$path$sub" =~ ^[A-Za-z0-9._/-]+$ || "/$path$sub/" == *"/../"* || "$path" == /* ]]; then
+      echo "⚠  agents/$1: home = $h ignored: a path in the home folder, e.g. .codex" >&2
+      continue
+    fi
+    echo "$_CBOX_CONFIG_DIR/.$1$sub:/home/claude/$path"
+  done < <(_cbox_agent_conf_all "$1" home)
+}
+
+# The agents' folders on this computer, one per line (for warden and the
+# symlink mounts: a container can see them).
+_cbox_agent_home_dirs() {
+  local IFS=$' \t\n' a
+  for a in $(_cbox_agent_extras); do _cbox_agent_homes "$a" 2>/dev/null | sed 's/:[^:]*$//'; done
 }
 
 # True when agent $1 has capability $2 (mcp, mail, voice, account).
@@ -7652,9 +7695,10 @@ _cbox_create() {
 
   # What each agent in the image needs in a new container (agents/*/hooks.sh):
   # Claude Code's is always there, whichever agent starts the container.
-  local _a
+  local _a _here=()
   for _a in $(_cbox_agent_names); do
     [[ "$(_cbox_agent_conf "$_a" builtin)" == "true" ]] || _cbox_image_has "$_a" probe || continue
+    _here+=("$_a")
     _cbox_agent_hook "$_a" create "$name" "$mode" || return 1
   done
 
@@ -7733,6 +7777,18 @@ _cbox_create() {
     while IFS= read -r _cm; do
       [[ -n "$_cm" ]] && args+=(-v "$_cm")
     done <<<"$config_mounts"
+    # The agents' own folders (home in agent.conf), after ~/.config, which
+    # some of them lie in. A folder shared from the Mac (CBOX_SHARE_CONFIG)
+    # takes the place of its own.
+    local _h
+    for _a in ${_here[@]+"${_here[@]}"}; do
+      while IFS= read -r _h; do
+        [[ -n "$_h" && $'\n'"$config_mounts" != *":${_h#*:}:ro"* ]] || continue
+        mkdir -p "${_h%%:*}"
+        args+=(-v "$_h")
+      done < <(_cbox_agent_homes "$_a")
+    done
+    unset _h
     # These folders are writable from the container, and claudedot (or you)
     # runs git in them on the Mac: a planted .git/config or hook would run
     # there. Their git dir is not needed inside, so all of it is read-only
@@ -7806,12 +7862,19 @@ _cbox_create() {
   local _ro="" _link _target _kept _nested _scan_dirs=("$CBOX_CLAUDE_DIR")
   local _targets=() _mounted=()
   [[ "$mode" == "safe" ]] && _ro=":ro"
-  [[ "$mode" == "normal" ]] && _scan_dirs+=("$CBOX_HOST_CONFIG_DIR")
+  if [[ "$mode" == "normal" ]]; then
+    _scan_dirs+=("$CBOX_HOST_CONFIG_DIR")
+    # The agents' own folders, e.g. opencode/opencode.jsonc into your dotfiles.
+    while IFS= read -r _link; do
+      [[ -d "$_link" ]] && _scan_dirs+=("$_link")
+    done < <(_cbox_agent_home_dirs)
+  fi
   while IFS= read -r _link; do
     _target=$(_cbox_resolve_path "$_link")
     [[ -e "$_target" ]] || continue
     [[ "$_target" == "$CBOX_CLAUDE_DIR"* ]] && continue
     [[ "$mode" == "normal" && ( "$_target" == "$CBOX_HOST_CONFIG_DIR" || "$_target" == "$CBOX_HOST_CONFIG_DIR/"* ) ]] && continue
+    [[ "$mode" == "normal" && ( "$_target" == "$_CBOX_CONFIG_DIR/."* ) ]] && continue
     [[ "$_target" == "$PWD" || "$_target" == "$PWD/"* ]] && continue
     if _cbox_holds_host_config "$_target"; then
       echo "⚠  $_link points to $_target, which holds config that runs on this Mac — not mounted." >&2
@@ -8568,6 +8631,19 @@ _cbox_on_start() {
 # enter container
 # ---------------------------------------------------------
 
+# Compat, remove after 2027-01-31 (with _CBOX_OLD_PATH_VARS): after the
+# session, a cbox.env that still moves cbox's fixed folders.
+_cbox_old_path_note() {
+  local v
+  for v in $_CBOX_OLD_PATH_VARS; do
+    case "$v" in
+      CBOX_CLAUDE_DIR)      echo "ℹ  CBOX_CLAUDE_DIR in cbox.env goes away soon: move $(_cbox_shown "$CBOX_CLAUDE_DIR") to $(_cbox_shown "$_CBOX_CONFIG_DIR/.claude") and remove the line" ;;
+      CBOX_HOST_CONFIG_DIR) echo "ℹ  CBOX_HOST_CONFIG_DIR in cbox.env goes away soon: move $(_cbox_shown "$CBOX_HOST_CONFIG_DIR") to $(_cbox_shown "$_CBOX_CONFIG_DIR/.config") and remove the line" ;;
+    esac
+  done
+  return 0
+}
+
 # Before a session: the agent is one cbox knows, may start in this mode, and
 # the container has it. Otherwise the start stops and says how to fix it, for
 # CBOX_AGENT as for an agent named at the start (cbox oc).
@@ -8750,6 +8826,7 @@ _cbox_enter() {
   # After the session: what each agent in the image would tell you.
   local _a
   for _a in $(_cbox_agent_names); do _cbox_agent_hook "$_a" after "$name" "$mode"; done
+  _cbox_old_path_note
   trap - HUP TERM
   _cbox_awake_stop
 

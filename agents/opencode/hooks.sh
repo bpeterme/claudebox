@@ -1,6 +1,26 @@
 # opencode's hooks (see agents/README.md). Sourced by cbox.sh.
 # shellcheck shell=bash disable=SC2154  # _run, _exec_args, _warden_*: cbox's
 
+# Compat, remove after 2027-01-31: opencode's config lived in the container's
+# ~/.config (~/.config/claudebox/.config/opencode); it moves to its own folder
+# once. Not a folder shared from the Mac (CBOX_SHARE_CONFIG): that one stays.
+_cbox_agent_opencode_create() {
+  local old="$CBOX_HOST_CONFIG_DIR/opencode" new="$_CBOX_CONFIG_DIR/.opencode/config"
+  [[ -e "$old" || -L "$old" ]] && [[ ! -e "$new" ]] || return 0
+  _cbox_shared_config_names | grep -qx opencode && return 0
+  if [[ -d "$old" && ! -L "$old" && -z "$(ls -A "$old")" ]]; then
+    rmdir "$old" 2>/dev/null || true
+    return 0
+  fi
+  mkdir -p "${new%/*}"
+  if mv "$old" "$new"; then
+    echo "ℹ  opencode's config moved to $(_cbox_shown "$new")"
+  else
+    echo "⚠  Could not move $(_cbox_shown "$old") to $(_cbox_shown "$new"): move it yourself"
+  fi
+  return 0
+}
+
 # Outside safe mode: the host's MCP servers and warden's providers, as an
 # extra config file over the user's own opencode.json.
 _cbox_agent_opencode_start() {
@@ -31,7 +51,7 @@ _cbox_agent_opencode_push() {
 }
 
 _cbox_agent_opencode_doctor() {
-  local cfg="${CBOX_HOST_CONFIG_DIR}/opencode"
+  local cfg="$_CBOX_CONFIG_DIR/.opencode/config"
   _cbox_shared_config_names | grep -qx opencode && cfg="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
   [[ -d "$cfg" ]] \
     && echo "✔ opencode config dir exists ($cfg)" \

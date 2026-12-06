@@ -67,7 +67,7 @@ cbox copies these docs into every container (`/usr/share/doc/claudebox`) and tel
 
 ## Companion tools
 
-- [claudedot](https://github.com/bpeterme/claudedot) (`cdot`) syncs your Claude config and project history across machines. cbox runs it at session start and end when it is installed. It syncs the folder containers use (`CBOX_CLAUDE_DIR`), unless `CDOT_CLAUDE_DIR` in `cdot.env` names another.
+- [claudedot](https://github.com/bpeterme/claudedot) (`cdot`) syncs your Claude config and project history across machines. cbox runs it at session start and end when it is installed. It syncs the folder containers use (`~/.config/claudebox/.claude`), unless `CDOT_CLAUDE_DIR` in `cdot.env` names another.
 - [flux](https://github.com/bpeterme/flux) routes large files between git and Cloudflare R2. In a container, flux projects reach their storage through warden; the container never holds the R2 keys.
 
 ## License

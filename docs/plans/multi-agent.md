@@ -47,7 +47,7 @@ codex exec --json -s read-only -c approval_policy="never" resume <thread_id> "<f
 ### 4. Login: once, kept across resets
 
 - `codex login --device-auth`: the browser login's callback on `localhost:1455` cannot reach the container; device auth shows a code to enter in the browser.
-- `$CBOX_DATA_DIR/codex` is mounted as `~/.codex`, shared by all normal containers from an image with Codex, like Claude's login, so a refresh in one keeps it valid for all.
+- `~/.config/claudebox/.codex` is mounted as `~/.codex` (from `home = .codex` in its `agent.conf`; every agent's folders live in `~/.config/claudebox/.<agent>`), shared by all normal containers from an image with Codex, like Claude's login, so a refresh in one keeps it valid for all.
 - An API key through warden works instead (section "Spike findings").
 
 ### 5. Teaching Claude

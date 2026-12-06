@@ -1,16 +1,14 @@
 # Codex's hooks (see agents/README.md). Sourced by cbox.sh.
 # shellcheck shell=bash disable=SC2154  # args: cbox's
 
-# Its login, shared by all normal containers like Claude's: one sign-in covers
-# every project, as Claude's helper and as `cbox codex`, and survives cbox reset.
-_cbox_codex_login_dir() { echo "$CBOX_DATA_DIR/codex"; }
-
-# The label gives Claude its instructions for asking Codex (note below).
+# Its folder (home in agent.conf) holds the login, shared by all normal
+# containers like Claude's: one sign-in covers every project, as Claude's
+# helper and as `cbox codex`. The label gives Claude its instructions for
+# asking Codex (note below).
 _cbox_agent_codex_create() {
   local mode="$2"
   [[ "$mode" == "normal" ]] || return 0
-  mkdir -p "$(_cbox_codex_login_dir)"
-  args+=(--label "cbox.codex=on" -v "$(_cbox_codex_login_dir):/home/claude/.codex")
+  args+=(--label "cbox.codex=on")
 }
 
 # After the session: the image has Codex, but this container was made before.

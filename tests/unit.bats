@@ -2437,11 +2437,80 @@ _agents_copy() {
   [ -z "$(_cbox_agent_hook pi nothing a)" ]
 }
 
-@test "agents: safe mode allows the session agent's own hosts" {
+@test "agents: safe mode allows the session agent's own hosts; warden knows the agents' folders" {
   CBOX_AGENT=oc _cbox_warden_env
   [[ " ${_CBOX_WARDEN_ENV[*]} " == *" CBOX_AGENT_EGRESS=opencode.ai models.dev "* ]]
+  local e homes=""
+  for e in "${_CBOX_WARDEN_ENV[@]}"; do [[ "$e" == CBOX_AGENT_HOMES=* ]] && homes="${e#*=}"; done
+  [ "$homes" = "$HOME/.config/claudebox/.codex"$'\n'"$HOME/.config/claudebox/.opencode/config"$'\n'"$HOME/.config/claudebox/.opencode/data" ]
   CBOX_AGENT=claude _cbox_warden_env
   [[ " ${_CBOX_WARDEN_ENV[*]} " == *" CBOX_AGENT_EGRESS= "* ]]
+}
+
+@test "_cbox_create: opencode's folders after ~/.config; one shared from the Mac takes its place" {
+  local capture="$BATS_TMPDIR/create-oc-homes" cfg="$HOME/.config/claudebox"
+  cd "$BATS_TMPDIR"; rm -rf "$capture" "$cfg/.opencode"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+  echo "opencode" > "$(_cbox_agents_file)"
+  _cbox_create "cbox-unit-och" "normal"
+  run cat "$capture"
+  [[ "$output" == *"$CBOX_HOST_CONFIG_DIR:/home/claude/.config"$'\n'*"$cfg/.opencode/config:/home/claude/.config/opencode"$'\n'*"$cfg/.opencode/data:/home/claude/.local/share/opencode"$'\n'* ]]
+  [ -d "$cfg/.opencode/config" ] && [ -d "$cfg/.opencode/data" ]
+  # Safe containers keep no agent folders.
+  rm -f "$capture"; _cbox_create "cbox-unit-och" "safe"
+  [[ "$(cat "$capture")" != *".opencode"* ]]
+  # Shared from the Mac: that one, read-only, and opencode's own data.
+  mkdir -p "$HOME/.config/opencode"
+  rm -f "$capture"; CBOX_SHARE_CONFIG="opencode" _cbox_create "cbox-unit-och" "normal"
+  run cat "$capture"
+  [[ "$output" == *"$HOME/.config/opencode:/home/claude/.config/opencode:ro"* ]]
+  [[ "$output" != *"$cfg/.opencode/config:"* && "$output" == *"$cfg/.opencode/data:"* ]]
+  rm -rf "$HOME/.config/opencode"
+}
+
+@test "opencode: its config moves once from the container's ~/.config to its own folder" {
+  local cfg="$HOME/.config/claudebox" old="$CBOX_HOST_CONFIG_DIR/opencode"
+  rm -rf "$cfg/.opencode" "$old"; mkdir -p "$old"
+  echo '{}' > "$old/opencode.json"; ln -s /elsewhere/opencode.jsonc "$old/opencode.jsonc"
+  run _cbox_agent_opencode_create box normal
+  [[ "$output" == "ℹ  opencode's config moved to "*".opencode/config" ]]
+  [ ! -e "$old" ] && [ -f "$cfg/.opencode/config/opencode.json" ]
+  [ "$(readlink "$cfg/.opencode/config/opencode.jsonc")" = /elsewhere/opencode.jsonc ]
+  # Once: a second old folder (from an old container) is left alone.
+  mkdir -p "$old"; echo x > "$old/y"
+  run _cbox_agent_opencode_create box normal
+  [ -z "$output" ] && [ -f "$old/y" ]
+  # An empty one (a mount point cbox made) is just removed; a shared one stays.
+  rm -rf "$cfg/.opencode" "$old"; mkdir -p "$old"
+  _cbox_agent_opencode_create box normal
+  [ ! -e "$old" ] && [ ! -e "$cfg/.opencode" ]
+  mkdir -p "$old" "$HOME/.config/opencode"; echo x > "$old/y"
+  CBOX_SHARE_CONFIG="opencode" run _cbox_agent_opencode_create box normal
+  [ -f "$old/y" ] && [ ! -e "$cfg/.opencode" ]
+  rm -rf "$old" "$HOME/.config/opencode"
+}
+
+@test "agents: home paths stay in the container's home folder" {
+  _agents_copy
+  printf '[agent]\n\thome = .ok\n\thome = ../escape\n\thome = /etc:x\n\thome = .a:../b\n\thome = .x:sub\n' >> "$AGENTS/codex/agent.conf"
+  unset "${!_CBOX_AGENT_CONF_@}"
+  run _cbox_agent_homes codex
+  [[ "$output" == *"home = ../escape ignored"*"home = /etc:x ignored"*"home = .a:../b ignored"* ]]
+  [ "$(_cbox_agent_homes codex 2>/dev/null | tr '\n' ' ')" = "$HOME/.config/claudebox/.codex:/home/claude/.codex $HOME/.config/claudebox/.codex:/home/claude/.ok $HOME/.config/claudebox/.codex/sub:/home/claude/.x " ]
+  [[ "$(_cbox_agent_home_dirs)" == *"$HOME/.config/claudebox/.codex"* ]]
+}
+
+@test "cbox.env that still sets CBOX_CLAUDE_DIR or CBOX_HOST_CONFIG_DIR: followed, with a note after the session" {
+  local env="$HOME/.config/claudebox/cbox.env"
+  printf 'CBOX_CLAUDE_DIR="%s"\nexport CBOX_HOST_CONFIG_DIR=/x/cfg\n' "$BATS_TMPDIR/old-claude" > "$env"
+  run bash -c "unset CBOX_CLAUDE_DIR CBOX_HOST_CONFIG_DIR; source '$CBOX_SH'; echo \"\$CBOX_CLAUDE_DIR \$CBOX_HOST_CONFIG_DIR\"; _cbox_old_path_note"
+  rm -f "$env"
+  [[ "${lines[0]}" == "$BATS_TMPDIR/old-claude /x/cfg" ]]
+  [[ "${lines[1]}" == "ℹ  CBOX_CLAUDE_DIR in cbox.env goes away soon: move "*"old-claude to "*".config/claudebox/.claude and remove the line" ]]
+  [[ "${lines[2]}" == "ℹ  CBOX_HOST_CONFIG_DIR in cbox.env goes away soon: move /x/cfg to "*".config/claudebox/.config and remove the line" ]]
+  run bash -c "unset CBOX_CLAUDE_DIR CBOX_HOST_CONFIG_DIR; source '$CBOX_SH'; echo \"\$CBOX_CLAUDE_DIR\"; _cbox_old_path_note"
+  [ "$output" = "$HOME/.config/claudebox/.claude" ]
 }
 
 @test "_cbox_create: a container first started for another agent has Claude Code's setup too" {
@@ -2649,7 +2718,7 @@ _agents_copy() {
 }
 
 @test "_cbox_create: an image with Codex gives normal containers its shared login, safe ones nothing" {
-  local capture="$BATS_TMPDIR/create-codex-args" login="$CBOX_DATA_DIR/codex"
+  local capture="$BATS_TMPDIR/create-codex-args" login="$HOME/.config/claudebox/.codex"
   cd "$BATS_TMPDIR"; rm -rf "$login"
   _CBOX_CMD=_fake_runtime
   _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
@@ -4354,6 +4423,16 @@ _update() {
 _egress_py() {  # runs python with the warden functions loaded
   python3 -c "exec(open('$(_warden_lib)').read())
 $1" "${@:2}"
+}
+
+@test "warden: the agents' folders count as visible to containers, with their symlinks" {
+  local h="$BATS_TMPDIR/agent-home"; rm -rf "$h"; mkdir -p "$h/config" "$BATS_TMPDIR/agent-link-target"
+  ln -s "$BATS_TMPDIR/agent-link-target" "$h/config/linked"
+  CBOX_AGENT_HOMES="$h" run _egress_py '
+m = container_mounts(sys.argv[1])
+print(os.path.realpath(sys.argv[2]) in m, os.path.realpath(sys.argv[3]) in m)
+' "$BATS_TMPDIR/no-warden" "$h" "$h/config/linked"
+  [ "$output" = "True True" ] || { echo "$output"; false; }
 }
 
 @test "egress: the allow list matches hosts, *.domain and ports; bad entries are skipped" {

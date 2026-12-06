@@ -20,7 +20,14 @@ git-config format, like `.cbox`:
 	modes        = normal safe            # where it may start (default: both)
 	capabilities = mcp                    # see below
 	builtin      = true                   # in claudebox's own image (claude only)
+	home         = .config/opencode:config  # its folders, see below (one line each)
+	home         = .local/share/opencode:data
 ```
+
+`home` is a path in the container's home folder that survives `cbox reset`:
+cbox keeps it in `~/.config/claudebox/.<agent>` on the computer, or in the
+subfolder named after the colon, shared by all normal containers. Claude
+Code's own folder (`.claude`) is cbox's core, not a `home` line.
 
 Capabilities are what cbox asks instead of the agent's name:
 

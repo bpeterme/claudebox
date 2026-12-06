@@ -1647,6 +1647,16 @@ _share_setup() {
   [ "$status" -eq 0 ]
 }
 
+@test "_cbox_container_has_sessions: the tunnel's container side is no session" {
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '    1     0 init  /sbin/init\n   40     0 python3 python3 /home/claude/.local/bin/cbox-tunnel serve egress=tcp:127.0.0.1:3128\n  900     0 ps  ps -eo\n'; }
+  run _cbox_container_has_sessions "myproject"
+  [ "$status" -eq 1 ]
+  _fake_runtime() { printf '    1     0 init  /sbin/init\n   40     0 python3 python3 /home/claude/.local/bin/cbox-tunnel serve egress=tcp:127.0.0.1:3128\n   41     0 node  node /usr/bin/codex\n'; }
+  run _cbox_container_has_sessions "myproject"
+  [ "$status" -eq 0 ]
+}
+
 @test "_cbox_container_has_sessions: returns 0 when another exec session is attached" {
   _CBOX_CMD=_fake_runtime
   _fake_runtime() { printf '    1     0 tail\n  134     0 claude\n  900     0 ps\n'; }
@@ -5102,7 +5112,8 @@ _update() {
   CBOX_WARDEN_DIR="$BATS_TMPDIR/update-warden"; rm -rf "$CBOX_WARDEN_DIR"
   _CBOX_CMD=_fake_runtime
   _fake_runtime() {
-    [[ "$*" == *" ps "* ]] && { printf '1 0 sleep\n'; [[ "${SESSIONS:-}" == 1 ]] && printf '42 0 zsh\n'; return 0; }
+    [[ "$*" == *" ps "* ]] && { printf '1 0 sleep\n40 0 python3 python3 /home/claude/.local/bin/cbox-tunnel serve egress=tcp:127.0.0.1:3128\n'
+                                [[ "${SESSIONS:-}" == 1 ]] && printf '42 0 zsh zsh\n'; return 0; }
     echo "$*" >> "$capture"
     [[ "$*" == *"npm update"* ]] && echo "window: $(cat "$CBOX_WARDEN_DIR/egress-update/ubox" 2>/dev/null)" >> "$capture"
     return 0

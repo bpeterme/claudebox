@@ -905,15 +905,17 @@ _cbox_session_hangup() {
 # Asks the container itself whether any exec session is still attached.
 # Exec'd processes run with PPID 0 (PID 1 is the runtime's init); the probe's
 # own `ps` and the command that keeps the container running (`tail`, also
-# with PPID 0 in containers without an init) are excluded. Returns 0 if a session is active,
+# with PPID 0 in containers without an init) are excluded, and so is the tunnel's
+# container side (cbox-tunnel serve: an exec too, but no session). Returns 0 if a session is active,
 # 1 if none, 2 if the probe failed (caller must not treat that as "none").
 # Marker files alone can outlive their session (interrupted cbox in a
 # still-open shell, or macOS PID reuse), so this is the ground truth.
 _cbox_container_has_sessions() {
   local out
-  out=$($_CBOX_CMD exec "$1" ps -eo pid=,ppid=,comm= 2>/dev/null) || return 2
+  out=$($_CBOX_CMD exec "$1" ps -eo pid=,ppid=,comm=,args= 2>/dev/null) || return 2
   [[ -n "$out" ]] || return 2
-  awk '$2 == 0 && $1 != 1 && $3 != "ps" && $3 != "tail" { found = 1 } END { exit !found }' <<<"$out"
+  awk '$2 == 0 && $1 != 1 && $3 != "ps" && $3 != "tail" && !/cbox-tunnel serve/ { found = 1 }
+       END { exit !found }' <<<"$out"
 }
 
 # ---------------------------------------------------------

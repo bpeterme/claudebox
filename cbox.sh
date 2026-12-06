@@ -8568,37 +8568,27 @@ _cbox_on_start() {
 # enter container
 # ---------------------------------------------------------
 
-# Before a session: the agent may start in this mode and the container has
-# it. The default agent (CBOX_AGENT) falls back to Claude Code with a note; an
-# agent named at the start (cbox oc) stops with how to get it. Sets
-# CBOX_AGENT for the caller, which keeps it local.
+# Before a session: the agent is one cbox knows, may start in this mode, and
+# the container has it. Otherwise the start stops and says how to fix it, for
+# CBOX_AGENT as for an agent named at the start (cbox oc).
 _cbox_agent_check() {
-  local name="$1" mode="$2" agent title why=""
-  if [[ "${CBOX_AGENT:-claude}" != "claude" ]] && ! _cbox_agent_word "$CBOX_AGENT" >/dev/null; then
-    echo "ℹ  CBOX_AGENT=$CBOX_AGENT is not an agent cbox knows ($(_cbox_agent_names | tr '\n' ' ' | sed 's/ $//; s/ /, /g')): starting Claude Code"
-    CBOX_AGENT=claude
-    return 0
+  local name="$1" mode="$2" agent title from=""
+  [[ -n "${_CBOX_AGENT_NAMED:-}" ]] || from=" (CBOX_AGENT)"
+  if ! agent=$(_cbox_agent_word "${CBOX_AGENT:-claude}"); then
+    echo "✘ CBOX_AGENT=$CBOX_AGENT is not an agent cbox knows: $(_cbox_agent_names | tr '\n' ' ' | sed 's/ $//; s/ /, /g')."
+    echo "  Change it in $(_cbox_shown "$_CBOX_ENV_FILE")"
+    return 1
   fi
-  agent=$(_cbox_agent_bin)
   [[ "$(_cbox_agent_conf "$agent" builtin)" == "true" ]] && return 0
   title=$(_cbox_agent_conf "$agent" title || echo "$agent")
   if [[ " $(_cbox_agent_conf "$agent" modes || echo normal safe) " != *" $mode "* ]]; then
-    why="$title does not run in $mode mode yet"
-  elif ! $_CBOX_CMD exec "$name" sh -c "command -v $(_cbox_agent_conf "$agent" command || echo "$agent")" >/dev/null 2>&1; then
-    why="$title is not in this container"
-  fi
-  [[ -n "$why" ]] || return 0
-  if [[ -n "${_CBOX_AGENT_NAMED:-}" ]]; then
-    if [[ "$why" == *"not in this container" ]]; then
-      echo "✘ $why. Add it to your image (dockerfile.example, docs/image.md),"
-      echo "  or try it: cbox shell, then sudo npm install -g $(_cbox_agent_pkg_of "$agent")"
-    else
-      echo "✘ $why."
-    fi
+    echo "✘ $title$from does not run in $mode mode yet. Claude Code instead: cbox $mode claude"
     return 1
   fi
-  echo "ℹ  $why (CBOX_AGENT=$CBOX_AGENT): starting Claude Code instead"
-  CBOX_AGENT=claude
+  $_CBOX_CMD exec "$name" sh -c "command -v $(_cbox_agent_conf "$agent" command || echo "$agent")" >/dev/null 2>&1 && return 0
+  echo "✘ $title$from is not in this container. Add it to your image (dockerfile.example, docs/image.md),"
+  echo "  or try it: cbox shell, then sudo npm install -g $(_cbox_agent_pkg_of "$agent")"
+  return 1
 }
 
 _cbox_enter() {
@@ -8607,16 +8597,15 @@ _cbox_enter() {
   local stop_on_exit="${3:-yes}"
   local mode
   mode=$(_cbox_mode "$name")
-  # The session's agent; _cbox_agent_check may fall back to Claude Code.
-  local CBOX_AGENT="${CBOX_AGENT:-claude}"
 
   local agent_bin
   agent_bin=$(_cbox_agent_bin)
-  if [[ "$command" != "zsh" ]]; then
-    _cbox_agent_check "$name" "$mode" || return 1
-    # The check may have fallen back to Claude Code.
-    agent_bin=$(_cbox_agent_bin)
-    command=$agent_bin
+  if [[ "$command" != "zsh" ]] && ! _cbox_agent_check "$name" "$mode"; then
+    # Started just for this: stop it again, unless other sessions use it.
+    local _probe=0
+    _cbox_container_has_sessions "$name" || _probe=$?
+    [[ "$stop_on_exit" == "yes" ]] && (( _probe == 1 )) && $_CBOX_CMD stop "$name" >/dev/null 2>&1
+    return 1
   fi
 
   if [[ "$command" != "zsh" ]]; then

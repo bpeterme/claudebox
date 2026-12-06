@@ -13,7 +13,7 @@
 | `cbox oc` | opencode instead of Claude Code, once you added it to your image ([more coding agents](image.md#your-own-additions-to-the-image)) |
 | `cbox codex` | Codex instead of Claude Code (normal mode), once you added it to your image; see [Codex](codex.md) |
 
-`cbox help` lists only the agents your image has. An agent you name that is not in the container stops the start and says how to add it.
+`cbox help` lists only the agents your image has. An agent that is not in the container (named at the start or set as `CBOX_AGENT`) stops the start and says how to add it. `cbox claude` starts Claude Code when `CBOX_AGENT` names another agent.
 
 **Options for a start**
 

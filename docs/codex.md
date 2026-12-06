@@ -25,7 +25,7 @@ cbox updates Codex once a day at the first session start, like Claude Code; `cbo
 
 ## Start Codex yourself
 
-`cbox codex` starts Codex instead of Claude Code, in normal mode, with the same login. The container is its sandbox, as for Claude Code: Codex's own sandbox is off. Whether Codex asks before it acts is its own setting (`approval_policy` in `~/.codex/config.toml`). To make it the default for every session, set `CBOX_AGENT=codex` in `cbox.env`; safe sessions start Claude Code instead.
+`cbox codex` starts Codex instead of Claude Code, in normal mode, with the same login. The container is its sandbox, as for Claude Code: Codex's own sandbox is off. Whether Codex asks before it acts is its own setting (`approval_policy` in `~/.codex/config.toml`). To make it the default for every session, set `CBOX_AGENT=codex` in `cbox.env`; for a safe session, start Claude Code by name: `cbox safe claude`.
 
 ## Try it without a rebuild
 

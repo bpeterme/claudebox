@@ -4269,7 +4269,7 @@ _update() {
   [[ "$output" == *"-e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 "* ]]
 }
 
-@test "_cbox_enter: an agent named at the start but missing from the container stops with how to get it" {
+@test "_cbox_enter: an agent missing from the container stops with how to get it, named or from CBOX_AGENT" {
   MODE=normal EGRESS="" LOGIN="" CMD=opencode CBOX_AGENT=opencode _CBOX_AGENT_NAMED=1 MISSING=1
   export TMPDIR="$BATS_TMPDIR/enter-oc-tmp"; mkdir -p "$TMPDIR"
   run _enter_safe
@@ -4277,22 +4277,21 @@ _update() {
   [[ "$output" == *"✘ opencode is not in this container. Add it to your image (dockerfile.example, docs/image.md),"$'\n'"  or try it: cbox shell, then sudo npm install -g opencode-ai"* ]]
   run grep -c 'zsh -ic' "$BATS_TMPDIR/enter-egress"
   [ "$output" = "0" ]
+  _CBOX_AGENT_NAMED="" run _enter_safe
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"✘ opencode (CBOX_AGENT) is not in this container."* ]]
+  run grep -c 'zsh -ic' "$BATS_TMPDIR/enter-egress"
+  [ "$output" = "0" ]
 }
 
-@test "_cbox_enter: the default agent (CBOX_AGENT) missing or unknown falls back to Claude Code with a note" {
-  MODE=normal EGRESS="" LOGIN="" CMD=opencode CBOX_AGENT=opencode MISSING=1
+@test "_cbox_enter: an unknown CBOX_AGENT stops the start; Claude Code is never looked for" {
+  MODE=normal EGRESS="" LOGIN="" CMD=claude CBOX_AGENT=pi
   export TMPDIR="$BATS_TMPDIR/enter-oc-tmp"; mkdir -p "$TMPDIR"
   run _enter_safe
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"✘ CBOX_AGENT=pi is not an agent cbox knows: claude, codex, opencode."$'\n'"  Change it in "*"cbox.env"* ]]
+  CBOX_AGENT=claude run _enter_safe
   [ "$status" -eq 0 ]
-  [[ "$output" == *"ℹ  opencode is not in this container (CBOX_AGENT=opencode): starting Claude Code instead"* ]]
-  run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
-  [[ "$output" == *"; claude" ]]
-  CMD=claude CBOX_AGENT=pi run _enter_safe
-  [[ "$output" == *"ℹ  CBOX_AGENT=pi is not an agent cbox knows (claude, codex, opencode): starting Claude Code"* ]]
-  run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
-  [[ "$output" == *"; claude" ]]
-  # Claude Code is always in the image: not looked for.
-  CMD=claude CBOX_AGENT=claude run _enter_safe
   run grep -c 'command -v' "$BATS_TMPDIR/enter-egress"
   [ "$output" = "0" ]
 }
@@ -4306,10 +4305,7 @@ _update() {
   [[ "$output" == *"; codex --sandbox danger-full-access" ]]
   MODE=safe EGRESS=allowlist LOGIN=shared run _enter_safe
   [ "$status" -eq 1 ]
-  [[ "$output" == *"✘ Codex does not run in safe mode yet."* ]]
-  # As the default agent, safe mode falls back to Claude Code.
-  MODE=safe EGRESS=allowlist LOGIN=shared _CBOX_AGENT_NAMED="" run _enter_safe
-  [[ "$output" == *"ℹ  Codex does not run in safe mode yet (CBOX_AGENT=codex): starting Claude Code instead"* ]]
+  [[ "$output" == *"✘ Codex does not run in safe mode yet. Claude Code instead: cbox safe claude"* ]]
 }
 
 @test "_cbox_enter: normal sessions get no proxy" {

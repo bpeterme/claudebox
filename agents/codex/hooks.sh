@@ -21,6 +21,7 @@ _CBOX_CODEX_LOGIN_PORT=1455
 _cbox_agent_codex_start() {
   local name="$1" command="$3" _i
   [[ "$command" == "codex" ]] || return 0
+  _cbox_codex_mcp "$name"
   local pidfile="$CBOX_DATA_DIR/.codex-login-$name.pid"
   local logfile="$CBOX_DATA_DIR/.codex-login-$name.log"
   _cbox_codex_login_stop "$name"
@@ -42,6 +43,16 @@ _cbox_agent_codex_start() {
   fi
   rm -f "$pidfile"
   return 0
+}
+
+# The host's MCP servers and warden's MCP resources, as -c overrides on
+# Codex's command line (one argument per line, base64 for the shell).
+_cbox_codex_mcp() {
+  local name="$1" _cx
+  _cbox_mcp_relay_start "$name"
+  _cx=$(python3 -c "$(_cbox_mcp_py)" codex-config "$CBOX_MCP_CONFIG" "$_CBOX_MCP_RELAY" "$_warden_mcp" | base64 | tr -d '\n')
+  [[ -n "$_cx" ]] || return 0
+  _run="_cbox_cx=(\${(f)\"\$(print -rn -- '$_cx' | base64 -d)\"}); $_run \"\${_cbox_cx[@]}\""
 }
 
 _cbox_codex_login_stop() {

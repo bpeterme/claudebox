@@ -11,7 +11,7 @@ credential on the way out. Inside the container, requests go to
 | An API key (OpenRouter, OpenAI, …) | `type = http` | `$WARDEN_URL/<resource>` plus the env vars you choose |
 | S3-compatible storage keys (R2, S3, MinIO) | `type = http`, `auth = sigv4` | An AWS profile with dummy keys |
 | An SSH key (GitHub, GitLab, servers) | `type = ssh` | An ssh agent that signs only for the hosts you list |
-| A remote MCP server's token | `type = mcp` | The server in Claude's and opencode's MCP list |
+| A remote MCP server's token | `type = mcp` | The server in Claude's, opencode's and Codex's MCP list |
 | WhatsApp chats you choose (WhatsApp Desktop on this Mac) | `type = whatsapp` | A read-only MCP server that knows only those chats (see [WhatsApp chats](#whatsapp-chats)) |
 | Messages between the agents of your projects | `type = mail` | An MCP server to message the other projects in the group (see [Agent mail](#agent-mail)) |
 
@@ -107,8 +107,8 @@ auth   = bearer                  # bearer | basic | header:<Name> | query:<param
 secret = cbox.warden.linear      # cbox warden secret set linear
 ```
 
-`cbox warden test linear` sends an MCP `initialize` from the host. Claude Code
-and opencode both get these servers. Servers that only offer an OAuth login (no
+`cbox warden test linear` sends an MCP `initialize` from the host. Claude Code,
+opencode and Codex (`cbox codex`) get these servers. Servers that only offer an OAuth login (no
 API key) are not supported through warden.
 
 **opencode providers.** `opencode = <provider id>` on an http resource points

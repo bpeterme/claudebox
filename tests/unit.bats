@@ -3756,6 +3756,50 @@ INI
   [ "$output" = "{'type': 'local', 'command': ['/relay', 'connect', 'imcp']} {'type': 'remote', 'url': 'https://mcp.example.com/mcp'} {'type': 'remote', 'url': 'http://h/w/t/tracker/mcp'} http://h/w/t/llm" ]
 }
 
+@test "codex config: host servers and warden MCP servers as -c overrides Codex reads as TOML, or nothing" {
+  rm -f "$CBOX_MCP_CONFIG"
+  run python3 -c "$(_cbox_mcp_py)" codex-config "$CBOX_MCP_CONFIG" /relay ""
+  [ -z "$output" ]
+  echo '{"mcpServers": {"imcp": {"command": "/Applications/iMCP.app/x"}, "open": {"url": "https://mcp.example.com/mcp", "headers": {"X-Key": "a\"b"}}, "a.b": {"command": "x"}}}' > "$CBOX_MCP_CONFIG"
+  run python3 -c "$(_cbox_mcp_py)" codex-config "$CBOX_MCP_CONFIG" /relay '{"tracker": "http://h/w/t/tracker/mcp", "hostsrv": ""}'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Codex cannot use a name with a '.'"* ]]
+  output=$(python3 -c "$(_cbox_mcp_py)" codex-config "$CBOX_MCP_CONFIG" /relay '{"tracker": "http://h/w/t/tracker/mcp", "hostsrv": ""}' 2>/dev/null)
+  [ "$(sed -n 'p;n' <<<"$output" | sort -u)" = "-c" ]
+  # Each value parses as TOML, the way Codex reads it
+  python3 -c 'import tomllib' 2>/dev/null || skip "no tomllib"
+  run python3 -c '
+import sys, tomllib
+args = sys.argv[1].split("\n")
+out = {}
+for a in args[1::2]:
+    key, val = a.split("=", 1)
+    out[key.split(".", 1)[1]] = tomllib.loads("v = " + val)["v"]
+print(out)' "$output"
+  [ "$output" = "{'imcp': {'command': '/relay', 'args': ['connect', 'imcp']}, 'open': {'url': 'https://mcp.example.com/mcp', 'http_headers': {'X-Key': 'a\"b'}}, 'tracker': {'url': 'http://h/w/t/tracker/mcp'}, 'hostsrv': {'command': '/relay', 'args': ['connect', 'hostsrv']}}" ]
+}
+
+@test "_cbox_codex_mcp: Codex starts with each override as one argument (real zsh)" {
+  command -v zsh >/dev/null || skip "zsh missing"
+  echo '{"mcpServers": {"open": {"url": "https://mcp.example.com/a b"}}}' > "$CBOX_MCP_CONFIG"
+  _cbox_mcp_relay_start() { :; }
+  local _run="codex --sandbox danger-full-access" _warden_mcp='{"tracker": "http://h/w/t/tracker/mcp"}'
+  _cbox_codex_mcp box
+  local bin="$BATS_TMPDIR/codex-mcp-bin"; rm -rf "$bin"; mkdir -p "$bin"
+  printf '#!/bin/sh\nfor a; do echo "[$a]"; done\n' > "$bin/codex"; chmod +x "$bin/codex"
+  run env PATH="$bin:$PATH" zsh -fc "$_run"
+  [ "$output" = '[--sandbox]
+[danger-full-access]
+[-c]
+[mcp_servers.open={"url" = "https://mcp.example.com/a b"}]
+[-c]
+[mcp_servers.tracker={"url" = "http://h/w/t/tracker/mcp"}]' ]
+  # No servers: the start command stays as it is
+  rm -f "$CBOX_MCP_CONFIG"; _run="codex"; _warden_mcp=""
+  _cbox_codex_mcp box
+  [ "$_run" = "codex" ]
+}
+
 @test "warden opencode: a resource with opencode = <provider> routes that provider through warden" {
   _warden_setup
   # perl, not sed: BSD sed writes no newline for \n in a replacement.

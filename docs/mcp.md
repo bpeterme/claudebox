@@ -13,8 +13,10 @@ Keychain. List those in `~/.config/claudebox/mcp.json`, in the usual format:
 ```
 
 Or import them from Claude Desktop / Claude Code on the host with `cbox mcp import`.
-Both agents get them: Claude Code in its `~/.claude.json`, opencode through an extra
-config file cbox writes in the container (`OPENCODE_CONFIG`, merged over your own).
+Every agent gets them: Claude Code in its `~/.claude.json`, opencode through an extra
+config file cbox writes in the container (`OPENCODE_CONFIG`, merged over your own),
+Codex as `-c mcp_servers.<name>=…` on its command line when `cbox codex` starts it
+(your `~/.codex/config.toml` stays untouched; a name with a `.` is skipped for Codex).
 Changes take effect with the next `cbox` session; `cbox mcp` shows what is configured.
 
 **How it works.** The server runs on the host; Claude in the container talks to it over

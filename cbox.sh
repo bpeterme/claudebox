@@ -1267,6 +1267,41 @@ def cmd_opencode_config(config, relay, warden_mcp="", warden_providers=""):
         print(json.dumps(dict({"$schema": "https://opencode.ai/config.json"}, **out)))
 
 
+# --- codex-config ------------------------------------------------------------
+
+def cmd_codex_config(config, relay, warden_mcp=""):
+    """Prints Codex's view of the same servers as command-line overrides, one
+    argument per line (-c, then mcp_servers.<name>={...}), or nothing. The
+    user's own ~/.codex/config.toml stays untouched; its servers stay too."""
+    def toml(v):
+        if isinstance(v, dict):
+            return "{" + ", ".join(f"{json.dumps(k)} = {toml(x)}" for k, x in v.items()) + "}"
+        if isinstance(v, list):
+            return "[" + ", ".join(toml(x) for x in v) + "]"
+        return json.dumps(str(v))
+    mcp = {}
+    for sname, cfg in load_servers(config).items():
+        k = kind(cfg)
+        if not NAME_RE.match(sname):
+            continue
+        if k == "stdio":
+            mcp[sname] = {"command": relay, "args": ["connect", sname]}
+        elif k == "remote":
+            mcp[sname] = {"url": cfg["url"]}
+            if isinstance(cfg.get("headers"), dict):
+                mcp[sname]["http_headers"] = cfg["headers"]
+                print(f"⚠  MCP server '{sname}': its headers are readable inside the container. "
+                      "Keep a token on the host instead: a warden resource with type = mcp", file=sys.stderr)
+    for sname, url in json.loads(warden_mcp or "{}").items():
+        mcp[sname] = {"url": url} if url else {"command": relay, "args": ["connect", sname]}
+    for sname, cfg in mcp.items():
+        if "." in sname:
+            print(f"ℹ  MCP server '{sname}': Codex cannot use a name with a '.' — skipped", file=sys.stderr)
+            continue
+        print("-c")
+        print(f"mcp_servers.{sname}={toml(cfg)}")
+
+
 # --- supervise --------------------------------------------------------------
 
 NO_ANSWER_HINT = (
@@ -1676,6 +1711,7 @@ def cmd_legacy_cleanup(portmap_file, native_index):
 COMMANDS = {
     "claude-json": cmd_claude_json,
     "opencode-config": cmd_opencode_config,
+    "codex-config": cmd_codex_config,
     "supervise": cmd_supervise,
     "has-relay-servers": cmd_has_relay_servers,
     "list": cmd_list,

@@ -36,7 +36,7 @@ Point `CBOX_BUILD_DIR` in `cbox.env` at its folder and run `cbox rebuild`; proje
 ```dockerfile
 # opencode: start it with `cbox oc`
 RUN npm install -g opencode-ai && opencode --version
-# Codex: Claude can ask it for a second opinion (see Codex as Claude's helper)
+# Codex: Claude can ask it for a second opinion; `cbox codex` starts it
 RUN npm install -g @openai/codex && codex --version
 ```
 

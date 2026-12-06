@@ -2349,7 +2349,7 @@ _clean_stubs() {
 }
 
 @test "_cbox_agent_pkgs: Claude Code and every other agent cbox knows" {
-  [ "$(_cbox_agent_pkgs)" = "@anthropic-ai/claude-code opencode-ai @openai/codex" ]
+  [ "$(_cbox_agent_pkgs)" = "@anthropic-ai/claude-code @openai/codex opencode-ai" ]
   [ "$(_cbox_agent_pkg_of codex)" = "@openai/codex" ]
   run _cbox_agent_pkg_of nope
   [ "$status" -eq 1 ]
@@ -2385,6 +2385,75 @@ _clean_stubs() {
   "
   [ "$status" -eq 0 ]
   [[ "$output" == *"agent=opencode"* ]]
+}
+
+@test "cbox codex: any agent's name or alias starts it, named (no fallback)" {
+  run bash -c "
+    source '$CBOX_SH'
+    _cbox_require_runtime() { :; }
+    _cbox_ensure() { true; }
+    _cbox_enter() { echo \"agent=\$(_cbox_agent_bin) named=\${_CBOX_AGENT_NAMED:-} run=\$2\"; }
+    cbox codex; cbox safe opencode; CBOX_AGENT=oc cbox
+  "
+  [ "$status" -eq 0 ]
+  [[ "$output" == "agent=codex named=1 run=codex"$'\n'"agent=opencode named=1 run=opencode"$'\n'"agent=opencode named= run=opencode" ]]
+}
+
+# A copy of agents/ to change, as cbox's own.
+_agents_copy() {
+  AGENTS="$BATS_TMPDIR/agents-copy"; rm -rf "$AGENTS"; cp -R "$_CBOX_AGENTS_DIR" "$AGENTS"
+  _CBOX_AGENTS_DIR="$AGENTS"
+  unset "${!_CBOX_AGENT_CONF_@}"
+}
+
+@test "agents: one folder each; a deleted folder is gone everywhere, a misnamed one ignored" {
+  _agents_copy
+  rm -r "$AGENTS/opencode"
+  mkdir "$AGENTS/reset" "$AGENTS/Pi"
+  printf '[agent]\n\tcommand = reset\n' > "$AGENTS/reset/agent.conf"
+  printf '[agent]\n\tcommand = pi\n' > "$AGENTS/Pi/agent.conf"
+  run _cbox_agent_names
+  [[ "$output" == *"agents/Pi ignored"*"agents/reset ignored"* ]]
+  [ "$(_cbox_agent_names 2>/dev/null | tr '\n' ' ')" = "claude codex " ]
+  run _cbox_agent_word oc
+  [ "$status" -eq 1 ]
+  [ "$(_cbox_agent_pkgs)" = "@anthropic-ai/claude-code @openai/codex" ]
+  rm -f "$(_cbox_agents_file)"
+  [[ "$(_cbox_help)" == *"cbox codex                   Codex instead of Claude Code"* && "$(_cbox_help)" != *"cbox oc"* ]]
+}
+
+@test "agents: a new folder is an agent: help, completion, start command, hooks" {
+  _agents_copy
+  mkdir "$AGENTS/pi"
+  printf '[agent]\n\ttitle = pi\n\tcommand = pi\n\tstart = pi --offline\n\tpackage = @x/pi\n\tcapabilities = mcp\n' > "$AGENTS/pi/agent.conf"
+  echo "pi" > "$(_cbox_agents_file)"
+  [[ "$(_cbox_help)" == *"  cbox pi                      pi instead of Claude Code"* ]]
+  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell pi --keep " ]
+  [ "$(_cbox_agent_conf pi start)" = "pi --offline" ]
+  _cbox_agent_can pi mcp
+  ! _cbox_agent_can pi voice
+  _cbox_agent_pi_hello() { echo "hello $*"; }
+  [ "$(_cbox_agent_hook pi hello a b)" = "hello a b" ]
+  [ -z "$(_cbox_agent_hook pi nothing a)" ]
+}
+
+@test "agents: safe mode allows the session agent's own hosts" {
+  CBOX_AGENT=oc _cbox_warden_env
+  [[ " ${_CBOX_WARDEN_ENV[*]} " == *" CBOX_AGENT_EGRESS=opencode.ai models.dev "* ]]
+  CBOX_AGENT=claude _cbox_warden_env
+  [[ " ${_CBOX_WARDEN_ENV[*]} " == *" CBOX_AGENT_EGRESS= "* ]]
+}
+
+@test "_cbox_create: a container first started for another agent has Claude Code's setup too" {
+  local capture="$BATS_TMPDIR/create-oc-args"
+  cd "$BATS_TMPDIR"; rm -f "$capture"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+  echo "opencode" > "$(_cbox_agents_file)"
+  CBOX_AGENT=opencode _cbox_create "cbox-unit-oc" "normal"
+  run cat "$capture"
+  [[ "$output" == *$'\n'"$CBOX_DATA_DIR/.claude-cbox-unit-oc.json:/home/claude/.claude.json"$'\n'* ]]
+  [[ "$output" == *"cbox.agent=opencode"* ]]
 }
 
 # ---------------------------------------------------------------------------
@@ -2614,7 +2683,7 @@ _clean_stubs() {
   _cbox_create "cbox-unit-probe" "normal"
   _cbox_create "cbox-unit-probe" "normal"
   [ "$(grep -c '^run --rm claudebox sh -c ' "$capture")" -eq 1 ]
-  grep -q 'run --rm claudebox sh -c .* sh opencode codex$' "$capture"
+  grep -q 'run --rm claudebox sh -c .* sh codex opencode$' "$capture"
   [ "$(cat "$(_cbox_agents_file)")" = "codex" ]   # only agent names count
   grep -q 'cbox.codex=on' "$capture"
 }
@@ -2664,17 +2733,17 @@ _clean_stubs() {
   [ ! -e "$(_cbox_agents_file)" ]
 }
 
-@test "_cbox_codex_hint: after the session, only for a normal container made before Codex was in the image" {
+@test "_cbox_agent_codex_after: after the session, only for a normal container made before Codex was in the image" {
   _cbox_rt_label() { echo "$LABEL"; }
   echo "codex" > "$(_cbox_agents_file)"
-  LABEL="" run _cbox_codex_hint box normal
+  LABEL="" run _cbox_agent_codex_after box normal
   [[ "$output" == *"Your image has Codex, this container not yet"*"cbox reset"* ]]
-  LABEL=on run _cbox_codex_hint box normal
+  LABEL=on run _cbox_agent_codex_after box normal
   [ -z "$output" ]
-  LABEL="" run _cbox_codex_hint box safe
+  LABEL="" run _cbox_agent_codex_after box safe
   [ -z "$output" ]
   : > "$(_cbox_agents_file)"
-  LABEL="" run _cbox_codex_hint box normal
+  LABEL="" run _cbox_agent_codex_after box normal
   [ -z "$output" ]
 }
 
@@ -4078,6 +4147,8 @@ _enter_safe() {
   _CBOX_CMD=_fake_runtime
   _fake_runtime() {
     echo "$*" >> "$capture"
+    # MISSING=1: the session's agent is not in the container.
+    [[ -n "${MISSING:-}" && "$*" == *"command -v"* ]] && return 1
     [[ -z "${EXEC_MARK:-}" || "$1" != exec ]] || echo "EXEC-RAN"
     # HUP=1: the terminal closes under the session (e.g. its cmux pane is closed).
     # (No $BASHPID in macOS's bash 3.2: a child signals its parent, this shell.)
@@ -4164,7 +4235,7 @@ _update() {
   run _update
   run cat "$BATS_TMPDIR/update-egress"
   # Every agent: npm skips those not in the container.
-  [ "$output" = "exec --user root ubox npm update -g --no-fund @anthropic-ai/claude-code opencode-ai @openai/codex" ]
+  [ "$output" = "exec --user root ubox npm update -g --no-fund @anthropic-ai/claude-code @openai/codex opencode-ai" ]
 }
 
 @test "_cbox_enter: a safe container from an older cbox gets a reset hint naming what it lacks" {
@@ -4198,23 +4269,47 @@ _update() {
   [[ "$output" == *"-e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 "* ]]
 }
 
-@test "_cbox_enter: an agent missing from the container says how to get it, not 'command not found'" {
-  MODE=normal EGRESS="" LOGIN="" CMD=opencode CBOX_AGENT=opencode
+@test "_cbox_enter: an agent named at the start but missing from the container stops with how to get it" {
+  MODE=normal EGRESS="" LOGIN="" CMD=opencode CBOX_AGENT=opencode _CBOX_AGENT_NAMED=1 MISSING=1
   export TMPDIR="$BATS_TMPDIR/enter-oc-tmp"; mkdir -p "$TMPDIR"
   run _enter_safe
-  run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
-  [[ "$output" == *"command -v opencode >/dev/null || {"*"sudo npm install -g opencode-ai'; exit 1; }; "*"opencode" ]]
-  # The guard itself, in the container's shell: it prints both lines and stops.
-  local guard="${output#*command -v opencode}"; guard="command -v opencode${guard%%; exit 1; \}*}; exit 1; }"
-  if command -v zsh >/dev/null; then
-    run zsh -fc "PATH=/nonexistent; $guard; echo STARTED"
-    [ "$status" -eq 1 ]
-    [[ "$output" == "✘ opencode is not in this container. Add it to your image"*$'\n'"  or try it: cbox shell, then sudo npm install -g opencode-ai" ]]
-  fi
-  # Claude Code is always in the image: no guard.
-  CMD=claude CBOX_AGENT=claude run _enter_safe
-  run grep -c 'command -v claude' "$BATS_TMPDIR/enter-egress"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"✘ opencode is not in this container. Add it to your image (dockerfile.example, docs/image.md),"$'\n'"  or try it: cbox shell, then sudo npm install -g opencode-ai"* ]]
+  run grep -c 'zsh -ic' "$BATS_TMPDIR/enter-egress"
   [ "$output" = "0" ]
+}
+
+@test "_cbox_enter: the default agent (CBOX_AGENT) missing or unknown falls back to Claude Code with a note" {
+  MODE=normal EGRESS="" LOGIN="" CMD=opencode CBOX_AGENT=opencode MISSING=1
+  export TMPDIR="$BATS_TMPDIR/enter-oc-tmp"; mkdir -p "$TMPDIR"
+  run _enter_safe
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"ℹ  opencode is not in this container (CBOX_AGENT=opencode): starting Claude Code instead"* ]]
+  run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
+  [[ "$output" == *"; claude" ]]
+  CMD=claude CBOX_AGENT=pi run _enter_safe
+  [[ "$output" == *"ℹ  CBOX_AGENT=pi is not an agent cbox knows (claude, codex, opencode): starting Claude Code"* ]]
+  run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
+  [[ "$output" == *"; claude" ]]
+  # Claude Code is always in the image: not looked for.
+  CMD=claude CBOX_AGENT=claude run _enter_safe
+  run grep -c 'command -v' "$BATS_TMPDIR/enter-egress"
+  [ "$output" = "0" ]
+}
+
+@test "_cbox_enter: cbox codex starts Codex with its sandbox off, in normal mode only" {
+  EGRESS="" LOGIN="" CMD=codex CBOX_AGENT=codex _CBOX_AGENT_NAMED=1
+  export TMPDIR="$BATS_TMPDIR/enter-codex-tmp"; mkdir -p "$TMPDIR"
+  MODE=normal run _enter_safe
+  [ "$status" -eq 0 ]
+  run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
+  [[ "$output" == *"; codex --sandbox danger-full-access" ]]
+  MODE=safe EGRESS=allowlist LOGIN=shared run _enter_safe
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"✘ Codex does not run in safe mode yet."* ]]
+  # As the default agent, safe mode falls back to Claude Code.
+  MODE=safe EGRESS=allowlist LOGIN=shared _CBOX_AGENT_NAMED="" run _enter_safe
+  [[ "$output" == *"ℹ  Codex does not run in safe mode yet (CBOX_AGENT=codex): starting Claude Code instead"* ]]
 }
 
 @test "_cbox_enter: normal sessions get no proxy" {
@@ -4363,10 +4458,10 @@ name to this host True" ] || { echo "$result"; cat "$TT/tunnel.log"; false; }
   grep -q "egress: blocked example.invalid:443" "$TT/tunnel.log"
 }
 
-@test "egress: the default list holds Claude's hosts and download-only hosts; opencode's only for opencode" {
+@test "egress: the default list holds Claude's hosts and download-only hosts; an agent's own only for it" {
   run _egress_py '
-for agent in ("claude", "opencode"):
-    rules = egress_rules("", agent)
+for agent, hosts in (("claude", ""), ("opencode", "opencode.ai models.dev")):
+    rules = egress_rules("", hosts)
     print(agent, " ".join(h for h in ("api.anthropic.com", "claude.ai", "codeload.github.com", "pypi.org",
         "github.com", "api.github.com", "registry.npmjs.org", "statsig.anthropic.com", "opencode.ai")
         if egress_allowed(rules, h, 443)))
@@ -5592,7 +5687,7 @@ _start_fakes() {
   _start_fakes
   run cbox safe shel
   [ "$status" -eq 1 ]
-  [ "$output" = "✘ Unknown word 'shel'. A session start combines: safe, shell, oc  (see cbox help)" ]
+  [ "$output" = "✘ Unknown word 'shel'. A session start combines: safe, shell, codex, oc  (see cbox help)" ]
   run cbox shell list
   [ "$status" -eq 1 ]
   [[ "$output" == *"Unknown word 'list'"* ]]

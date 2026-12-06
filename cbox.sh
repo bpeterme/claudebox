@@ -61,15 +61,20 @@ fi
 _cbox_help() {
   case "${1:-}" in
     "")
-      # cbox oc only when the image has opencode (an agent of your additions).
-      { if _cbox_image_may_have opencode; then cat; else grep -v '^  cbox oc '; fi; } <<'EOF'
+      cat <<'EOF'
 cbox — Claude Code in a container that sees only this project
 
 Start a session                (combine the words in any order)
   cbox                         Claude Code in this project's container
   cbox safe                    sandboxed: allowed hosts only, secret files hidden
   cbox shell                   a zsh shell instead of the agent
-  cbox oc                      opencode instead of Claude Code
+EOF
+      # Other agents only when the image has them (your additions dockerfile).
+      local _a
+      for _a in $(_cbox_agent_shown); do
+        printf '  %-29s%s\n' "cbox $(_cbox_agent_start_word "$_a")" "$(_cbox_agent_conf "$_a" title) instead of Claude Code"
+      done
+      cat <<'EOF'
   cbox safe shell              example: a zsh shell in a safe container
 
 Options for a start
@@ -425,7 +430,9 @@ _cbox_busy_end() {
   _cbox_spin_stop
 }
 
-_cbox_agent_bin() { [[ "${CBOX_AGENT:-claude}" == "opencode" ]] && echo "opencode" || echo "claude"; }
+# The agent of this session: CBOX_AGENT (an agent's name or alias, see
+# agents/), else claude.
+_cbox_agent_bin() { _cbox_agent_word "${CBOX_AGENT:-claude}" || echo claude; }
 
 _cbox_name() {
   local name
@@ -5395,7 +5402,6 @@ EGRESS_DEFAULT = (
     # downloads only
     " codeload.github.com *.githubusercontent.com pypi.org files.pythonhosted.org"
 )
-EGRESS_OPENCODE = "opencode.ai models.dev"  # when the image's agent is opencode (CBOX_AGENT)
 EGRESS_HEAD_MAX = 64 * 1024
 EGRESS_REASONS = {400: "Bad Request", 403: "Forbidden", 502: "Bad Gateway"}
 EGRESS_ASK_WAITING = 5     # hosts waiting for an answer; more get 403 without a question
@@ -5431,11 +5437,11 @@ def is_ip(host):
         return False
 
 
-def egress_rules(extra, agent=""):
-    """(host or *.domain, port) pairs; port None means 80 and 443."""
+def egress_rules(extra, agent_hosts=""):
+    """(host or *.domain, port) pairs; port None means 80 and 443. agent_hosts:
+    the session agent's own (egress in agents/<name>/agent.conf)."""
     rules = []
-    default = f"{EGRESS_DEFAULT} {EGRESS_OPENCODE}" if agent == "opencode" else EGRESS_DEFAULT
-    for entry in f"{default} {extra or ''}".split():
+    for entry in f"{EGRESS_DEFAULT} {agent_hosts or ''} {extra or ''}".split():
         try:
             rules.append(split_hostport(entry))
         except ValueError as e:
@@ -5508,9 +5514,9 @@ class Egress:
     "Always" file, and the answers given while its tunnel runs (that is, until
     its last session closes)."""
 
-    def __init__(self, box, extra, allow_file, ask, agent=""):
+    def __init__(self, box, extra, allow_file, ask, agent_hosts=""):
         self.box, self.allow_file, self.ask = box, allow_file, ask
-        self.rules = egress_rules(extra, agent)
+        self.rules = egress_rules(extra, agent_hosts)
         self.session, self.denied, self.waiting = set(), set(), {}
         self.lock = threading.Lock()
         self.one_dialog = threading.Lock()
@@ -5750,7 +5756,7 @@ def cmd_tunnel(d, runtime, box, script, pidfile, pulse="", egress=""):
     rules = None
     if egress == "on":
         rules = Egress(box, os.environ.get("CBOX_EGRESS_ALLOW", ""), egress_allow_file(d, box),
-                       egress_dialog(), os.environ.get("CBOX_AGENT", ""))
+                       egress_dialog(), os.environ.get("CBOX_AGENT_EGRESS", ""))
         specs.append(f"egress=tcp:127.0.0.1:{EGRESS_PORT}")
     fails = 0
     while True:
@@ -6054,6 +6060,7 @@ _cbox_warden_env() {
     "CBOX_SSH_DIR=${CBOX_SSH_DIR:-}" "CBOX_ZSHRC=${CBOX_ZSHRC:-}"
     "CBOX_EGRESS_ALLOW=${CBOX_EGRESS_ALLOW:-}" "CBOX_EGRESS_PROMPT=${CBOX_EGRESS_PROMPT:-on}"
     "CBOX_AGENT=${CBOX_AGENT:-claude}" "CBOX_KEYCHAIN=${CBOX_KEYCHAIN:-}"
+    "CBOX_AGENT_EGRESS=$(_cbox_agent_conf "$(_cbox_agent_bin)" egress)"
     "CBOX_VERBOSE=${CBOX_VERBOSE:-0}"
     "CBOX_SHARED_CONFIG_PATHS=$(_cbox_shared_config_names | sed "s|^|${XDG_CONFIG_HOME:-$HOME/.config}/|")"
   )
@@ -6407,39 +6414,110 @@ _cbox_seed_playwright() {
 # More coding agents
 # ---------------------------------------------------------
 
-# Coding agents besides Claude Code, as command:npm-package. None is in
-# claudebox's image: you add the ones you want to yours (dockerfile.example),
-# and cbox finds them there. Installed by hand in a container, one works too
-# (cbox oc, Codex for Claude) until cbox reset, without a shared login.
-_CBOX_AGENTS="opencode:opencode-ai codex:@openai/codex"
+# The agents cbox can start: one folder each in agents/ (see agents/README.md),
+# next to claudebox's dockerfile. Claude Code is in claudebox's image; you add
+# the others to yours (dockerfile.example), and cbox finds them there.
+# Installed by hand in a container, one works too until cbox reset.
+_CBOX_AGENTS_DIR="$_CBOX_OWN_BUILD_DIR/agents"
+_cbox_agents_dir() { echo "$_CBOX_AGENTS_DIR"; }
 
-# The npm package of agent $1.
-_cbox_agent_pkg_of() {
-  local a
-  for a in $_CBOX_AGENTS; do [[ "${a%%:*}" == "$1" ]] && { echo "${a#*:}"; return 0; }; done
+# Words an agent folder may not take: cbox's commands and start words.
+_CBOX_AGENT_RESERVED=" safe shell keepalive list stop reset prune rebuild update doctor mcp warden account version help cdot flux "
+
+# The agents' names, claude first; a folder with a reserved or odd name is
+# left out with a warning.
+_cbox_agent_names() {
+  local d n others=()
+  for d in "$(_cbox_agents_dir)"/*/agent.conf; do
+    [[ -f "$d" ]] || continue
+    n=${d%/agent.conf}; n=${n##*/}
+    if [[ ! "$n" =~ ^[a-z][a-z0-9-]*$ || "$_CBOX_AGENT_RESERVED" == *" $n "* ]]; then
+      echo "⚠  agents/$n ignored: its name is a cbox command or not a plain word" >&2
+      continue
+    fi
+    [[ "$n" == claude ]] && echo claude || others+=("$n")
+  done
+  [[ ${#others[@]} -eq 0 ]] || printf '%s\n' "${others[@]}"
+}
+
+# The agents other than those in claudebox's own image.
+_cbox_agent_extras() {
+  local IFS=$' \t\n' a
+  for a in $(_cbox_agent_names 2>/dev/null); do
+    [[ "$(_cbox_agent_conf "$a" builtin)" == "true" ]] || echo "$a"
+  done
+}
+
+# Key $2 of agent $1's agent.conf (read once per agent). Fails when unset.
+_cbox_agent_conf() {
+  local var="_CBOX_AGENT_CONF_${1//-/_}" line
+  if [[ -z "${!var+x}" ]]; then
+    printf -v "$var" '%s' "$(git config -f "$(_cbox_agents_dir)/$1/agent.conf" --list 2>/dev/null)"
+  fi
+  while IFS= read -r line; do
+    [[ "$line" == "agent.$2="* ]] && { echo "${line#*=}"; return 0; }
+  done <<<"${!var}"
   return 1
 }
 
+# True when agent $1 has capability $2 (mcp, mail, voice, account).
+_cbox_agent_can() { [[ " $(_cbox_agent_conf "$1" capabilities) " == *" $2 "* ]]; }
+
+# The agent a word names (its name or alias), e.g. oc -> opencode.
+_cbox_agent_word() {
+  local IFS=$' \t\n' a
+  [[ -n "$1" ]] || return 1
+  for a in $(_cbox_agent_names 2>/dev/null); do
+    [[ "$1" == "$a" || "$1" == "$(_cbox_agent_conf "$a" alias)" ]] && { echo "$a"; return 0; }
+  done
+  return 1
+}
+
+# The word that starts agent $1: its alias, else its name.
+_cbox_agent_start_word() { _cbox_agent_conf "$1" alias || echo "$1"; }
+
+# The npm package of agent $1.
+_cbox_agent_pkg_of() { _cbox_agent_conf "$1" package; }
+
 # Every agent package cbox updates: npm update skips those not installed.
 _cbox_agent_pkgs() {
-  local a list="@anthropic-ai/claude-code"
-  for a in $_CBOX_AGENTS; do list+=" ${a#*:}"; done
+  local IFS=$' \t\n' a p list=""
+  for a in $(_cbox_agent_names 2>/dev/null); do
+    p=$(_cbox_agent_conf "$a" package) && list+="${list:+ }$p"
+  done
   echo "$list"
 }
+
+# Runs hook $2 of agent $1 if it has one (agents/<name>/hooks.sh).
+_cbox_agent_hook() {
+  local fn="_cbox_agent_${1//-/_}_$2"
+  declare -F "$fn" >/dev/null || return 0
+  shift 2
+  "$fn" "$@"
+}
+
+for _f in "$(_cbox_agents_dir)"/*/hooks.sh; do
+  # shellcheck source=/dev/null
+  [[ -f "$_f" ]] && . "$_f"
+done
+unset _f
 
 # The agents in cbox's image, found by `cbox rebuild` (or when the first
 # container is created from an image built before): one line, space-separated.
 _cbox_agents_file() { echo "$CBOX_DATA_DIR/.image-agents-${CBOX_IMAGE//[^A-Za-z0-9._-]/_}"; }
 
 _cbox_agents_probe() {
-  local a names=() found="" out
-  for a in $_CBOX_AGENTS; do names+=("${a%%:*}"); done
-  # shellcheck disable=SC2016  # expanded in the container
-  out=$($_CBOX_CMD run --rm "$CBOX_IMAGE" sh -c 'for a; do command -v "$a" >/dev/null && echo "$a"; done; true' sh "${names[@]}" 2>/dev/null) || return 1
-  for a in "${names[@]}"; do
-    grep -qx -- "$a" <<<"$out" && found+="${found:+ }$a"
+  local IFS=$' \t\n' a agents=() commands=() found="" out
+  for a in $(_cbox_agent_extras); do
+    agents+=("$a"); commands+=("$(_cbox_agent_conf "$a" command || echo "$a")")
   done
   mkdir -p "$CBOX_DATA_DIR"
+  (( ${#agents[@]} )) || { : > "$(_cbox_agents_file)"; return 0; }
+  # shellcheck disable=SC2016  # expanded in the container
+  out=$($_CBOX_CMD run --rm "$CBOX_IMAGE" sh -c 'for a; do command -v "$a" >/dev/null && echo "$a"; done; true' sh "${commands[@]}" 2>/dev/null) || return 1
+  for a in "${!agents[@]}"; do
+    grep -qx -- "${commands[a]}" <<<"$out" && found+="${found:+ }${agents[a]}"
+  done
   printf '%s\n' "$found" > "$(_cbox_agents_file)"
 }
 
@@ -6458,17 +6536,18 @@ _cbox_image_has() {
 # cbox) may have agent $1, so its commands stay listed until it is checked.
 _cbox_image_may_have() { [[ ! -f "$(_cbox_agents_file)" ]] || _cbox_image_has "$1"; }
 
-# Codex for Claude to ask (read-only, see _CBOX_CODEX_NOTE), in normal
-# containers made from an image with Codex. Its login is shared by them all,
-# like Claude's, so one sign-in covers every project and survives cbox reset.
-_cbox_codex_login_dir() { echo "$CBOX_DATA_DIR/codex"; }
+# The agents besides Claude Code the help and completions offer.
+_cbox_agent_shown() {
+  local IFS=$' \t\n' a
+  for a in $(_cbox_agent_extras); do _cbox_image_may_have "$a" && echo "$a"; done
+  return 0
+}
 
-# After the session: the image has Codex, but this container was made before.
-_cbox_codex_hint() {
-  local name="$1" mode="$2"
-  [[ "$mode" == "normal" ]] && _cbox_image_has codex || return 0
-  [[ "$(_cbox_rt_label "$name" cbox.codex)" == "on" ]] && return 0
-  echo "ℹ  Your image has Codex, this container not yet. Recreate it when convenient: cbox reset"
+# Every agent's start word, for messages: "oc, codex".
+_cbox_agent_start_words() {
+  local IFS=$' \t\n' a out=""
+  for a in $(_cbox_agent_extras); do out+="${out:+, }$(_cbox_agent_start_word "$a")"; done
+  echo "$out"
 }
 
 # ---------------------------------------------------------
@@ -7534,14 +7613,6 @@ _cbox_create() {
   local agent_bin
   agent_bin=$(_cbox_agent_bin)
 
-  if [[ "$agent_bin" == "claude" ]]; then
-    _cbox_generate_claude_json "$name" "$mode"
-    _cbox_seed_claude_dir
-    mkdir -p "$CBOX_CLAUDE_DIR/projects"
-  fi
-
-  local claude_json="$CBOX_DATA_DIR/.claude-$name.json"
-
   _cbox_ensure_image || return 1
 
   # Before anything is created: a broken .cbox stops here with its reason.
@@ -7551,11 +7622,6 @@ _cbox_create() {
   fi
   # Warnings about the .cbox came with the ports (normal mode); its errors once.
   _memory=$(_cbox_project_memory 2>/dev/null) || { _cbox_project_settings >/dev/null; return 1; }
-  # A new container takes the account .cbox pins (afterwards a change asks).
-  if [[ "$agent_bin" == "claude" ]]; then
-    _cbox_account_pin_set "$name" "$(_cbox_project_account)"
-  fi
-
   _cbox_step "Creating $mode container '$name' ($agent_bin)..."
 
   local args=(
@@ -7584,9 +7650,13 @@ _cbox_create() {
   # The pin is the container's from now on: .cbox is writable from inside,
   # a change there takes effect only through cbox reset (as ports do).
 
-  if [[ "$agent_bin" == "claude" ]]; then
-    args+=(-v "$claude_json:/home/claude/.claude.json")
-  fi
+  # What each agent in the image needs in a new container (agents/*/hooks.sh):
+  # Claude Code's is always there, whichever agent starts the container.
+  local _a
+  for _a in $(_cbox_agent_names); do
+    [[ "$(_cbox_agent_conf "$_a" builtin)" == "true" ]] || _cbox_image_has "$_a" probe || continue
+    _cbox_agent_hook "$_a" create "$name" "$mode" || return 1
+  done
 
   # git on the Mac runs commands named in .git/config (core.fsmonitor, filters,
   # core.sshCommand, …) and in .git/hooks — with your Keychain and SSH keys.
@@ -7660,10 +7730,6 @@ _cbox_create() {
       -v "$CBOX_SHARE_DIR:/home/claude/share"
       -v "$CBOX_PLAYWRIGHT_DIR:/opt/ms-playwright"
     )
-    if _cbox_image_has codex probe; then
-      mkdir -p "$(_cbox_codex_login_dir)"
-      args+=(--label "cbox.codex=on" -v "$(_cbox_codex_login_dir):/home/claude/.codex")
-    fi
     while IFS= read -r _cm; do
       [[ -n "$_cm" ]] && args+=(-v "$_cm")
     done <<<"$config_mounts"
@@ -8009,29 +8075,14 @@ about cbox (normal and safe mode, cbox.env and .cbox settings, warden
 credentials, MCP servers, accounts, the image, what is new), read it and
 answer from it. `cbox` commands run in a terminal on the
 host, not in this container: tell the user what to run there.'
-# Added to the note in containers that have Codex (label cbox.codex=on).
-# shellcheck disable=SC2016  # backticks are Markdown, not commands
-_CBOX_CODEX_NOTE='
-# Codex
-
-Codex, the coding agent from OpenAI, is installed here for a second opinion
-from a different model. Ask it when the user wants that ("ask Codex", "let
-Codex review this"), not on your own. It always runs read-only: it reads and
-suggests, you decide and apply.
-
-    timeout 600 codex exec --json --skip-git-repo-check -s read-only -c approval_policy="never" "<task>"
-    timeout 600 codex exec --json --skip-git-repo-check -s read-only -c approval_policy="never" resume <thread_id> "<follow-up>"
-
-- The `thread.started` line has the thread id; `item.completed` lines of
-  type `agent_message` have its answers. `resume` keeps the thread'"'"'s context.
-- It starts knowing nothing: name the files, the diff or the question.
-- Not signed in: run `codex login --device-auth` in the background and give
-  the user the link and the code it prints.
-- Quota used up or an error: tell the user, do not retry.'
 _cbox_docs_install() {
   local name="$1" src="$_CBOX_OWN_BUILD_DIR" sum stamp tmp f note="$_CBOX_DOCS_NOTE"
   [[ -f "$src/README.md" && -d "$src/docs" ]] || return 0
-  [[ "$(_cbox_rt_label "$name" cbox.codex)" == "on" ]] && note+=$'\n'"$_CBOX_CODEX_NOTE"
+  # What the other agents add for Claude, e.g. how to ask Codex.
+  local _a _n
+  for _a in $(_cbox_agent_extras); do
+    _n=$(_cbox_agent_hook "$_a" note "$name") && [[ -n "$_n" ]] && note+=$'\n'"$_n"
+  done
   sum=$({ printf '%s\n' "$note"; cat "$src/README.md" "$src"/docs/*.md "$src/CHANGELOG.md" 2>/dev/null; } | cksum | cut -d' ' -f1)
   stamp="$CBOX_DATA_DIR/.docs-installed-$name"
   [[ "$(cat "$stamp" 2>/dev/null)" == "$sum" ]] && return 0
@@ -8517,42 +8568,69 @@ _cbox_on_start() {
 # enter container
 # ---------------------------------------------------------
 
+# Before a session: the agent may start in this mode and the container has
+# it. The default agent (CBOX_AGENT) falls back to Claude Code with a note; an
+# agent named at the start (cbox oc) stops with how to get it. Sets
+# CBOX_AGENT for the caller, which keeps it local.
+_cbox_agent_check() {
+  local name="$1" mode="$2" agent title why=""
+  if [[ "${CBOX_AGENT:-claude}" != "claude" ]] && ! _cbox_agent_word "$CBOX_AGENT" >/dev/null; then
+    echo "ℹ  CBOX_AGENT=$CBOX_AGENT is not an agent cbox knows ($(_cbox_agent_names | tr '\n' ' ' | sed 's/ $//; s/ /, /g')): starting Claude Code"
+    CBOX_AGENT=claude
+    return 0
+  fi
+  agent=$(_cbox_agent_bin)
+  [[ "$(_cbox_agent_conf "$agent" builtin)" == "true" ]] && return 0
+  title=$(_cbox_agent_conf "$agent" title || echo "$agent")
+  if [[ " $(_cbox_agent_conf "$agent" modes || echo normal safe) " != *" $mode "* ]]; then
+    why="$title does not run in $mode mode yet"
+  elif ! $_CBOX_CMD exec "$name" sh -c "command -v $(_cbox_agent_conf "$agent" command || echo "$agent")" >/dev/null 2>&1; then
+    why="$title is not in this container"
+  fi
+  [[ -n "$why" ]] || return 0
+  if [[ -n "${_CBOX_AGENT_NAMED:-}" ]]; then
+    if [[ "$why" == *"not in this container" ]]; then
+      echo "✘ $why. Add it to your image (dockerfile.example, docs/image.md),"
+      echo "  or try it: cbox shell, then sudo npm install -g $(_cbox_agent_pkg_of "$agent")"
+    else
+      echo "✘ $why."
+    fi
+    return 1
+  fi
+  echo "ℹ  $why (CBOX_AGENT=$CBOX_AGENT): starting Claude Code instead"
+  CBOX_AGENT=claude
+}
+
 _cbox_enter() {
   local name="$1"
   local command="$2"
   local stop_on_exit="${3:-yes}"
   local mode
   mode=$(_cbox_mode "$name")
+  # The session's agent; _cbox_agent_check may fall back to Claude Code.
+  local CBOX_AGENT="${CBOX_AGENT:-claude}"
 
   local agent_bin
   agent_bin=$(_cbox_agent_bin)
+  if [[ "$command" != "zsh" ]]; then
+    _cbox_agent_check "$name" "$mode" || return 1
+    # The check may have fallen back to Claude Code.
+    agent_bin=$(_cbox_agent_bin)
+    command=$agent_bin
+  fi
 
   if [[ "$command" != "zsh" ]]; then
     _cbox_busy_begin "checking for ${agent_bin} updates..."
     _cbox_maybe_update "$name" "$mode"
-    _cbox_busy_begin "syncing Claude config..."
+    _cbox_busy_begin "syncing config..."
     if command -v cdot >/dev/null 2>&1 && _cbox_check_companion_api cdot "$_CBOX_CDOT_API"; then
-      if [[ "$agent_bin" == "claude" ]]; then
-        if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
-          _cbox_cdot _pull
-          [[ "$mode" != "safe" ]] && _cbox_cdot _pull-history "$name"
-        else
-          _cbox_cdot _pull >/dev/null 2>&1
-          [[ "$mode" != "safe" ]] && _cbox_cdot _pull-history "$name" >/dev/null 2>&1
-        fi
-      elif [[ "$agent_bin" == "opencode" ]]; then
-        if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
-          _cbox_cdot _pull-opencode
-        else
-          _cbox_cdot _pull-opencode >/dev/null 2>&1
-        fi
-      fi
+      _cbox_agent_hook "$agent_bin" pull "$name" "$mode"
     fi
   fi
 
   _cbox_busy_begin "preparing session..."
   local _audio=0
-  if [[ -n "${CBOX_AUDIO:-}" ]] && [[ "$mode" != "safe" ]] && [[ "$agent_bin" == "claude" ]]; then
+  if [[ -n "${CBOX_AUDIO:-}" ]] && [[ "$mode" != "safe" ]] && _cbox_agent_can "$agent_bin" voice; then
     _cbox_audio_start && _audio=1
   fi
 
@@ -8561,7 +8639,10 @@ _cbox_enter() {
   local _exec_args=(-it -w "/Workspace/$name" -e "CBOX_CONTAINER=$name")
   # Which terminal window this session runs in, for host MCP servers (relay).
   _exec_args+=(-e "CBOX_SESSION_TERM=$(_cbox_session_term)")
+  # The agent's own start command (agents/<name>/agent.conf), e.g. Codex's
+  # with its sandbox off: the container is the sandbox.
   local _run="$command" _g _tunnel=$_audio _warden_mcp="" _warden_oc="" _warden_mail=""
+  [[ "$command" == "$agent_bin" ]] && _run=$(_cbox_agent_conf "$agent_bin" start || echo "$command")
   if (( _audio )); then
     # Through the tunnel, PulseAudio sees a local client and would offer shared
     # memory, which cannot cross it: the client has to turn it off.
@@ -8575,11 +8656,10 @@ _cbox_enter() {
   _cbox_mask_check "$name" "$mode"
   _cbox_ports_check "$name" "$mode"
   _cbox_memory_check "$name"
-  if [[ "$agent_bin" == "claude" ]]; then
-    _cbox_account_start "$name" "$command" || return 1
-  elif [[ -n "${_CBOX_ACCOUNT_ONCE:-}" ]]; then
-    echo "ℹ  --account applies to Claude Code only; $agent_bin keeps its own login."
+  if [[ -n "${_CBOX_ACCOUNT_ONCE:-}" ]] && ! _cbox_agent_can "$agent_bin" account; then
+    echo "ℹ  --account applies to Claude Code only; $(_cbox_agent_conf "$agent_bin" title) keeps its own login."
   fi
+  _cbox_agent_hook "$agent_bin" prepare "$name" "$mode" "$command" || return 1
   # Several agents can share a container: say so before one more would not fit.
   _run="$(_cbox_low_memory_note); $_run"
   _run="print $_CBOX_OOM_ADJ >| /proc/self/oom_score_adj 2>/dev/null; $_run"
@@ -8639,56 +8719,7 @@ _cbox_enter() {
     done < <(_cbox_warden_start "$name")
   fi
 
-  if [[ "$agent_bin" == "claude" ]]; then
-    # The account's token (cbox account). Docker takes the value from its
-    # environment, not from its arguments, which other users can read on
-    # Linux; macOS shows a process's arguments only to its own user.
-    if [[ -n "${_CBOX_ACCOUNT_TOKEN:-}" ]]; then
-      if [[ "$_CBOX_RUNTIME" == "docker" ]]; then
-        _exec_args+=(-e CLAUDE_CODE_OAUTH_TOKEN)
-      else
-        _exec_args+=(-e "CLAUDE_CODE_OAUTH_TOKEN=$_CBOX_ACCOUNT_TOKEN")
-      fi
-      # The account's name (not secret), e.g. for a statusline.
-      _exec_args+=(-e "CBOX_ACCOUNT=$_CBOX_ACCOUNT_ALIAS")
-      # Account names are [A-Za-z0-9._-] (_cbox_account_valid_name).
-      _run="mkdir -p ${_CBOX_ACCOUNT_MARK%/*} && print -r -- '$_CBOX_ACCOUNT_ALIAS' >| $_CBOX_ACCOUNT_MARK; $_run"
-    else
-      _run="rm -f $_CBOX_ACCOUNT_MARK; $_run"
-    fi
-    [[ "$mode" != "safe" ]] && _cbox_mcp_relay_start "$name"
-    _cbox_generate_claude_json "$name" "$mode" "$_warden_mcp"
-    # Safe sessions: WebFetch without Claude Code's question; a host not on the
-    # allow list is asked about on the host instead. Safe sessions have no mail,
-    # so this is the only --settings then.
-    if [[ "$mode" == "safe" && "$command" == "claude" ]]; then
-      local _safe_settings
-      _safe_settings=$(_cbox_safe_settings_json | base64 | tr -d '\n')
-      _run="mkdir -p ${_CBOX_SAFE_SETTINGS%/*} && print -rn -- '$_safe_settings' | base64 -d >| $_CBOX_SAFE_SETTINGS; $_run --settings $_CBOX_SAFE_SETTINGS"
-    fi
-    # Mail wakes the idle agent: hooks of cbox's own settings file, next to
-    # (not in) the user's settings.json.
-    if [[ -n "$_warden_mail" && "$command" == "claude" ]]; then
-      local _hooks
-      _hooks=$(_cbox_mail_hooks_json | base64 | tr -d '\n')
-      _run="mkdir -p ${_CBOX_MAIL_HOOKS%/*} && print -rn -- '$_hooks' | base64 -d >| $_CBOX_MAIL_HOOKS; $_run --settings $_CBOX_MAIL_HOOKS"
-    fi
-  elif [[ "$agent_bin" == "opencode" && "$mode" != "safe" ]]; then
-    _cbox_mcp_relay_start "$name"
-    local _oc
-    _oc=$(python3 -c "$(_cbox_mcp_py)" opencode-config "$CBOX_MCP_CONFIG" "$_CBOX_MCP_RELAY" \
-      "$_warden_mcp" "$_warden_oc" | base64 | tr -d '\n')
-    if [[ -n "$_oc" ]]; then
-      _exec_args+=(-e "OPENCODE_CONFIG=$_CBOX_OPENCODE_CONFIG")
-      _run="mkdir -p ${_CBOX_OPENCODE_CONFIG%/*} && print -rn -- '$_oc' | base64 -d >| $_CBOX_OPENCODE_CONFIG; $_run"
-    fi
-  fi
-
-  # An agent not in this container: say how to get it, instead of zsh's
-  # "command not found".
-  if [[ "$agent_bin" != "claude" && "$command" == "$agent_bin" ]]; then
-    _run="command -v $agent_bin >/dev/null || { print -u2 -- '✘ $agent_bin is not in this container. Add it to your image (dockerfile.example, docs/image.md),'; print -u2 -- '  or try it: cbox shell, then sudo npm install -g $(_cbox_agent_pkg_of "$agent_bin")'; exit 1; }; $_run"
-  fi
+  _cbox_agent_hook "$agent_bin" start "$name" "$mode" "$command"
 
   if (( _tunnel )); then
     _cbox_tunnel_start "$name" "$_egress"
@@ -8698,7 +8729,7 @@ _cbox_enter() {
 
   _cbox_flux_install "$name"
   _cbox_docs_install "$name"
-  [[ "$agent_bin" == "claude" ]] && _cbox_claude_wrapper_install "$name"
+  _cbox_agent_hook "$agent_bin" ready "$name"
 
   # A spinner only: after the session, Claude's last screen is what stays.
   _cbox_step "Entering container '$name'..."
@@ -8727,7 +8758,9 @@ _cbox_enter() {
   # including stopping the container.
   CLAUDE_CODE_OAUTH_TOKEN="${_CBOX_ACCOUNT_TOKEN:-}" $_CBOX_CMD exec "${_exec_args[@]}" "$name" zsh -ic "$_run" || true
   [[ -z "${_CBOX_ACCOUNT_ALIAS:-}" ]] || _cbox_account_age_check "$_CBOX_ACCOUNT_ALIAS"
-  _cbox_codex_hint "$name" "$mode"
+  # After the session: what each agent in the image would tell you.
+  local _a
+  for _a in $(_cbox_agent_names); do _cbox_agent_hook "$_a" after "$name" "$mode"; done
   trap - HUP TERM
   _cbox_awake_stop
 
@@ -8735,12 +8768,7 @@ _cbox_enter() {
 
   if [[ "$command" != "zsh" && "$mode" != "safe" ]]; then
     if command -v cdot >/dev/null 2>&1 && _cbox_check_companion_api cdot "$_CBOX_CDOT_API"; then
-      if [[ "$agent_bin" == "claude" ]]; then
-        _cbox_cdot_push _push
-        _cbox_cdot_push _push-history "$name"
-      elif [[ "$agent_bin" == "opencode" ]]; then
-        _cbox_cdot_push _push-opencode
-      fi
+      _cbox_agent_hook "$agent_bin" push "$name" "$mode"
     fi
   fi
 
@@ -8885,10 +8913,11 @@ _cbox_doctor_inline() {
   fi
 
   echo "Active agent: $(_cbox_agent_bin) (CBOX_AGENT=${CBOX_AGENT:-claude})"
+  local _a _shown
+  _shown=$(_cbox_agent_shown | tr '\n' ' ')
+  echo "ℹ other agents in the image: ${_shown:-none} (see dockerfile.example)"
 
-  [[ -d "$CBOX_CLAUDE_DIR" ]] \
-    && echo "✔ Claude config dir exists ($CBOX_CLAUDE_DIR)" \
-    || echo "✘ Claude config dir missing ($CBOX_CLAUDE_DIR)"
+  _cbox_agent_hook claude doctor
 
   echo "ℹ settings: $(_cbox_shown "$_CBOX_ENV_FILE"), host MCP servers: $(_cbox_shown "$CBOX_MCP_CONFIG")"
   echo "ℹ data and logs (CBOX_DATA_DIR): $(_cbox_shown "$CBOX_DATA_DIR")"
@@ -8906,12 +8935,7 @@ _cbox_doctor_inline() {
     echo "ℹ Playwright cache empty ($CBOX_PLAYWRIGHT_DIR) — filled on first use"
   fi
 
-  local _opencode_cfg="${CBOX_HOST_CONFIG_DIR}/opencode"
-  _cbox_shared_config_names | grep -qx opencode && _opencode_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
-  [[ -d "$_opencode_cfg" ]] \
-    && echo "✔ opencode config dir exists ($_opencode_cfg)" \
-    || echo "ℹ opencode config dir absent ($_opencode_cfg) — created on first run"
-  unset _opencode_cfg
+  for _a in $(_cbox_agent_extras); do _cbox_agent_hook "$_a" doctor; done
 
   if [[ -n "${CBOX_ZSHRC:-}" ]]; then
     [[ -f "$CBOX_ZSHRC" ]] \
@@ -9040,14 +9064,18 @@ cbox() {
       -h|--help) _cbox_help; return 0 ;;
       safe) _safe=1 _start=1 ;;
       shell) _shell=1 _start=1 ;;
-      oc|opencode) local CBOX_AGENT=opencode ;;
       -*) echo "✘ Unknown option: $1  (see cbox help)" >&2; return 1 ;;
       *)
-        if [[ -n "$_start" ]]; then
-          echo "✘ Unknown word '$1'. A session start combines: safe, shell, oc  (see cbox help)" >&2
+        # An agent's name or alias (agents/): cbox oc, cbox codex.
+        local _agent
+        if _agent=$(_cbox_agent_word "$1"); then
+          local CBOX_AGENT="$_agent" _CBOX_AGENT_NAMED=1
+        elif [[ -n "$_start" ]]; then
+          echo "✘ Unknown word '$1'. A session start combines: safe, shell, $(_cbox_agent_start_words)  (see cbox help)" >&2
           return 1
-        fi
-        break ;;
+        else
+          break
+        fi ;;
     esac
     shift
   done
@@ -9262,7 +9290,6 @@ _cbox_complete() {
     case "${1:-}" in
       -v|--verbose|--awake|--no-awake) shift ;;
       --keep) used="$used --keep"; shift ;;
-      oc|opencode) used="$used oc"; shift ;;
       --account)
         # The word after --account: a saved account's name.
         # Leaves out the account a plain start uses anyway (pin, else default).
@@ -9275,7 +9302,10 @@ _cbox_complete() {
           return 0
         fi
         shift 2 ;;
-      *) break ;;
+      *)
+        # One agent per start: cbox oc, cbox codex.
+        _cbox_agent_word "${1:-}" >/dev/null || break
+        used="$used agent"; shift ;;
     esac
   done
   # After start words: the ones not used yet (any order).
@@ -9283,15 +9313,20 @@ _cbox_complete() {
   for w in "$@"; do
     case "$w" in safe|shell|keepalive) ;; *) only_start=0 ;; esac
   done
-  local oc=""
-  _cbox_image_may_have opencode && oc="oc"
+  local a agents=() words=()
+  for a in $(_cbox_agent_shown | tr '\n' ' '); do
+    agents+=("$(_cbox_agent_start_word "$a")")
+    words+=("$(_cbox_agent_start_word "$a")")
+    [[ "${words[${#words[@]}-1]}" == "$a" ]] || words+=("$a")
+  done
+  [[ " $used " == *" agent "* ]] && agents=()
   if (( $# > 0 && only_start )); then
-    for w in safe shell $oc --keep; do [[ " $* $used " == *" $w "* ]] || echo "$w"; done
+    for w in safe shell ${agents[@]+"${agents[@]}"} --keep; do [[ " $* $used " == *" $w "* ]] || echo "$w"; done
     return 0
   fi
   case "$*" in
     "")
-      printf '%s\n' -v --verbose --awake --no-awake --account --keep safe shell ${oc:+oc opencode} list stop reset \
+      printf '%s\n' -v --verbose --awake --no-awake --account --keep safe shell ${words[@]+"${words[@]}"} list stop reset \
         prune rebuild update doctor mcp warden account version help
       ;;
     help)                           printf '%s\n' warden account mcp ;;

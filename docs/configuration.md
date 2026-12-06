@@ -6,7 +6,7 @@ Create `~/.config/claudebox/cbox.env` to override defaults. See [`cbox.env.examp
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CBOX_AGENT` | `claude` | Agent to run: `claude` (Claude Code) or `opencode`, if it is in your image ([more coding agents](image.md#your-own-additions-to-the-image)). Can also be set per-invocation with `cbox oc` |
+| `CBOX_AGENT` | `claude` | Agent a session starts: `claude` (Claude Code), `opencode` (or `oc`) or `codex`, if it is in your image ([more coding agents](image.md#your-own-additions-to-the-image)). Not in the container, not allowed in the mode (Codex in safe mode), or unknown: the session starts Claude Code and says why. Per session: `cbox oc`, `cbox codex` |
 | `CBOX_IMAGE` | `claudebox` | Docker image name |
 | `CBOX_LABEL` | `cbox.project=true` | Label applied to all cbox containers |
 | `CBOX_KEEPALIVE_SECONDS` | `600` | Seconds the container stays running after a session started with `--keep` |

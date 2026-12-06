@@ -2,7 +2,7 @@
 
 `cbox help` shows the commands; `cbox help warden`, `cbox help account` and `cbox help mcp` show one area each.
 
-**Start a session.** The words `safe`, `shell` and `oc` combine, in any order, with each other and with the start options: `cbox safe shell`, `cbox shell safe` and `cbox oc safe --keep` all work.
+**Start a session.** The words `safe`, `shell` and an agent's name (`oc`, `codex`) combine, in any order, with each other and with the start options: `cbox safe shell`, `cbox shell safe` and `cbox oc safe --keep` all work.
 
 | Command | Description |
 |---------|-------------|
@@ -11,6 +11,9 @@
 | `cbox shell` | A zsh shell instead of the agent, in the container's mode (a new one is normal) |
 | `cbox safe shell` | A zsh shell in a safe container |
 | `cbox oc` | opencode instead of Claude Code, once you added it to your image ([more coding agents](image.md#your-own-additions-to-the-image)) |
+| `cbox codex` | Codex instead of Claude Code (normal mode), once you added it to your image; see [Codex](codex.md) |
+
+`cbox help` lists only the agents your image has. An agent you name that is not in the container stops the start and says how to add it.
 
 **Options for a start**
 

@@ -13,7 +13,7 @@ USER root
 # opencode: start it with `cbox oc`
 # RUN npm install -g opencode-ai && opencode --version
 
-# Codex: Claude can ask it for a second opinion (docs/codex.md)
+# Codex: Claude can ask it for a second opinion; `cbox codex` starts it (docs/codex.md)
 # RUN npm install -g @openai/codex && codex --version
 
 # Playwright + Chromium (about 1.3 GB). Without it, the first project that

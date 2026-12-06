@@ -7,6 +7,9 @@ What changed for you in each release. Newest first; releases are named by date.
 - **Codex:** add Codex to your image and Claude can ask OpenAI's Codex for a second opinion, such as a review of a change. Codex only reads and suggests; Claude applies. A free ChatGPT account is enough. See "Codex as Claude's helper" in the docs.
 - **opencode is no longer in claudebox's image.** To keep using `cbox oc`, add opencode to your own additions dockerfile: the new `dockerfile.example` has the line, next to Codex and Playwright, ready to uncomment. Then run `cbox rebuild`. `cbox help` shows `cbox oc` only when your image has opencode.
 - `cbox update` and the daily update now update every coding agent in the container, also one you installed there yourself.
+- **`cbox codex`** starts Codex instead of Claude Code (normal mode), once Codex is in your image.
+- `CBOX_AGENT` set to an agent that is not in the container, not allowed in safe mode, or unknown now starts Claude Code with a note, instead of failing or silently ignoring it. An agent you name at the start (`cbox oc`) still stops, and says how to add it.
+- A container first started with `cbox oc` now also has Claude Code's settings, so `cbox` works in it right away.
 
 ## 2026-12-05
 

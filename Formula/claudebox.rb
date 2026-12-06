@@ -11,7 +11,7 @@ class Claudebox < Formula
     version_str = build.head? ? "HEAD-#{`git rev-parse --short HEAD`.chomp}" : version.to_s
     inreplace "cbox.sh", '_CBOX_VERSION="dev"', "_CBOX_VERSION=\"#{version_str}\""
     bin.install "cbox.sh" => "cbox"
-    (share/"claudebox").install "dockerfile"
+    (share/"claudebox").install "dockerfile", "agents"
     (share/"claudebox").install "cbox.env.example", "dockerfile.example"
     # Copied into each container at session start, for the agent to read
     (share/"claudebox").install "README.md", "CHANGELOG.md", "docs"

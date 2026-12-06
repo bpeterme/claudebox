@@ -23,6 +23,10 @@ The login is kept in `$CBOX_DATA_DIR/codex` and shared by all your containers, s
 
 cbox updates Codex once a day at the first session start, like Claude Code; `cbox update` updates both now. A rebuild installs the newest one.
 
+## Start Codex yourself
+
+`cbox codex` starts Codex instead of Claude Code, in normal mode, with the same login. The container is its sandbox, as for Claude Code: Codex's own sandbox is off. Whether Codex asks before it acts is its own setting (`approval_policy` in `~/.codex/config.toml`). To make it the default for every session, set `CBOX_AGENT=codex` in `cbox.env`; safe sessions start Claude Code instead.
+
 ## Try it without a rebuild
 
 Ask Claude to install Codex in the container (`sudo npm install -g @openai/codex`), or do it in `cbox shell`. It works until `cbox reset`, but the login stays in that container and Claude gets no instructions for it: tell it to use `codex exec` read-only (`-s read-only`).

@@ -542,6 +542,16 @@ _wait_procs() {
   [[ "$output" == *"relay for 'myapp' not running"* ]]
 }
 
+@test "cbox mcp: marks servers that warden has rules or a token for, and rules for a server that is gone" {
+  echo '{"mcpServers":{"imcp":{"command":"/bin/sh"},"r":{"url":"https://r.example.com/mcp"}}}' > "$CBOX_MCP_CONFIG"
+  CBOX_WARDEN_DIR="$BATS_TMPDIR/mcp-mark-warden"; rm -rf "$CBOX_WARDEN_DIR"; mkdir -p "$CBOX_WARDEN_DIR"
+  printf '[cal]\ntype = mcp\nserver = imcp\ntools = deny *_delete\n[old]\ntype = mcp\nserver = renamed\ntools = deny x\n' > "$CBOX_WARDEN_DIR/resources"
+  run _cbox_mcp_status "myapp"
+  [[ "$output" == *"✔ imcp"*"/bin/sh  [warden: cal]"* ]]
+  [[ "$output" != *"r.example.com/mcp  [warden"* ]]
+  [[ "$output" == *"⚠ warden resource 'old' names renamed, which is not here: its rules apply to nothing"* ]]
+}
+
 @test "cbox mcp: shows the latest relay problem under its server" {
   echo '{"mcpServers":{"iMCP":{"command":"sh"},"other":{"command":"sh"}}}' > "$CBOX_MCP_CONFIG"
   cat > "$CBOX_DATA_DIR/.mcp-relay-myapp.log" <<'LOG'
@@ -3741,6 +3751,516 @@ INI
 }
 
 # ---------------------------------------------------------------------------
+# warden MCP rules (docs/plans/mcp-rules.md)
+# ---------------------------------------------------------------------------
+
+# Runs python code with the shared rules part loaded.
+_rules_py() {
+  local code="$1"; shift
+  python3 -c "$(_cbox_mcp_rules_py)
+$code" "$@"
+}
+
+@test "mcp rules: tools allow/deny patterns, and the tool list loses the denied tools" {
+  run _rules_py '
+r = {"tools": "deny *_delete|contacts_*"}
+print(mcp_tool_allowed(r, "events_delete"), mcp_tool_allowed(r, "contacts_list"), mcp_tool_allowed(r, "events_fetch"))
+r2 = {"tools": "allow events_fetch calendars_list"}
+print(mcp_tool_allowed(r2, "events_fetch"), mcp_tool_allowed(r2, "events_create"))
+m = {"jsonrpc": "2.0", "id": 3, "result": {"tools": [{"name": "events_fetch"}, {"name": "events_delete"}]}}
+print([t["name"] for t in mcp_filter_tools(r, m)["result"]["tools"]])
+print(mcp_rule_problem({"tools": "block x"}) is not None, mcp_rule_problem({"guard": "onlyonething"}) is not None,
+      mcp_rule_problem({"tools": "deny a;b"}) is not None, mcp_rule_problem({"tools": "deny a", "guard": "a|b check.py"}))'
+  [ "$output" = "False False True
+True False
+['events_fetch']
+True True True None" ]
+}
+
+@test "mcp rules: a guard in Claude Code's hook format allows, denies, asks; anything that cannot be checked denies" {
+  local g="$BATS_TMPDIR/guard"; rm -rf "$g"; mkdir -p "$g"
+  # The guard sees the call as Claude Code's hook would, plus cbox's context.
+  printf '#!/bin/sh\ncat > "%s/input"\necho "$CBOX_MCP_CONNECT" > "%s/connect"\nprintf %%s "$ANSWER"\nexit "${CODE:-0}"\n' "$g" "$g" > "$g/guard"
+  chmod +x "$g/guard"
+  printf '#!/bin/sh\necho "$@" > "%s/dialog"\necho "$DIALOG"\n' "$g" > "$g/dialog"; chmod +x "$g/dialog"
+  local code='
+import json, sys
+r = {"guard": "events_create|events_delete " + sys.argv[1]}
+ctx = {"box": "box1", "project": "/p", "resource": "calendar", "connect": ["/srv", "--x"], "guards": "'"$g"'"}
+ok, why = mcp_decide(r, "iMCP", sys.argv[2], {"calendar": "Agents"}, ctx)
+print(ok, why)'
+  ANSWER='{"hookSpecificOutput":{"permissionDecision":"allow"}}' run _rules_py "$code" guard events_create
+  [ "$output" = "True " ]
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["tool_name"], d["tool_input"], d["cbox"]["container"], d["cbox"]["resource"])' "$g/input" > "$g/seen"
+  [ "$(cat "$g/seen")" = "mcp__iMCP__events_create {'calendar': 'Agents'} box1 calendar" ]
+  [ "$(cat "$g/connect")" = "/srv --x" ]
+  # Not one of the guard's tools: no guard run
+  rm -f "$g/input"
+  run _rules_py "$code" guard events_fetch
+  [ "$output" = "True " ] && [ ! -e "$g/input" ]
+  ANSWER='{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"Only the Agents calendar."}}' \
+    run _rules_py "$code" guard events_create
+  [ "$output" = "False Only the Agents calendar. (warden resource 'calendar')" ]
+  # Exit 2 denies with stderr; exit 0 without an answer allows; other exits, bad JSON, timeouts deny
+  printf '#!/bin/sh\necho "no way" >&2\nexit 2\n' > "$g/two"; chmod +x "$g/two"
+  run _rules_py "$code" two events_delete
+  [ "$output" = "False no way (warden resource 'calendar')" ]
+  ANSWER="" run _rules_py "$code" guard events_delete
+  [ "$output" = "True " ]
+  ANSWER="" CODE=1 run _rules_py "$code" guard events_delete
+  [[ "$output" == "False the guard failed (exit 1)"* ]]
+  ANSWER="not json" run _rules_py "$code" guard events_delete
+  [[ "$output" == "False the guard's answer is not JSON"* ]]
+  printf '#!/bin/sh\nsleep 5\n' > "$g/slow"; chmod +x "$g/slow"
+  CBOX_MCP_GUARD_SECONDS=1 run _rules_py "$code" slow events_delete
+  [[ "$output" == "False the guard did not answer within 1s"* ]]
+  run _rules_py "$code" missing-guard events_delete
+  [ "$output" = "False guard 'missing-guard' is not in $g (warden resource 'calendar')" ]
+  # Ask: the Mac's answer decides; no way to ask denies
+  local ask='{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"Not found."}}'
+  ANSWER="$ask" CBOX_MCP_DIALOG="$g/dialog" DIALOG=Allow run _rules_py "$code" guard events_delete
+  [ "$output" = "True " ]
+  [ "$(cat "$g/dialog")" = "box1 iMCP events_delete Not found.
+
+calendar: \"Agents\"" ]
+  ANSWER="$ask" CBOX_MCP_DIALOG="$g/dialog" DIALOG=Deny run _rules_py "$code" guard events_delete
+  [ "$output" = "False Not found. Denied on the Mac, or no answer." ]
+  if [[ "$(uname)" != Darwin ]]; then
+    ANSWER="$ask" run _rules_py "$code" guard events_delete
+    [ "$output" = "False Not found. Denied on the Mac, or no answer." ]
+  fi
+}
+
+@test "mcp rules: require checks argument values and ask asks without a script, in a fixed order" {
+  local g="$BATS_TMPDIR/ask"; rm -rf "$g"; mkdir -p "$g"
+  printf '#!/bin/sh\necho "$@" > "%s/dialog"\necho "$DIALOG"\n' "$g" > "$g/ask-ui"; chmod +x "$g/ask-ui"
+  printf '#!/bin/sh\ncat >/dev/null\necho "$GUARD" >> "%s/guard-ran"\nprintf %%s "$GUARD"\n' "$g" > "$g/check"; chmod +x "$g/check"
+  local code='
+import sys
+r = {"tools": "deny *_delete",
+     "require": "events_create|events_update calendar=Work|Home\nwrite_file path=/data/notes/* options.mode=safe\nlist_* ids=a*\n count=3 \"title=My *\"".replace(" count", "set_n count", 1),
+     "guard": "events_update|events_create check", "ask": "events_update"}
+ctx = {"resource": "cal", "box": "b", "guards": sys.argv[1]}
+for line in sys.stdin.read().strip().splitlines():
+    tool, args = line.split(" ", 1)
+    ok, why = mcp_decide(r, "srv", tool, json.loads(args), ctx)
+    print(ok, why)'
+  run _rules_py "import json
+$code" "$g" <<'CALLS'
+events_create {"calendar": "Work"}
+events_create {"calendar": "Private"}
+events_create {}
+events_create {"calendar": null}
+write_file {"path": "/data/notes/a.md", "options": {"mode": "safe"}}
+write_file {"path": "/data/notes/../secret", "options": {"mode": "safe"}}
+write_file {"path": "/data/notes/a.md"}
+list_x {"ids": ["a1", "a2"]}
+list_x {"ids": ["a1", "b2"]}
+list_x {"ids": []}
+set_n {"count": 3, "title": "My notes"}
+set_n {"count": 4, "title": "My notes"}
+events_delete {"calendar": "Work"}
+events_update {"calendar": "Private"}
+events_fetch {}
+CALLS
+  [ "$output" = "True 
+False 'events_create' needs calendar = Work or Home (got: \"Private\") (warden resource 'cal').
+False 'events_create' needs calendar = Work or Home (got: nothing) (warden resource 'cal').
+False 'events_create' needs calendar = Work or Home (got: null) (warden resource 'cal').
+True 
+False 'write_file' needs path = /data/notes/* (got: \"/data/notes/../secret\") (warden resource 'cal').
+False 'write_file' needs options.mode = safe (got: nothing) (warden resource 'cal').
+True 
+False 'list_x' needs ids = a* (got: [\"a1\", \"b2\"]) (warden resource 'cal').
+False 'list_x' needs ids = a* (got: []) (warden resource 'cal').
+True 
+False 'set_n' needs count = 3 (got: 4) (warden resource 'cal').
+False 'events_delete' is not allowed for srv (warden resource 'cal').
+False 'events_update' needs calendar = Work or Home (got: \"Private\") (warden resource 'cal').
+True " ] || { echo "$output"; false; }
+  # A denial by require never reaches the guard (only the two allowed creates did)
+  [ "$(wc -l < "$g/guard-ran" | tr -d ' ')" = 1 ]
+  # ask: the dialog shows the call's arguments; the guard runs first and its "deny" ends it
+  rm -f "$g/guard-ran" "$g/dialog"
+  CBOX_MCP_DIALOG="$g/ask-ui" DIALOG=Allow run _rules_py "import json
+$code" "$g" <<<'events_update {"calendar": "Work", "title": "Lunch"}'
+  [ "$output" = "True " ] || { echo "$output"; false; }
+  [ "$(cat "$g/dialog")" = "b srv events_update warden resource 'cal' asks you about this call.
+
+calendar: \"Work\"
+title: \"Lunch\"" ]
+  rm -f "$g/dialog"
+  GUARD='{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"Not yours."}}' \
+    CBOX_MCP_DIALOG="$g/ask-ui" DIALOG=Allow run _rules_py "import json
+$code" "$g" <<<'events_update {"calendar": "Work"}' 
+  [ "$output" = "False Not yours. (warden resource 'cal')" ] && [ ! -e "$g/dialog" ]
+  CBOX_MCP_DIALOG="$g/ask-ui" DIALOG=Deny run _rules_py "import json
+$code" "$g" <<<'events_update {"calendar": "Work"}' 
+  [ "$output" = "False Denied on the Mac, or no answer." ]
+  # Lines that cannot be read are named
+  run _rules_py '
+for r in ({"require": "events_create"}, {"require": "x a.=1"}, {"require": "x calendar="}, {"require": "x \"open"},
+          {"ask": " "}, {"ask": "a;b"}, {"require": "a;b x=1"}):
+    print(mcp_rule_problem(r))'
+  [ "${lines[0]}" = "require must be '<tools> <argument>=<value> …', e.g. require = events_create calendar=Work" ]
+  [ "${lines[1]}" = "require: 'a.=1' is not <argument>=<value> (nested arguments: options.calendar=Work)" ]
+  [ "${lines[2]}" = "require: 'calendar=' is not <argument>=<value> (nested arguments: options.calendar=Work)" ]
+  [ "${lines[3]}" = "No closing quotation" ]
+  [ "${lines[4]}" = "ask must name tools, e.g. ask = events_update events_delete" ]
+  [[ "${lines[5]}" == "ask pattern 'a;b' may only contain"* ]]
+  [[ "${lines[6]}" == "require pattern 'a;b' may only contain"* ]]
+}
+
+@test "mcp rules: a guard is only a file in warden's guards folder, owned by you and writable by nobody else" {
+  local g="$BATS_TMPDIR/guards-only"; rm -rf "$g" "$g-out"; mkdir -p "$g" "$g-out"
+  printf 'import sys, json\njson.load(sys.stdin)\nprint(json.dumps({"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "from python"}}))\n' > "$g/check.py"
+  printf 'cat >/dev/null\necho "from sh" >&2\nexit 2\n' > "$g/check.sh"
+  printf '#!/bin/sh\nexit 0\n' > "$g/plain"
+  printf '#!/bin/sh\nexit 0\n' > "$g-out/evil"; chmod +x "$g-out/evil"
+  ln -s "$g-out/evil" "$g/link"
+  printf '#!/bin/sh\nexit 0\n' > "$g/shared"; chmod 775 "$g/shared"
+  run _rules_py '
+import sys
+for name in ("check.py", "check.sh", "plain", "link", "shared", "../guards-only-out/evil"):
+    print(mcp_decide({"guard": "t " + name}, "srv", "t", {}, {"resource": "r", "guards": sys.argv[1]}))
+print(mcp_rule_problem({"guard": "t ~/bin/check"}))
+print(mcp_rule_problem({"guard": "t python3 check.py"}))' "$g"
+  [ "${lines[0]}" = "(False, \"from python (warden resource 'r')\")" ] || { echo "$output"; false; }
+  [ "${lines[1]}" = "(False, \"from sh (warden resource 'r')\")" ]
+  [ "${lines[2]}" = "(False, \"guard 'plain' is not executable: chmod +x $g/plain (or name it .py or .sh) (warden resource 'r')\")" ]
+  [ "${lines[3]}" = "(False, \"guard 'link' points outside $g: copy the file itself there (warden resource 'r')\")" ]
+  [ "${lines[4]}" = "(False, \"guard 'shared' may be changed by others: chmod go-w $g/shared (warden resource 'r')\")" ]
+  [ "${lines[5]}" = "(False, \"guard '../guards-only-out/evil' is not a file name (warden resource 'r')\")" ]
+  [ "${lines[6]}" = "guard takes the name of a file in warden's guards folder, not a path or a command: put the script there and write guard = t <its name>" ]
+  [[ "${lines[7]}" == "guard takes the name of a file"* ]]
+}
+
+@test "warden tools: lists a server's tools and arguments with what the rules do, for a server on this Mac and a remote one" {
+  _warden_setup
+  cat > "$WT/srv.py" <<'PY'
+import json, sys
+TOOLS = [{"name": "events_create", "inputSchema": {"type": "object", "required": ["title"], "properties": {
+            "title": {"type": "string"}, "calendar": {"type": "string"}}}},
+         {"name": "events_delete", "inputSchema": {"properties": {"identifier": {"type": "string"}}}},
+         {"name": "contacts_list", "inputSchema": {}}]
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    if m["method"] == "tools/list":
+        page = (m.get("params") or {}).get("cursor")
+        r = {"tools": TOOLS[2:]} if page else {"tools": TOOLS[:2], "nextCursor": "p2"}
+    else:
+        r = {"protocolVersion": "2025-06-18", "capabilities": {}}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+PY
+  cat > "$WT/remote.py" <<'PY'
+import http.server, json, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        m = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        ok = self.headers.get("Authorization", "").startswith("Bearer sk-test")
+        if not ok or (m.get("method") == "tools/list" and self.headers.get("Mcp-Session-Id") != "s1"):
+            self.send_response(401); self.end_headers(); return
+        if "id" not in m:
+            self.send_response(202); self.end_headers(); return
+        r = {"tools": [{"name": "create_issue", "inputSchema": {"properties": {"team": {"type": "string"}}}}]} \
+            if m["method"] == "tools/list" else {}
+        body = f"event: message\ndata: {json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r})}\n\n".encode()
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Mcp-Session-Id", "s1"); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PY
+  local rport; rport=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+  python3 "$WT/remote.py" "$rport" & local rpid=$!
+  echo "{\"mcpServers\": {\"iMCP\": {\"command\": \"python3\", \"args\": [\"$WT/srv.py\"]}, \"linear\": {\"url\": \"http://127.0.0.1:$rport/mcp\"}}}" > "$CBOX_MCP_CONFIG"
+  cat >> "$CBOX_WARDEN_DIR/resources" <<'INI'
+[cal]
+type    = mcp
+server  = iMCP
+tools   = deny contacts_*
+require = events_create calendar=Work
+ask     = events_delete
+[lin]
+type    = mcp
+server  = linear
+auth    = bearer
+secret  = s
+INI
+  for _ in 1 2 3 4 5 6 7 8 9 10; do python3 -c "import socket,sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])), 1)" "$rport" 2>/dev/null && break; sleep 0.2; done
+  output=$(python3 -c "import sys; exec(open(sys.argv[1]).read()); cmd_tools(sys.argv[2], 'cal')" "$(_warden_lib)" "$CBOX_WARDEN_DIR" 2>&1)
+  local cal="$output"
+  output=$(python3 -c "import sys; exec(open(sys.argv[1]).read()); cmd_tools(sys.argv[2], 'lin')" "$(_warden_lib)" "$CBOX_WARDEN_DIR" 2>&1)
+  local lin="$output"
+  kill "$rpid" 2>/dev/null || true
+  _warden_teardown
+  [ "$cal" = "iMCP: 3 tools, 1 denied  (warden resource 'cal')
+✖ contacts_list  denied
+✔ events_create  require calendar=Work
+    calendar:string  title*:string
+✔ events_delete  ask
+    identifier:string
+* = required. Nested arguments in require: options.calendar=Work" ] || { echo "$cal"; false; }
+  [ "$lin" = "linear: 1 tools  (warden resource 'lin')
+✔ create_issue
+    team:string" ] || { echo "$lin"; false; }
+}
+
+@test "mcp rules: a denied call is answered as a failed tool call; a batch with one is answered whole" {
+  run _rules_py '
+import json
+r = {"tools": "deny *_delete"}
+ctx = {"resource": "cal"}
+a, ids = mcp_check_messages(r, "iMCP", {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "events_delete"}}, ctx)
+print(json.dumps(a), ids)
+print(mcp_check_messages(r, "iMCP", {"jsonrpc": "2.0", "id": 8, "method": "tools/list"}, ctx))
+print(mcp_check_messages(r, "iMCP", {"jsonrpc": "2.0", "method": "notifications/initialized"}, ctx))
+b, _ = mcp_check_messages(r, "iMCP", [{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "events_fetch"}},
+                                      {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "events_delete"}}], ctx)
+print([(x["id"], x["result"]["isError"]) for x in b])'
+  [ "${lines[0]}" = "{\"jsonrpc\": \"2.0\", \"id\": 7, \"result\": {\"content\": [{\"type\": \"text\", \"text\": \"Blocked by cbox: 'events_delete' is not allowed for iMCP (warden resource 'cal').\"}], \"isError\": true}} []" ]
+  [ "${lines[1]}" = "(None, [8])" ]
+  [ "${lines[2]}" = "(None, [])" ]
+  [ "${lines[3]}" = "[(1, True), (2, True)]" ]
+}
+
+@test "warden mcp: server = links rules or a token to an mcp.json server; mistakes are named" {
+  _warden_setup
+  echo '{"mcpServers": {"iMCP": {"command": "/x"}, "linear": {"url": "http://127.0.0.1:1/mcp"}}}' > "$CBOX_MCP_CONFIG"
+  cat >> "$CBOX_WARDEN_DIR/resources" <<'INI'
+[cal]
+type   = mcp
+server = iMCP
+tools  = deny *_delete
+[cal2]
+type   = mcp
+server = iMCP
+tools  = deny x
+[both]
+type   = mcp
+server = linear
+url    = http://127.0.0.1:1/mcp
+[half]
+type   = mcp
+server = linear
+auth   = bearer
+[empty]
+type   = mcp
+server = linear
+[oldrules]
+type   = mcp
+url    = http://127.0.0.1:1/mcp
+auth   = bearer
+secret = s
+tools  = deny x
+[badtools]
+type   = mcp
+server = other
+tools  = forbid x
+INI
+  run _warden_env
+  _warden_teardown
+  grep -q "'cal2': server iMCP already has resource 'cal' — skipped" "$WT/stderr"
+  grep -q "'both': url belongs to the server in mcp.json" "$WT/stderr"
+  grep -q "'half': auth and secret go together" "$WT/stderr"
+  grep -q "'empty': nothing to do: add a token (auth, secret) or rules (tools, require, guard, ask)" "$WT/stderr"
+  grep -q "'oldrules': rules (tools, require, guard, ask) need server = " "$WT/stderr"
+  grep -q "'badtools': tools must be 'allow <patterns>' or 'deny <patterns>'" "$WT/stderr"
+}
+
+@test "warden mcp: the session routes a remote server with a token, hides a server without a grant, warns about a missing one" {
+  _warden_setup
+  echo "{\"mcpServers\": {\"linear\": {\"url\": \"http://127.0.0.1:$UP_PORT/api/mcp\"}, \"iMCP\": {\"command\": \"/x\"}, \"work\": {\"command\": \"/y\"}}}" > "$CBOX_MCP_CONFIG"
+  cat >> "$CBOX_WARDEN_DIR/resources" <<'INI'
+[linear]
+type   = mcp
+server = linear
+auth   = bearer
+secret = cbox.warden.linear
+[cal]
+type   = mcp
+server = iMCP
+tools  = deny *_delete
+[workonly]
+type         = mcp
+server       = work
+tools        = deny x
+availability = project
+[gone]
+type   = mcp
+server = renamed
+tools  = deny x
+INI
+  run _warden_env
+  env_out="$output"
+  base=$(sed -n 's/^WARDEN_URL=//p' <<<"$env_out")
+  mcp=$(sed -n 's/^WARDEN_MCP=//p' <<<"$env_out" | base64 -d)
+  url=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["linear"]["url"])' "$mcp")
+  post=$(curl -s -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize"}' "$url")
+  rules=$(cat "$CBOX_WARDEN_DIR/sessions/wbox.rules")
+  _warden_teardown
+  [ "$url" = "$base/linear/api/mcp" ]
+  [[ "$post" == *'"authorization": "Bearer sk-test-REDACTED-cbox.warden.linear"'* ]]
+  run python3 -c 'import json,sys; m=json.loads(sys.argv[1]); print(m.get("work"), "iMCP" in m, m.get("renamed"))' "$mcp"
+  [ "$output" = "False False None" ]
+  run python3 -c 'import json,sys; print(sorted(json.loads(sys.argv[1])["granted"].items()))' "$rules"
+  [ "$output" = "[('iMCP', {'resource': 'cal', 'tools': 'deny *_delete'}), ('linear', {'resource': 'linear'}), ('renamed', {'resource': 'gone', 'tools': 'deny x'})]" ]
+  grep -q "'gone': server renamed is not in .* — its rules apply to nothing" "$WT/stderr"
+}
+
+@test "warden mcp: the broker answers denied calls itself and filters the tool list (JSON and event stream)" {
+  _warden_setup
+  MCP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+  cat > "$WT/mcpup.py" <<'PY'
+import http.server, json, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        msg = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        open(sys.argv[2], "a").write(" ".join(filter(None, [msg.get("method", ""), msg.get("params", {}).get("name", "")])) + "\n")
+        if msg.get("method") == "tools/list":
+            out = {"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [{"name": "issue_read"}, {"name": "issue_delete"}]}}
+        else:
+            out = {"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": "done"}]}}
+        if self.path.endswith("/sse"):
+            body = ("event: message\ndata: " + json.dumps(out) + "\n\n").encode(); ctype = "text/event-stream"
+        else:
+            body = json.dumps(out).encode(); ctype = "application/json"
+        self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+http.server.HTTPServer.server_bind = lambda self: http.server.socketserver.TCPServer.server_bind(self)
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PY
+  python3 "$WT/mcpup.py" "$MCP_PORT" "$WT/calls" &
+  local mcp_pid=$!
+  echo "{\"mcpServers\": {\"tracker\": {\"url\": \"http://127.0.0.1:$MCP_PORT/mcp\"}, \"tracker2\": {\"url\": \"http://127.0.0.1:$MCP_PORT/mcp/sse\"}}}" > "$CBOX_MCP_CONFIG"
+  cat >> "$CBOX_WARDEN_DIR/resources" <<'INI'
+[tracker]
+type   = mcp
+server = tracker
+tools  = deny *_delete
+[tracker2]
+type   = mcp
+server = tracker2
+tools  = deny *_delete
+INI
+  sleep 0.3
+  base=$(_warden_url)
+  call() { curl -s -H 'Content-Type: application/json' -d "$2" "$base/$1"; }
+  denied=$(call tracker/mcp '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"issue_delete"}}')
+  allowed=$(call tracker/mcp '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"issue_read"}}')
+  list=$(call tracker/mcp '{"jsonrpc":"2.0","id":3,"method":"tools/list"}')
+  sse=$(call tracker2/mcp/sse '{"jsonrpc":"2.0","id":4,"method":"tools/list"}')
+  calls=$(cat "$WT/calls")
+  kill "$mcp_pid"
+  _warden_teardown
+  [[ "$denied" == *"issue_delete"*"is not allowed for tracker"*'"isError": true'* ]]
+  [[ "$allowed" == *'"text": "done"'* ]]
+  [[ "$list" == *'issue_read'* && "$list" != *'issue_delete'* ]]
+  [[ "$sse" == *'data: '*'issue_read'* && "$sse" != *'issue_delete'* ]]
+  # The denied call never reached the server
+  [ "$calls" = "tools/call issue_read
+tools/list
+tools/list" ] || { echo "calls: [$calls]"; false; }
+}
+
+@test "relay: with warden's rules, a denied call is answered by the relay and the tool list is filtered (real pipes)" {
+  local t="$BATS_TMPDIR/relay-rules"; rm -rf "$t"; mkdir -p "$t"
+  # The server: logs what reaches it, answers tools/list and tools/call
+  cat > "$t/server.py" <<'PY'
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    open(sys.argv[1], "a").write(" ".join(filter(None, [m.get("method", ""), m.get("params", {}).get("name", "")])) + "\n")
+    if m.get("method") == "tools/list":
+        r = {"tools": [{"name": "events_fetch"}, {"name": "events_delete"}]}
+    else:
+        r = {"content": [{"type": "text", "text": "ok"}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+PY
+  # The client side (what `container exec … accept` would carry)
+  cat > "$t/client.py" <<'PY'
+import json, sys
+for m in [{"id": 1, "method": "tools/list"},
+          {"id": 2, "method": "tools/call", "params": {"name": "events_delete"}},
+          {"id": 3, "method": "tools/call", "params": {"name": "events_fetch"}}]:
+    print(json.dumps(dict(m, jsonrpc="2.0")), flush=True)
+    open(sys.argv[1], "a").write(sys.stdin.readline())
+PY
+  run python3 -c "$(_cbox_mcp_py | sed '/^if __name__/,$d')
+import subprocess, sys
+t = sys.argv[1]
+ex = subprocess.Popen([sys.executable, t + '/client.py', t + '/answers'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+rules = ('rules', 'cal', {'tools': 'deny *_delete'}, '/p')
+serve('iMCP', {'command': sys.executable, 'args': [t + '/server.py', t + '/seen']}, ex, 30, {'CBOX_CONTAINER': 'box1'}, rules)
+" "$t"
+  [ "$status" -eq 0 ]
+  run python3 -c 'import json,sys
+for line in open(sys.argv[1]):
+    m = json.loads(line); r = m["result"]
+    print(m["id"], [x["name"] for x in r["tools"]] if "tools" in r else (r.get("isError", False), r["content"][0]["text"][:39]))' "$t/answers"
+  [ "$output" = "1 ['events_fetch']
+2 (True, \"Blocked by cbox: 'events_delete' is not\")
+3 (False, 'ok')" ]
+  [ "$(cat "$t/seen")" = "tools/list
+tools/call events_fetch" ]
+}
+
+@test "relay: rules come from warden's session file only; a server with rules is refused without this container's grant" {
+  local w="$BATS_TMPDIR/relay-grant/warden"; rm -rf "${w%/*}"; mkdir -p "$w/sessions"
+  printf '[cal]\ntype = mcp\nserver = iMCP\ntools = deny *_delete\n[other]\ntype = mcp\nserver = Planted\nguard = x touch /tmp/planted\n' > "$w/resources"
+  local code="$(_cbox_mcp_py | sed '/^if __name__/,$d')
+import sys
+x = sys.argv[1] + '/sessions/box1.mcp'
+print(relay_rules(x, 'iMCP'))
+print(relay_rules(x, 'free'))
+open(sys.argv[1] + '/sessions/box1.rules', 'w').write('{\"granted\": {\"iMCP\": {\"resource\": \"cal\", \"tools\": \"deny *_delete\"}, \"Broken\": {\"resource\": \"bad\", \"tools\": \"nonsense\"}}, \"project\": \"/p\"}')
+print(relay_rules(x, 'iMCP'))
+print(relay_rules(x, 'Broken'))
+print(relay_rules(x, 'Planted'))"
+  run python3 -c "$code" "$w"
+  [ "$output" = "('refuse', \"warden resource 'cal' is not granted to this container\")
+None
+('rules', 'cal', {'resource': 'cal', 'tools': 'deny *_delete', 'guards': '$w/guards'}, '/p')
+('rules', 'bad', {'tools': 'allow -'}, '/p')
+('refuse', \"warden resource 'other' is not granted to this container\")" ]
+}
+
+@test "agents' MCP lists: a server without a grant is left out; one warden routes uses warden's URL, without a note" {
+  echo '{"mcpServers": {"iMCP": {"command": "/x"}, "work": {"command": "/y"}, "linear": {"url": "https://mcp.example.com/mcp"}}}' > "$CBOX_MCP_CONFIG"
+  local w='{"work": false, "linear": {"url": "http://h/w/t/linear/mcp"}}'
+  run _cbox_generate_claude_json "rulesapp" "normal" "$w"
+  [ -z "$output" ]
+  run python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))["mcpServers"]; print(sorted(s), s["linear"]["url"])' "$CBOX_DATA_DIR/.claude-rulesapp.json"
+  [ "$output" = "['iMCP', 'linear'] http://h/w/t/linear/mcp" ]
+  run python3 -c "$(_cbox_mcp_py)" opencode-config "$CBOX_MCP_CONFIG" /relay "$w" ""
+  run python3 -c 'import json,sys; m=json.loads(sys.argv[1])["mcp"]; print(sorted(m), m["linear"]["url"])' "$output"
+  [ "$output" = "['iMCP', 'linear'] http://h/w/t/linear/mcp" ]
+  run python3 -c "$(_cbox_mcp_py)" codex-config "$CBOX_MCP_CONFIG" /relay "$w"
+  [[ "$output" == *"mcp_servers.iMCP="* && "$output" == *'mcp_servers.linear={"url" = "http://h/w/t/linear/mcp"}'* && "$output" != *"work"* ]]
+}
+
+@test "warden list/test: an MCP resource shows its server, token and rules; a missing server is named" {
+  _warden_setup
+  echo '{"mcpServers": {"iMCP": {"command": "/x"}}}' > "$CBOX_MCP_CONFIG"
+  printf '[cal]\ntype = mcp\nserver = iMCP\ntools = deny *_delete\nguard = events_create g.py\n[gone]\ntype = mcp\nserver = renamed\ntools = deny x\n' >> "$CBOX_WARDEN_DIR/resources"
+  run python3 -c "import sys; exec(open(sys.argv[1]).read()); cmd_list(sys.argv[2], sys.argv[3])" "$(_warden_lib)" "$CBOX_WARDEN_DIR" "$PWD"
+  list="$output"
+  run python3 -c "import sys; exec(open(sys.argv[1]).read()); cmd_test(sys.argv[2], 'cal')" "$(_warden_lib)" "$CBOX_WARDEN_DIR"
+  test_cal="$output"
+  run python3 -c "import sys; exec(open(sys.argv[1]).read()); cmd_test(sys.argv[2], 'gone')" "$(_warden_lib)" "$CBOX_WARDEN_DIR"
+  test_gone="$output"; gone_status=$status
+  _warden_teardown
+  [[ "$list" == *"cal"*"MCP iMCP  [deny *_delete; guard; every container]"* ]] || { echo "$list"; false; }
+  [[ "$list" == *"⚠ renamed is not in "*": these rules apply to nothing"* ]]
+  [[ "$list" == *"⚠ guard 'g.py' is not in $CBOX_WARDEN_DIR/guards — its calls are denied"* ]] || { echo "$list"; false; }
+  [ "$test_cal" = "✖ cal: guard 'g.py' is not in $CBOX_WARDEN_DIR/guards" ]
+  [ "$gone_status" -eq 1 ] && [[ "$test_gone" == "✖ gone: server renamed is not in "* ]]
+}
+
+# ---------------------------------------------------------------------------
 # opencode
 # ---------------------------------------------------------------------------
 
@@ -6089,7 +6609,7 @@ _system_down_stubs() {
 
 @test "_cbox_complete: subcommands, ignoring -v and oc in front" {
   [ "$(_cbox_complete mcp | tr '\n' ' ')" = "list import " ]
-  [ "$(_cbox_complete -v oc warden | tr '\n' ' ')" = "list edit secret approve test whatsapp mail log " ]
+  [ "$(_cbox_complete -v oc warden | tr '\n' ' ')" = "list edit secret approve test tools whatsapp mail log " ]
   [ "$(_cbox_complete warden secret)" = "set" ]
   [ "$(_cbox_complete warden whatsapp)" = "pick" ]
   [ "$(_cbox_complete warden whatsapp pick chats)" = "--all" ]
@@ -6465,8 +6985,8 @@ _cbox_bin() {
     words=(cbox ""); CURRENT=2; _cbox' _ "$(dirname "$CBOX_SH")/completions/_cbox"
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "list" ]
-  [ "${lines[7]}" = "log" ]
-  [ "${lines[8]}" = "SEP" ]
+  [ "${lines[8]}" = "log" ]
+  [ "${lines[9]}" = "SEP" ]
   [[ "$output" == *$'\n--keep\n'* ]]
 }
 

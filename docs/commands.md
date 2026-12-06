@@ -48,6 +48,7 @@
 | `cbox warden secret set <resource>` | Store a resource's secret in the macOS Keychain (Linux: keyring) |
 | `cbox warden approve` | Approve what this project's `.cbox` asks warden for |
 | `cbox warden test <resource>` | Check a resource from the host |
+| `cbox warden tools <resource>` | An MCP server's tools and their arguments, and what the rules do with each |
 | `cbox warden whatsapp pick <resource>` | Choose the WhatsApp chats Claude may read (read-only) |
 | `cbox warden mail [show <thread>\|-f]` | Read what agents sent each other; `resume <thread>` lets a paused thread go on (see [Agent mail](warden.md#agent-mail)) |
 | `cbox warden log` | Show recent broker requests |

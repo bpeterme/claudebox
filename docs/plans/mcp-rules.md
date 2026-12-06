@@ -1,6 +1,6 @@
 # Plan: MCP servers in mcp.json, their rules in warden
 
-Status: proposal, 2026-12-06. Nothing built.
+Status: sections 1–7 built on dev, 2026-12-06, not yet checked on the Mac. The old form's note shows in `cbox warden list` and the docs, not after each session. Section 7 replaced section 3's guard command with a file in the guards folder before release. Not built from section 7: "is not" in `require` (open question).
 
 ## Goals
 
@@ -36,7 +36,8 @@ A warden resource names its server; the name is the link:
 type     = mcp
 server   = iMCP                        # the server's name in mcp.json
 tools    = deny contacts_* reminders_delete*
-guard    = events_create|events_update|events_delete  python3 -I ~/bin/calendar-guard.py
+require  = events_create calendar=Work
+ask      = events_update events_delete
 ```
 
 `type = mcp` keeps its name and now means "warden's rules for an mcp.json server": a token, rules, or both. One server, at most one resource.
@@ -89,11 +90,36 @@ secret = cbox.warden.linear
 - `type = mcp` with `url` and no `server` (today's form) keeps working until 2027-02-28, with a note after the session: move the URL into `mcp.json` and add `server = <name>`. `cbox warden edit`'s template shows the new form.
 - Claude Code hooks that guard MCP tools keep working. Once the warden rules are checked on the Mac, remove the hook; while both exist, a call may be asked about twice.
 
+### 7. Rules without a script
+
+Most rules should not need a script. A guard script is one more thing to write, keep and put somewhere safe, so the common cases become plain rules. Nothing here knows a particular server: every MCP server receives the same thing, a tool name and a JSON object of arguments, and the rules look only at that.
+
+- **`require = <tools> <argument>=<pattern> …`**: the named tools may be called only with these argument values. Several lines are allowed (continuation lines, as elsewhere in the resources file).
+  - Patterns use `*` and `?`, as in `tools`. Text, numbers and true/false are compared as text.
+  - A list argument matches only if every item does.
+  - A missing argument does not match, so the call is denied (a server's default, like "the default calendar", is not known to warden).
+  - Nested arguments by dotted name: `options.calendar=Work`.
+  - A value with a `..` path segment never matches a pattern with `*`, so `path=/data/notes/*` cannot be left with `../`.
+  - Examples: `events_create calendar=Work`, `create_issue owner=my-org`, `write_file path=/data/notes/*`, `post_message channel=#bots`.
+- **`ask = <tools>`**: these calls always open the dialog on the Mac (section 3), without a script.
+- **Order:** `tools`, then `require`, then `guard`, then `ask`. The first denial ends the check; a call in `ask`, or one a guard answers with "ask", is asked about.
+- **What plain rules cannot do:** decide on the server's current data. A call that carries only an ID (an event, an issue, a file handle) says nothing about what the ID points to. Without a guard, such calls can be asked about or denied, not checked.
+
+**The guard folder.** When a script is needed, it lives in warden's own folder, `$CBOX_WARDEN_DIR/guards/`, which no container can see (as for the resources file). `guard = <tools> <file>` names a file there, nothing else:
+
+- No paths: a name with `/` or `~` is refused, with the folder to use, so no guard can run from a folder a container can write to. Nobody has to remember a convention; `cbox warden edit` and `cbox warden list` show the folder.
+- `.py` runs with `python3 -I`, `.sh` with `sh`; any other file runs directly and must be executable (`cbox warden test` says so if it is not).
+- Input, output, `CBOX_MCP_CONNECT` and fail-closed stay as in section 3.
+- The command form built in section 3 (`guard = <tools> <command>`) is replaced before release, so it needs no compat.
+
+**Which arguments a server takes.** `cbox warden tools <resource>` lists the server's tools with their arguments (name, type, required), from the schema every MCP server publishes, and marks what the resource's rules do with each tool: denied, required values, guard, ask. It starts a server on this Mac the way the relay does, and reaches a remote one through the broker with its token. Writing `require` should not mean guessing argument names.
+
 ## Tests
 
 - Unit: rule parsing; glob allow/deny; `tools/list` filtering; guard allow/deny/ask/fail/timeout; the dialog's timeout denies; a resource without its server warns; `cbox mcp` markers; the compat form.
 - Relay: a fake stdio server and client through `serve`, with a denied call answered by the relay and an allowed one passed unchanged.
 - Broker: the same over HTTP with a fake remote server.
+- Section 7: `require` with text, numbers, lists, nested names, a missing argument and a `..` path; `ask` without a guard; the order of the checks; a guard name with a path is refused; `.py`/`.sh`/executable guards; `cbox warden tools` against a fake stdio server and a fake remote one.
 - Mac: Claude, opencode and Codex each try a denied call and an asked call against a real Mac server.
 
 ## Open questions
@@ -101,3 +127,4 @@ secret = cbox.warden.linear
 - Should a guard see which agent made the call? The relay knows the container, not the agent; a session could pass it along.
 - Rules for warden's own servers (WhatsApp, mail) later, in the same format?
 - An "Always" answer in the dialog, as for egress, or once only?
+- Should `require` also offer "is not" (`calendar!=Private`), or is allow-only enough?

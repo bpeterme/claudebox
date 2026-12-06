@@ -41,11 +41,17 @@ relay, yet each server acts for the session that called it:
 | Needs macOS (apps, Keychain, local hardware) | `~/.config/claudebox/mcp.json` (host) |
 | Works on files or repositories (filesystem, git, …) | Inside the container: the project's `.mcp.json` or `claude mcp add` — a host server would see host paths, not `/Workspace` |
 | Remote (`https://…`) without a token | `mcp.json` (passed through as-is) or inside the container |
-| Remote with an API key or token | A warden resource with `type = mcp` (see [Credentials](warden.md)) — the token stays on the host |
+| Remote with an API key or token | `mcp.json` with the URL only, and its token in a warden resource with `type = mcp` (see [Credentials](warden.md)) — the token stays on the host |
 | WhatsApp chats | A warden resource with `type = whatsapp` (see [WhatsApp chats](warden.md#whatsapp-chats)) — only the chats you choose, per project |
 
-A remote entry in `mcp.json` is copied into the container as-is, `headers`
-included — anything in them is readable there, and cbox warns about it.
+**Rules.** Which tools a server offers, which calls need a check or your answer
+on the Mac, and which projects get it at all: that is warden's part, a
+`type = mcp` resource that names the server (see [MCP servers in Credentials](warden.md)).
+The rules hold for every agent and for anything else in the container.
+
+A remote entry in `mcp.json` without a warden resource is copied into the
+container as-is, `headers` included — anything in them is readable there, and
+cbox warns about it.
 URLs on the host's `localhost` are not supported and are skipped with a warning.
 Host MCP servers are not available in safe mode.
 

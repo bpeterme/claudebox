@@ -2,7 +2,7 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
-## Unreleased
+## 2026-12-07
 
 - **Team mail for every agent:** sessions of one project can now message each other by name (MCP server `cbox-team`), so a `/team` lead can hand tasks to Codex and opencode workers, not only to Claude, and hear back when they are done. Nothing to set up; normal mode only.
 

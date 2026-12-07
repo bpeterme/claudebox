@@ -2,6 +2,10 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## Unreleased
+
+- **`cbox codex` no longer promises work it can't keep:** Codex said "Any running work continues" when you left, but the container stops after your last session and its work with it. Codex now runs without its background server, so leaving stops the work in plain sight, and its 390 MB copy of itself in `~/.config/claudebox/.codex/packages` is no longer made (you can delete that folder).
+
 ## 2026-12-07
 
 - **Codex in safe mode:** Claude can ask Codex in safe containers too, and `cbox safe codex` starts it there, with the same login as in normal mode. Safe mode lets Codex reach only OpenAI; Codex loads no plugins there and leaves update checks to cbox. Run `cbox reset` in a safe project to get it.

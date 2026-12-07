@@ -5223,14 +5223,14 @@ window: " ]
 # A free port for the sign-in bridge tests
 _free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 
-@test "_cbox_enter: cbox codex starts Codex with its sandbox off, in both modes; safe mode without MCP servers" {
+@test "_cbox_enter: cbox codex starts Codex with its sandbox off and no background server, in both modes; safe mode without MCP servers" {
   EGRESS="" LOGIN="" CMD=codex CBOX_AGENT=codex _CBOX_AGENT_NAMED=1
   export TMPDIR="$BATS_TMPDIR/enter-codex-tmp"; mkdir -p "$TMPDIR"
   _CBOX_CODEX_LOGIN_PORT=$(_free_port)
   MODE=normal run _enter_safe
   [ "$status" -eq 0 ]
   run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
-  [[ "$output" == *"; codex --sandbox danger-full-access" ]]
+  [[ "$output" == *"; codex --no-daemon --sandbox danger-full-access" ]]
   grep -q '^listening' "$CBOX_DATA_DIR"/.codex-login-*.log   # the sign-in bridge ran
   ! ls "$CBOX_DATA_DIR"/.codex-login-*.pid 2>/dev/null       # and stopped after the session
   # Every session start runs each agent's before hook (login links).
@@ -5239,7 +5239,7 @@ _free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1"
   MODE=safe EGRESS=allowlist LOGIN=shared run _enter_safe
   [ "$status" -eq 0 ]
   run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
-  [[ "$output" == *"; codex --sandbox danger-full-access" && "$output" != *_cbox_cx* ]]
+  [[ "$output" == *"; codex --no-daemon --sandbox danger-full-access" && "$output" != *_cbox_cx* ]]
   [[ "$(cat "$BATS_TMPDIR/enter-before")" == "before "*" safe" ]]
 }
 

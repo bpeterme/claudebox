@@ -2,7 +2,7 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
-## Unreleased
+## 2026-12-07
 
 - **`cbox codex` no longer promises work it can't keep:** Codex said "Any running work continues" when you left, but the container stops after your last session and its work with it. Codex now runs without its background server, so leaving stops the work in plain sight, and its 390 MB copy of itself in `~/.config/claudebox/.codex/packages` is no longer made (you can delete that folder).
 

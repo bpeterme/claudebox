@@ -1091,7 +1091,8 @@ _cbox_awake_start() {
 }
 
 _cbox_awake_stop() {
-  [[ -n "${_CBOX_AWAKE_PID:-}" ]] && kill "$_CBOX_AWAKE_PID" 2>/dev/null
+  # Gone already: a failed kill must not end cbox under set -e.
+  [[ -n "${_CBOX_AWAKE_PID:-}" ]] && { kill "$_CBOX_AWAKE_PID" 2>/dev/null || true; }
   _CBOX_AWAKE_PID=""
   return 0
 }

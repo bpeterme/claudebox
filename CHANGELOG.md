@@ -5,6 +5,7 @@ What changed for you in each release. Newest first; releases are named by date.
 ## 2026-12-07
 
 - **Team mail for every agent:** sessions of one project can now message each other by name (MCP server `cbox-team`), so a `/team` lead can hand tasks to Codex and opencode workers, not only to Claude, and hear back when they are done. Nothing to set up; normal mode only.
+- **Containers stop again after you used Codex in them:** once the Codex sign-in helper had ended (at the latest when the Mac restarted), every later session of that container quit early when you left it, so the container kept running. If one is still running, `cbox stop` it.
 
 ## 2026-12-07
 

@@ -3009,6 +3009,18 @@ _cbox_agent_claude_start
   [ -z "$output" ]
 }
 
+@test "_cbox_codex_login_stop: a bridge that is gone already does not end cbox before its teardown" {
+  sleep 0 & dead=$!; wait "$dead" || true
+  echo "$dead" > "$CBOX_DATA_DIR/.codex-login-box.pid"
+  # Under set -e, as in cbox: the failed kill must not end the caller.
+  out=$( set -e; _cbox_codex_login_stop box; echo reached )
+  [ "$out" = reached ]
+  [ ! -e "$CBOX_DATA_DIR/.codex-login-box.pid" ]
+  # No file: nothing to do.
+  out=$( set -e; _cbox_codex_login_stop box; echo reached )
+  [ "$out" = reached ]
+}
+
 @test "_cbox_codex_login_link: auth.json becomes a link into login/, the newest plain login wins" {
   local shared="$BATS_TMPDIR/cx-shared" safe="$BATS_TMPDIR/cx-safe"
   rm -rf "$shared" "$safe"; mkdir -p "$shared" "$safe"
@@ -8797,6 +8809,12 @@ _awake_supply() {
   _awake_supply BAT0 Battery
   _awake_supply ucsi-source-psy-1 USB 1
   _cbox_on_ac
+}
+
+@test "_cbox_awake_stop: a caffeinate that is gone already does not end cbox before its teardown" {
+  sleep 0 & _CBOX_AWAKE_PID=$!; wait "$_CBOX_AWAKE_PID" || true
+  out=$( set -e; _cbox_awake_stop; echo "reached [$_CBOX_AWAKE_PID]" )
+  [ "$out" = "reached []" ]
 }
 
 @test "_cbox_awake_start: off unless CBOX_AWAKE is set" {

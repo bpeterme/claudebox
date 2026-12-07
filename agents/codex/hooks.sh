@@ -161,7 +161,9 @@ _cbox_codex_mcp() {
 _cbox_codex_login_stop() {
   local pidfile="$CBOX_DATA_DIR/.codex-login-$1.pid" pid
   pid=$(cat "$pidfile" 2>/dev/null) || return 0
-  [[ -n "$pid" ]] && kill "$pid" 2>/dev/null
+  # Gone already (it ends with the cbox that started it, or a restart of the
+  # Mac): a failed kill must not end cbox under set -e before its teardown.
+  [[ -n "$pid" ]] && { kill "$pid" 2>/dev/null || true; }
   rm -f "$pidfile"
   return 0
 }

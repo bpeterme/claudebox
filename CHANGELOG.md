@@ -2,6 +2,10 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## Unreleased
+
+- **Your instructions folder is now your library:** rename `~/.config/claudebox/instructions` to `~/.config/claudebox/library` (cbox reminds you) and run `cbox reset` in your projects. "Instructions" means many things to an agent; "check … in the library" means only this. Claude in a container now knows the library and where it is.
+
 ## 2026-12-07
 
 - **Your instructions, for every agent:** put instructions you want in many projects into `~/.config/claudebox/instructions/` (a link to your dotfiles works). Every normal container sees them read-only at the same path, so a project's `AGENTS.md` can name them for Claude, Codex and opencode alike. Safe sessions do not get them. Run `cbox reset` in a project to add them to its container.

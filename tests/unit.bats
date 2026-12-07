@@ -1927,6 +1927,9 @@ _docs_install_setup() {
   _cbox_docs_install box1
   [ "$(cat "$root/etc/claude-code/CLAUDE.md")" = "company rules" ]
   [ "$(cat "$root/usr/share/doc/claudebox/docs/modes.md")" = "# modes" ]
+  # Every user in the container can read the docs, not only root.
+  [[ "$(ls -ld "$root/usr/share/doc/claudebox")" == drwxr-xr-x* ]]
+  [[ "$(ls -ld "$root/usr/share/doc/claudebox/docs")" == drwxr-xr-x* ]]
   rm "$root/etc/claude-code/CLAUDE.md"; rm -f "$CBOX_DATA_DIR"/.docs-installed-*
   _cbox_docs_install box1
   grep -q "^<!-- cbox" "$root/etc/claude-code/CLAUDE.md"

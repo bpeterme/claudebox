@@ -9370,6 +9370,8 @@ _cbox_docs_install() {
   stamp="$CBOX_DATA_DIR/.docs-installed-$name"
   [[ "$(cat "$stamp" 2>/dev/null)" == "$sum" ]] && return 0
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/cbox-docs.XXXXXX") || return 0
+  # mktemp -d is 0700, and tar carries that mode over to the docs folder.
+  chmod 755 "$tmp"
   mkdir -p "$tmp/docs"
   command cp "$src/README.md" "$tmp/"
   [[ -f "$src/CHANGELOG.md" ]] && command cp "$src/CHANGELOG.md" "$tmp/"

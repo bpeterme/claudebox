@@ -1,6 +1,6 @@
 # Plan: more agents in claudebox (Codex, pi)
 
-Status: updated 2026-12-07. Phases 0–3 and 1b done, released (main 571f369) and checked on a Mac. Phase 7 (your library) released (main 302dd9e). Replanned 2026-12-07: workers in `/team` come first, with Claude and Codex (phase 4); pi (phase 5) only if those runs show a need for it. Phase 6 needs its own plan.
+Status: updated 2026-12-07. Phases 0–3 and 1b done, released (main 571f369) and checked on a Mac. Phase 7 (your library) released (main 302dd9e). Replanned 2026-12-07: workers in `/team` come first, with Claude, Codex and opencode (phase 4); pi (phase 5) only if those runs show a need for it. Phase 6 needs its own plan.
 
 ## Goals
 
@@ -121,7 +121,11 @@ Agents you start yourself run without their own sandbox, as Claude Code does tod
 
 - The `worker` command takes an agent name; the lead picks one per task.
 - Codex as a reviewer needs no worker: stage 1 covers it. Workers are for agents you want to watch in a pane.
-- First workers: Claude and Codex. Both have MCP, so both can report "done" through warden mail; for Codex this is still to check (it gets warden's MCP servers, but no `mail` capability is declared yet).
+- First workers: Claude, Codex and opencode. All three have MCP and get the Mac's MCP relay, which runs warden mail, so all can report "done" to the lead; for Codex and opencode this is still to check (no `mail` capability is declared yet).
+- Only Claude is woken by incoming mail (cbox's mail hooks). Workers don't need that: the lead hands over the task when it opens the pane, and only the lead waits for mail.
+- Still to check per agent: how it takes its first task at start (Codex: the prompt as an argument; opencode: possibly `--prompt`).
+- opencode gives workers OpenRouter's and other providers' models through warden: the use pi was meant for.
+- Workers can only be agents the user's image has (opencode and Codex come from it, not from claudebox's image).
 - "Done" signal: warden mail for agents with `mail`. Agents without MCP (pi) need another signal; that waits until such an agent joins (phase 5).
 
 ### 6. Your library: instructions for every agent
@@ -152,7 +156,7 @@ Later, not in phase 7:
 | 1b | Codex in safe mode | done | Allowlist hosts (also for Claude's helper), login shared through a link into `login/`, analytics off; `cbox safe codex` |
 | 2 | Module refactor: claude, opencode and codex in `agents/` | done | Core asks agent.conf and hooks, never an agent's name; one rule for a missing agent: stop with the fix |
 | 3 | `cbox codex` | done | Codex as its own agent (normal mode, sandbox off), on phase 1's detection and login; browser sign-in through a host bridge on `127.0.0.1:1455`; the Mac's and warden's MCP servers |
-| 4 | Workers in `/team` (claudebox + cmux-safe-mcp) | about 3 h, plus 15 min to check Codex's mail | Lead starts Claude and Codex workers in panes; both report "done" through warden mail |
+| 4 | Workers in `/team` (claudebox + cmux-safe-mcp) | about 3 h, plus 30 min to check Codex's and opencode's mail and start prompt | Lead starts Claude, Codex and opencode workers in panes; all report "done" through warden mail |
 | 5 | pi, basic support (optional) | about 2 h | `cbox pi`, OpenRouter, normal mode only; build only if phase 4's runs show a need for a third model |
 | 6 | Lead switching | own plan | — |
 | 7 | Your library: instructions for every agent | done | `~/.config/claudebox/library/` read-only in normal containers, same path as on the Mac; docs (commands, configuration), tests |
@@ -190,9 +194,9 @@ Still to check: pi in safe mode (hosts for the allowlist). Codex: see section 6 
 ## Open decisions
 
 1. **pi's "done" signal:** watch the pane (leaning) or a small `cbox-mail` command. Decide in phase 5, if it is built.
-7. **Decided (2026-12-07): workers before pi.** Phase 4 builds `/team` workers with Claude and Codex, which both have MCP and can mail, so the pane-watch question waits. pi became optional: it moves fast (its package was renamed once), has no MCP, runs in normal mode only, and reaches warden through a `models.json` override that can break without an error. It is built only if the worker runs show a need for it.
+7. **Decided (2026-12-07): workers before pi.** Phase 4 builds `/team` workers with Claude, Codex and opencode, which all have MCP and can mail, so the pane-watch question waits. pi became optional: it moves fast (its package was renamed once), has no MCP, runs in normal mode only, and reaches warden through a `models.json` override that can break without an error. It is built only if the worker runs show a need for it; opencode through warden already covers cheaper, different models.
 2. **Decided (2026-12-06):** every agent except Claude Code comes from the user's own image, not claudebox's (opencode moved out); no settings per agent. `dockerfile.example` lists them commented out.
 3. **Decided (2026-12-06): `cbox codex` gets the MCP servers too.** Codex's `~/.codex/config.toml` is shared by all normal containers, so cbox passes each session's servers (the Mac's relay and warden's) as `-c mcp_servers.<name>={…}` on Codex's command line instead.
 6. **Decided (2026-12-06): one rule for every agent, no fallback.** An agent that is missing from the container, not allowed in the mode, or unknown stops the start with how to fix it, whether named at the start (`cbox oc`) or set as `CBOX_AGENT`. `cbox claude` starts Claude Code by name.
-4. **Warden in safe mode:** safe containers start no warden, so agents that reach their model through warden run in normal mode only. Reaching warden through the tunnel, like the egress proxy, would change that but widens what safe mode can reach. Decide when phase 4 starts (it matters for Codex workers with an API key through warden; a ChatGPT login doesn't need warden).
+4. **Warden in safe mode:** safe containers start no warden, so agents that reach their model through warden run in normal mode only. Reaching warden through the tunnel, like the egress proxy, would change that but widens what safe mode can reach. Decide when phase 4 starts (it matters for opencode workers and Codex workers with an API key, which reach their model through warden; a ChatGPT login doesn't need warden).
 5. **Decided (2026-12-06):** Codex stays read-only in stage 1; Claude applies its suggestions. Write tasks (`workspace-write`) can be reconsidered once stage 1 is in use.

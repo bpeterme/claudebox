@@ -25,7 +25,16 @@ git-config format, like `.cbox`:
 	home         = .config/opencode:config  # its folders, see below (one line each)
 	home         = .local/share/opencode:data
 	mac          = ~/.config/opencode     # its folders on the Mac (one line each)
+	resume-id    = -s                     # cbox oc resume <id> → opencode -s <id>
+	resume-last  = -c                     # cbox oc resume --last → opencode -c
+	resume-hint  = /sessions in opencode  # where to pick when it has no list at start
 ```
+
+`cbox <agent> resume [<id>|--last]` is the same for every agent; these keys
+translate it. `resume` holds the agent's words for a list to pick from (Codex:
+`resume`, Claude Code: `--resume`), `resume-id` the words before a session's
+id (default: `resume`'s). An agent without any of them gets an error that
+names `cbox <agent> -- …` for its own words.
 
 `home` is a path in the container's home folder that survives `cbox reset`:
 cbox keeps it in `~/.config/claudebox/.<agent>` on the computer, or in the

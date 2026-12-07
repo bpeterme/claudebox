@@ -75,6 +75,8 @@ EOF
         printf '  %-29s%s\n' "cbox $(_cbox_agent_start_word "$_a")" "$(_cbox_agent_conf "$_a" title) instead of Claude Code"
       done
       cat <<'EOF'
+  cbox resume                  continue a session: pick one (or <id>, --last)
+  cbox <agent> <words>         passes the words on: cbox claude --model <name>
   cbox safe shell              example: a zsh shell in a safe container
 
 Options for a start
@@ -7401,11 +7403,13 @@ _CBOX_CLAUDE_CONF='agent.title=Claude Code
 agent.command=claude
 agent.package=@anthropic-ai/claude-code
 agent.capabilities=mcp mail voice account
+agent.resume=--resume
+agent.resume-last=--continue
 agent.builtin=true
 agent.mac=~/.claude'
 
 # Words an agent folder may not take: cbox's commands and start words.
-_CBOX_AGENT_RESERVED=" claude safe shell keepalive list stop reset prune rebuild update doctor mcp warden account version help cdot flux "
+_CBOX_AGENT_RESERVED=" claude safe shell keepalive resume list stop reset prune rebuild update doctor mcp warden account version help cdot flux "
 
 # The agents' names, claude first; a folder with a reserved or odd name is
 # left out with a warning.
@@ -7454,6 +7458,42 @@ _cbox_agent_conf_all() {
     [[ "$line" == "agent.$2="* ]] && echo "${line#*=}"
   done <<<"${!var}"
   return 0
+}
+
+# cbox [<agent>] resume [<id>|--last] [words…]: one way for every agent to
+# continue a session, translated with its agent.conf: resume (the agent's
+# words for a list to pick from), resume-id (before a session's id; default:
+# resume's), resume-last (the most recent session), resume-hint (where to pick
+# one when it has no list at start). Sets _CBOX_AGENT_ARGS; $1 is the agent,
+# the rest are the words after resume.
+_cbox_agent_resume_args() {
+  local a="$1" title word w hint pre=()
+  shift
+  title=$(_cbox_agent_conf "$a" title || echo "$a")
+  word=$(_cbox_agent_start_word "$a")
+  if ! _cbox_agent_conf "$a" resume >/dev/null && ! _cbox_agent_conf "$a" resume-id >/dev/null &&
+     ! _cbox_agent_conf "$a" resume-last >/dev/null; then
+    echo "✘ cbox does not know how $title continues a session. Give it its own words after --: cbox $word -- …" >&2
+    return 1
+  fi
+  if [[ "${1:-}" == "--last" ]]; then
+    shift
+    w=$(_cbox_agent_conf "$a" resume-last) || {
+      echo "✘ $title cannot continue its last session from the start. Pick one: cbox $word resume" >&2; return 1; }
+  elif [[ -n "${1:-}" && "$1" != -* ]]; then
+    w=$(_cbox_agent_conf "$a" resume-id || _cbox_agent_conf "$a" resume) || {
+      echo "✘ $title cannot open a session by its id from the start. Pick one: cbox $word resume" >&2; return 1; }
+    read -ra pre <<<"$w"
+    pre+=("$1"); shift; w=""
+  else
+    w=$(_cbox_agent_conf "$a" resume) || {
+      hint=$(_cbox_agent_conf "$a" resume-hint || true)
+      echo "✘ $title has no list of sessions to pick from at its start${hint:+; pick one there: $hint}." >&2
+      [[ -n "$(_cbox_agent_conf "$a" resume-last)" ]] && echo "   The last one: cbox $word resume --last" >&2
+      return 1; }
+  fi
+  [[ -z "$w" ]] || read -ra pre <<<"$w"
+  _CBOX_AGENT_ARGS=(${pre[@]+"${pre[@]}"} "$@")
 }
 
 # Agent $1's own folders, as <folder on this computer>:<path in the container>.
@@ -8296,7 +8336,27 @@ _cbox_config_mounts() {
       echo "$real/$n:/home/claude/.config/$n:ro"
     fi
   done < <(_cbox_shared_config_names)
+  _cbox_instructions_mount
   return 0
+}
+
+# Your instructions for every agent and project: ~/.config/claudebox/
+# instructions (a folder, or a link to one), read-only at the same path in the
+# container, so a project's AGENTS.md can name ~/.config/claudebox/instructions/
+# <file> for both sides. Normal mode only (_cbox_config_mounts): safe sessions
+# get none of your instructions. Missing or empty: nothing.
+_cbox_instructions_mount() {
+  local dir="$_CBOX_CONFIG_DIR/instructions" target
+  [[ -d "$dir" ]] || return 0
+  target=$(_cbox_resolve_path "$dir")
+  [[ -n "$(ls -A "$target" 2>/dev/null)" ]] || return 0
+  if _cbox_holds_host_config "$target"; then
+    echo "⚠  $(_cbox_shown "$dir") points to $(_cbox_shown "$target"), which holds config that runs on this Mac — not mounted." >&2
+    return 0
+  fi
+  # The mount point, created here so the runtime does not create it as root.
+  mkdir -p "$CBOX_HOST_CONFIG_DIR/claudebox/instructions"
+  echo "$target:/home/claude/.config/claudebox/instructions:ro"
 }
 
 # ---------------------------------------------------------
@@ -9951,6 +10011,10 @@ _cbox_enter() {
   fi
 
   _cbox_agent_hook "$agent_bin" start "$name" "$mode" "$command"
+  # Words after the agent's name on cbox's line, last: cbox codex resume <id>.
+  if [[ "$command" == "$agent_bin" && -n "${_CBOX_AGENT_ARGS[*]:-}" ]]; then
+    _run+=$(printf ' %q' "${_CBOX_AGENT_ARGS[@]}")
+  fi
 
   if (( _tunnel )); then
     _cbox_tunnel_start "$name" "$_egress"
@@ -10166,6 +10230,14 @@ _cbox_doctor_inline() {
   else
     echo "ℹ image additions: none ($(_cbox_shown "$_CBOX_CONFIG_DIR/image/dockerfile"), see dockerfile.example)"
   fi
+  # Your instructions (_cbox_instructions_mount): shown, so they are found.
+  local _instr="$_CBOX_CONFIG_DIR/instructions" _n
+  _n=$(find -L "$_instr" -mindepth 1 -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')
+  if (( _n > 0 )); then
+    echo "ℹ your instructions for every agent: $(_cbox_shown "$_instr") ($_n file$( (( _n == 1 )) || echo s), read-only, normal mode)"
+  else
+    echo "ℹ your instructions for every agent: none ($(_cbox_shown "$_instr"), see docs/configuration.md)"
+  fi
   echo "ℹ data and logs (CBOX_DATA_DIR): $(_cbox_shown "$CBOX_DATA_DIR")"
 
   # Nothing prunes this cache automatically: unlike an image layer it survives
@@ -10283,8 +10355,11 @@ cbox() {
   # A session start combines the words safe, shell and oc with the start
   # options, in any order: cbox safe shell, cbox shell --keep safe. oc (and
   # the options) may also come before another command: cbox oc update.
-  # keepalive is the old word for --keep and still works.
-  local _safe="" _shell="" _keep="" _start=""
+  # keepalive is the old word for --keep and still works. After an agent's
+  # name, the first word that is not cbox's (or everything after --) and the
+  # rest go to the agent: cbox codex exec …, cbox claude --model …. resume is
+  # cbox's, the same for every agent (_cbox_agent_resume_args).
+  local _safe="" _shell="" _keep="" _start="" _CBOX_AGENT_ARGS=()
   while (( $# )); do
     case "$1" in
       -v|--verbose) local CBOX_VERBOSE=1 ;;
@@ -10310,11 +10385,28 @@ cbox() {
       -h|--help) _cbox_help; return 0 ;;
       safe) _safe=1 _start=1 ;;
       shell) _shell=1 _start=1 ;;
-      -*) echo "✘ Unknown option: $1  (see cbox help)" >&2; return 1 ;;
+      --)
+        if [[ -z "${_CBOX_AGENT_NAMED:-}" ]]; then
+          echo "✘ -- passes the words after it to an agent; name it first: cbox codex -- …" >&2
+          return 1
+        fi
+        shift; _CBOX_AGENT_ARGS=("$@"); set --; break ;;
+      -*)
+        if [[ -n "${_CBOX_AGENT_NAMED:-}" ]]; then
+          _CBOX_AGENT_ARGS=("$@"); set --; break
+        fi
+        echo "✘ Unknown option: $1  (see cbox help)" >&2; return 1 ;;
       *)
         # An agent's name or alias (agents/): cbox oc, cbox codex.
         local _agent
-        if _agent=$(_cbox_agent_word "$1"); then
+        if [[ "$1" == "resume" ]]; then
+          shift
+          _cbox_agent_resume_args "$(_cbox_agent_bin)" "$@" || return 1
+          set --; break
+        elif [[ -n "${_CBOX_AGENT_NAMED:-}" && "$_CBOX_AGENT_RESERVED" != *" $1 "* ]]; then
+          # Not a word of cbox's: it and the rest are the agent's.
+          _CBOX_AGENT_ARGS=("$@"); set --; break
+        elif _agent=$(_cbox_agent_word "$1"); then
           local CBOX_AGENT="$_agent" _CBOX_AGENT_NAMED=1
         elif [[ -n "$_start" ]]; then
           echo "✘ Unknown word '$1'. A session start combines: safe, shell, $(_cbox_agent_start_words)  (see cbox help)" >&2
@@ -10465,6 +10557,10 @@ cbox() {
       [[ -n "$_shell" ]] && _mode=existing
       [[ -n "$_safe" ]] && _mode=safe
       _run=$(_cbox_agent_bin)
+      if [[ -n "$_shell" && -n "${_CBOX_AGENT_ARGS[*]:-}" ]]; then
+        echo "✘ cbox shell starts zsh, not $(_cbox_agent_conf "$_run" title): leave out shell to pass '${_CBOX_AGENT_ARGS[*]}' on." >&2
+        return 1
+      fi
       [[ -n "$_shell" ]] && _run=zsh
       _cbox_busy_begin "starting container..."
       _cbox_ensure "$name" "$_mode" || return 1
@@ -10567,12 +10663,16 @@ _cbox_complete() {
   done
   [[ " $used " == *" agent "* ]] && agents=()
   if (( $# > 0 && only_start )); then
-    for w in safe shell ${agents[@]+"${agents[@]}"} --keep; do [[ " $* $used " == *" $w "* ]] || echo "$w"; done
+    for w in safe shell resume ${agents[@]+"${agents[@]}"} --keep; do
+      # resume needs the agent, so not with shell.
+      [[ "$w" == resume && " $* " == *" shell "* ]] && continue
+      [[ " $* $used " == *" $w "* ]] || echo "$w"
+    done
     return 0
   fi
   case "$*" in
     "")
-      printf '%s\n' -v --verbose --awake --no-awake --account --keep safe shell ${words[@]+"${words[@]}"} list stop reset \
+      printf '%s\n' -v --verbose --awake --no-awake --account --keep safe shell resume ${words[@]+"${words[@]}"} list stop reset \
         prune rebuild update doctor mcp warden account version help
       ;;
     help)                           printf '%s\n' warden account mcp ;;

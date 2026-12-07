@@ -2502,7 +2502,7 @@ _cbox_agent_claude_start
   printf '[agent]\n\ttitle = pi\n\tcommand = pi\n\tstart = pi --offline\n\tpackage = @x/pi\n\tcapabilities = mcp\n' > "$AGENTS/pi/agent.conf"
   echo "pi" > "$(_cbox_agents_file)"
   [[ "$(_cbox_help)" == *"  cbox pi                      pi instead of Claude Code"* ]]
-  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell pi --keep " ]
+  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell resume pi --keep " ]
   [ "$(_cbox_agent_conf pi start)" = "pi --offline" ]
   _cbox_agent_can pi mcp
   ! _cbox_agent_can pi voice
@@ -5223,14 +5223,14 @@ window: " ]
 # A free port for the sign-in bridge tests
 _free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 
-@test "_cbox_enter: cbox codex starts Codex with its sandbox off, in both modes; safe mode without MCP servers" {
+@test "_cbox_enter: cbox codex starts Codex with its sandbox off and no background server, in both modes; safe mode without MCP servers" {
   EGRESS="" LOGIN="" CMD=codex CBOX_AGENT=codex _CBOX_AGENT_NAMED=1
   export TMPDIR="$BATS_TMPDIR/enter-codex-tmp"; mkdir -p "$TMPDIR"
   _CBOX_CODEX_LOGIN_PORT=$(_free_port)
   MODE=normal run _enter_safe
   [ "$status" -eq 0 ]
   run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
-  [[ "$output" == *"; codex --sandbox danger-full-access" ]]
+  [[ "$output" == *"; codex --no-daemon --sandbox danger-full-access" ]]
   grep -q '^listening' "$CBOX_DATA_DIR"/.codex-login-*.log   # the sign-in bridge ran
   ! ls "$CBOX_DATA_DIR"/.codex-login-*.pid 2>/dev/null       # and stopped after the session
   # Every session start runs each agent's before hook (login links).
@@ -5239,8 +5239,27 @@ _free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1"
   MODE=safe EGRESS=allowlist LOGIN=shared run _enter_safe
   [ "$status" -eq 0 ]
   run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
-  [[ "$output" == *"; codex --sandbox danger-full-access" && "$output" != *_cbox_cx* ]]
+  [[ "$output" == *"; codex --no-daemon --sandbox danger-full-access" && "$output" != *_cbox_cx* ]]
   [[ "$(cat "$BATS_TMPDIR/enter-before")" == "before "*" safe" ]]
+}
+
+@test "_cbox_enter: words for the agent come last, each one argument (real zsh); a shell gets none" {
+  command -v zsh >/dev/null || skip "zsh missing"
+  EGRESS="" LOGIN="" CMD=codex CBOX_AGENT=codex _CBOX_AGENT_NAMED=1
+  export TMPDIR="$BATS_TMPDIR/enter-args-tmp"; mkdir -p "$TMPDIR"
+  _CBOX_CODEX_LOGIN_PORT=$(_free_port)
+  local _CBOX_AGENT_ARGS=(resume "a b" '$HOME;x')
+  MODE=normal run _enter_safe
+  [ "$status" -eq 0 ]
+  local line; line=$(grep 'zsh -ic' "$BATS_TMPDIR/enter-egress")
+  [[ "$line" == *"; codex --no-daemon --sandbox danger-full-access"*" resume a\\ b "* ]]
+  local bin="$BATS_TMPDIR/args-bin"; rm -rf "$bin"; mkdir -p "$bin"
+  printf '#!/bin/sh\nfor a; do echo "[$a]"; done\n' > "$bin/codex"; chmod +x "$bin/codex"
+  run env PATH="$bin:$PATH" zsh -fc "codex$(printf ' %q' "${_CBOX_AGENT_ARGS[@]}")"
+  [ "$output" = $'[resume]\n[a b]\n[$HOME;x]' ]
+  CMD=zsh MODE=normal run _enter_safe
+  run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
+  [[ "$output" != *"resume"* ]]
 }
 
 @test "_cbox_agent_codex_start: the browser's sign-in callback on the Mac reaches Codex in the container" {
@@ -6723,6 +6742,76 @@ _start_fakes() {
   [[ "$output" == "cbox "* ]]
 }
 
+@test "cbox start: words after an agent's name go to the agent; cbox's own words and commands stay cbox's" {
+  _start_fakes
+  _cbox_enter() { echo "enter $2 agent=${CBOX_AGENT:-claude} args=$(printf '[%s]' ${_CBOX_AGENT_ARGS[@]+"${_CBOX_AGENT_ARGS[@]}"})"; }
+  run cbox codex resume 01a2
+  [ "$output" = $'ensure normal\nenter codex agent=codex args=[resume][01a2]' ]
+  # cbox's words before the agent's, in any order; after the first agent word, all is the agent's.
+  run cbox codex safe -v resume --last safe
+  [ "$output" = $'ensure safe\nenter codex agent=codex args=[resume][--last][safe]' ]
+  run cbox claude --resume "a b"
+  [ "$output" = $'ensure normal\nenter claude agent=claude args=[--resume][a b]' ]
+  run cbox codex -- -v
+  [ "$output" = $'ensure normal\nenter codex agent=codex args=[-v]' ]
+  run cbox codex
+  [ "$output" = $'ensure normal\nenter codex agent=codex args=[]' ]
+  # A cbox command after an agent's name stays cbox's.
+  run cbox codex version
+  [[ "$output" == "cbox "* ]]
+  # Without an agent's name: no words to pass on.
+  run cbox -- resume
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ -- passes the words after it to an agent; name it first: cbox codex -- …" ]
+  run cbox shell codex resume 01a2
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ cbox shell starts zsh, not Codex: leave out shell to pass 'resume 01a2' on." ]
+}
+
+@test "cbox resume: the same words for every agent, translated with its agent.conf" {
+  _start_fakes
+  _cbox_enter() { echo "$2 $(printf '[%s]' ${_CBOX_AGENT_ARGS[@]+"${_CBOX_AGENT_ARGS[@]}"})"; }
+  _cbox_ensure() { :; }
+  run cbox codex resume
+  [ "$output" = "codex [resume]" ]
+  run cbox codex resume 01a2 "go on"
+  [ "$output" = "codex [resume][01a2][go on]" ]
+  run cbox codex resume --last
+  [ "$output" = "codex [resume][--last]" ]
+  run cbox claude resume
+  [ "$output" = "claude [--resume]" ]
+  run cbox claude resume 9f1e
+  [ "$output" = "claude [--resume][9f1e]" ]
+  run cbox claude resume --last
+  [ "$output" = "claude [--continue]" ]
+  run cbox oc resume ses_1
+  [ "$output" = "opencode [-s][ses_1]" ]
+  run cbox oc resume --last
+  [ "$output" = "opencode [-c]" ]
+  # Without an agent's name: the session's agent (Claude Code, or CBOX_AGENT).
+  run cbox safe resume --last
+  [ "$output" = "claude [--continue]" ]
+  CBOX_AGENT=codex run cbox resume
+  [ "$output" = "codex [resume]" ]
+  # The agent's own words still pass after --.
+  run cbox claude -- resume
+  [ "$output" = "claude [resume]" ]
+}
+
+@test "cbox resume: an agent without a list at its start, or without resume keys, says what works" {
+  _start_fakes
+  run cbox oc resume
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ opencode has no list of sessions to pick from at its start; pick one there: /sessions in opencode."$'\n'"   The last one: cbox oc resume --last" ]
+  _CBOX_AGENT_CONF_pi=$'agent.title=pi\nagent.command=pi'
+  run _cbox_agent_resume_args pi
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ cbox does not know how pi continues a session. Give it its own words after --: cbox pi -- …" ]
+  _CBOX_AGENT_CONF_pi=$'agent.title=pi\nagent.resume-last=-c'
+  run _cbox_agent_resume_args pi 1234
+  [ "$output" = "✘ pi cannot open a session by its id from the start. Pick one: cbox pi resume" ]
+}
+
 @test "_cbox_config_mounts: refusal names the configured cbox.env and Claude folder" {
   CLAUDE_CONFIG_DIR="$BATS_TMPDIR/host-claude"
   CBOX_CLAUDE_DIR="$CLAUDE_CONFIG_DIR"
@@ -6734,12 +6823,59 @@ _start_fakes() {
   [[ "$output" != *"~/.claude"* ]]
 }
 
+@test "_cbox_config_mounts: your instructions read-only at the same path; a link is followed; missing or empty: none" {
+  local dir="$_CBOX_CONFIG_DIR/instructions" dots="$BATS_TMPDIR/instr-dots"
+  rm -rf "$dir" "$dots" "$CBOX_HOST_CONFIG_DIR/claudebox"
+  run _cbox_config_mounts
+  [[ "$output" != *instructions* ]]
+  mkdir -p "$dir"
+  run _cbox_config_mounts
+  [[ "$output" != *instructions* ]]
+  echo "rule" > "$dir/flux.md"
+  run _cbox_config_mounts
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'\n'"$(_cbox_resolve_path "$dir"):/home/claude/.config/claudebox/instructions:ro"* ]]
+  # After the container's ~/.config, with its mount point made beforehand.
+  [[ "$output" == "$CBOX_HOST_CONFIG_DIR:/home/claude/.config"$'\n'* ]]
+  [ -d "$CBOX_HOST_CONFIG_DIR/claudebox/instructions" ]
+  # The folder as a link into a dotfiles repo: its target goes in.
+  rm -rf "$dir"; mkdir -p "$dots"; echo "rule" > "$dots/flux.md"; ln -s "$dots" "$dir"
+  run _cbox_config_mounts
+  [[ "$output" == *"$(_cbox_resolve_path "$dots"):/home/claude/.config/claudebox/instructions:ro"* ]]
+  # Never a folder holding config that runs on this Mac.
+  rm "$dir"; ln -s "$_CBOX_CONFIG_DIR" "$dir"
+  run _cbox_config_mounts
+  [[ "$output" == *"which holds config that runs on this Mac — not mounted."* && "$output" != *":/home/claude/.config/claudebox/instructions"* ]]
+  rm -f "$dir"; rm -rf "$dots"
+}
+
+@test "_cbox_create: safe containers get none of your instructions" {
+  local capture="$BATS_TMPDIR/create-instr" dir="$_CBOX_CONFIG_DIR/instructions"
+  rm -rf "$dir" "$capture"; mkdir -p "$dir"; echo "rule" > "$dir/flux.md"
+  cd "$BATS_TMPDIR"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+  _cbox_create "cbox-unit-instr" "safe"
+  ! grep -q 'claudebox/instructions' "$capture"
+  rm -f "$capture"
+  _cbox_create "cbox-unit-instr" "normal"
+  grep -q ':/home/claude/.config/claudebox/instructions:ro$' "$capture"
+  rm -rf "$dir" "$capture"
+}
+
 @test "doctor: names the settings file, MCP config and data folder in use" {
   CBOX_MCP_CONFIG=/opt/cbox/servers.json
   _cbox_rt_image_list() { :; }
   run _cbox_doctor_inline
   [[ "$output" == *"host MCP servers: /opt/cbox/servers.json"* ]]
   [[ "$output" == *"data and logs (CBOX_DATA_DIR): $CBOX_DATA_DIR"* ]]
+  local dir="$_CBOX_CONFIG_DIR/instructions"; rm -rf "$dir"
+  run _cbox_doctor_inline
+  [[ "$output" == *"ℹ your instructions for every agent: none (~/.config/claudebox/instructions, see docs/configuration.md)"* ]]
+  mkdir -p "$dir"; echo a > "$dir/a.md"; echo b > "$dir/b.md"
+  run _cbox_doctor_inline
+  [[ "$output" == *"ℹ your instructions for every agent: ~/.config/claudebox/instructions (2 files, read-only, normal mode)"* ]]
+  rm -rf "$dir"
 }
 
 # ---------------------------------------------------------------------------
@@ -6835,9 +6971,9 @@ _system_down_stubs() {
 }
 
 @test "_cbox_complete: after start words, the ones not used yet" {
-  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell --keep " ]
+  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell resume --keep " ]
   echo "opencode" > "$(_cbox_agents_file)"
-  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell oc --keep " ]
+  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell resume oc --keep " ]
   [ "$(_cbox_complete oc shell | tr '\n' ' ')" = "safe --keep " ]
   [ "$(_cbox_complete --keep safe shell | tr '\n' ' ')" = "oc " ]
 }

@@ -1,6 +1,6 @@
 # Plan: more agents in claudebox (Codex, pi)
 
-Status: updated 2026-12-06. Phases 0–3 done, released (main 6e5560b) and checked on a Mac. Phase 1b built on dev, not yet checked on a Mac. Next: 4 (pi), 5 (workers in `/team`); 6 needs its own plan.
+Status: updated 2026-12-07. Phases 0–3 and 1b done, released (main 571f369) and checked on a Mac. Phase 7 (your instructions) built on dev, not yet checked on a Mac. Next: 4 (pi), 5 (workers in `/team`); 6 needs its own plan.
 
 ## Goals
 
@@ -115,7 +115,7 @@ One pattern for every agent: `cbox [<agent>] [safe|shell|…]`.
 
 ### 4. The container is the sandbox
 
-Agents you start yourself run without their own sandbox, as Claude Code does today (its sandbox is off): Codex gets `--sandbox danger-full-access`. When an agent asks before acting (Claude's permissions, Codex's `--ask-for-approval`) stays the user's choice. Codex as Claude's tool is the exception (stage 1, section 2).
+Agents you start yourself run without their own sandbox, as Claude Code does today (its sandbox is off): Codex gets `--sandbox danger-full-access`, and `--no-daemon`: its shared background server would outlive the session, but the container stops after the last one. When an agent asks before acting (Claude's permissions, Codex's `--ask-for-approval`) stays the user's choice. Codex as Claude's tool is the exception (stage 1, section 2).
 
 ### 5. Workers in `/team`
 
@@ -123,18 +123,37 @@ Agents you start yourself run without their own sandbox, as Claude Code does tod
 - Codex as a reviewer needs no worker: stage 1 covers it. Workers are for agents you want to watch in a pane, and for pi.
 - "Done" signal: warden mail for agents with `mail`; the lead watches the pane for others (pi).
 
+### 6. Your instructions, for every agent
+
+Instructions you want in every project, whichever agent works there, kept once instead of in each agent's own global file (`CLAUDE.md`, Codex's and opencode's `AGENTS.md`).
+
+- **The folder:** `~/.config/claudebox/instructions/`, defined by cbox and documented. It may itself be a link (e.g. into a dotfiles repo); cbox resolves it. Files in it should be real files: links inside it to other places are not followed.
+- **Same path on both sides:** cbox mounts it at `~/.config/claudebox/instructions/` in the container, so `~/.config/claudebox/instructions/<name>.md` means the same file in a container and on the Mac (with the default `XDG_CONFIG_HOME`).
+- **Read-only, always:** no container can change instructions the Mac's agents follow too.
+- **Normal mode only:** safe sessions do not get it (one general rule, no per-project switch). A project that points to a file there finds nothing in safe mode; Claude's `@` import then loads nothing.
+- **Opt-in per project:** a project's `AGENTS.md` names the files it wants ("Read and follow `~/.config/claudebox/instructions/<name>.md`"); `CLAUDE.md` holds `@AGENTS.md`, so Claude imports them, other agents read them.
+- **Applies to newly created containers** (`cbox reset`), like every mount. An empty or missing folder: nothing mounted, no message.
+- **Container side:** in normal mode the container's `~/.config` is cbox's own folder (`~/.config/claudebox/.config`); the instructions mount sits inside it, with its mount point created first so the runtime does not create it as root. Only this subfolder is mounted, never the rest of `~/.config/claudebox` (cbox.env, MCP tokens).
+
+Later, not in phase 7:
+
+- **Always-on instructions:** one file in the folder that every agent loads through its own mechanism (Claude: cbox's managed `CLAUDE.md`; Codex and opencode: theirs), so agents without `@` imports follow it reliably too. Needs a check of how Codex and opencode take a global file from cbox.
+- **Sync across Macs:** a dotfiles link works today; claudedot could sync the folder instead.
+- **Safe sessions and your global `CLAUDE.md`:** safe sessions get it today through their Claude folder, which does not match "no personal instructions in safe mode". Decide separately.
+
 ## Phases
 
 | # | Step | Time | Result |
 |---|---|---|---|
 | 0 | Spike: Codex and pi in a container | done | Findings below |
 | 1 | Codex as Claude's tool | done | Agents from your image (`dockerfile.example`), opencode out of claudebox's image, shared Codex login, daily update of all agents, instructions for Claude; normal mode only |
-| 1b | Codex in safe mode | built | Allowlist hosts (also for Claude's helper), login shared through a link into `login/`, analytics off; `cbox safe codex` |
+| 1b | Codex in safe mode | done | Allowlist hosts (also for Claude's helper), login shared through a link into `login/`, analytics off; `cbox safe codex` |
 | 2 | Module refactor: claude, opencode and codex in `agents/` | done | Core asks agent.conf and hooks, never an agent's name; one rule for a missing agent: stop with the fix |
 | 3 | `cbox codex` | done | Codex as its own agent (normal mode, sandbox off), on phase 1's detection and login; browser sign-in through a host bridge on `127.0.0.1:1455`; the Mac's and warden's MCP servers |
 | 4 | pi, basic support | about 2 h | `cbox pi`, OpenRouter |
 | 5 | Workers in `/team` (claudebox + cmux-safe-mcp) | about 3 h | Lead starts pi and other workers in panes |
 | 6 | Lead switching | own plan | — |
+| 7 | Your instructions, for every agent | built | `~/.config/claudebox/instructions/` read-only in normal containers, same path as on the Mac; docs (commands, configuration), tests |
 
 ## Spike findings
 

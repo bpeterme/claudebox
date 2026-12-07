@@ -4,6 +4,13 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-07
 
+- **Your instructions, for every agent:** put instructions you want in many projects into `~/.config/claudebox/instructions/` (a link to your dotfiles works). Every normal container sees them read-only at the same path, so a project's `AGENTS.md` can name them for Claude, Codex and opencode alike. Safe sessions do not get them. Run `cbox reset` in a project to add them to its container.
+- **Continue a session, the same way for every agent:** `cbox resume` lets you pick an earlier session, `cbox resume <id>` opens one, `cbox resume --last` the most recent; with an agent's name for the others: `cbox codex resume`, `cbox oc resume --last`. opencode has no list at its start: pick there with `/sessions`.
+- **Words for the agent:** after an agent's name, words cbox does not know go to the agent, e.g. `cbox claude --model opus` or the `codex resume <id>` Codex names when you leave, with `cbox` in front.
+- **`cbox codex` no longer promises work it can't keep:** Codex said "Any running work continues" when you left, but the container stops after your last session and its work with it. Codex now runs without its background server, so leaving stops the work in plain sight, and its 390 MB copy of itself in `~/.config/claudebox/.codex/packages` is no longer made (you can delete that folder).
+
+## 2026-12-07
+
 - **Codex in safe mode:** Claude can ask Codex in safe containers too, and `cbox safe codex` starts it there, with the same login as in normal mode. Safe mode lets Codex reach only OpenAI; Codex loads no plugins there and leaves update checks to cbox. Run `cbox reset` in a safe project to get it.
 - **Safe mode updates the agents without asking:** the day's first start no longer asks about `registry.npmjs.org`; npm is open for that container only while cbox's update runs, and only when no other session uses it.
 - **Safe containers get cbox's docs again:** the copy failed there (no right to change file owners), so Claude in a safe container did not know where cbox's documentation is or how to ask Codex.

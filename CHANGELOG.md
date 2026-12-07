@@ -2,7 +2,7 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
-## Unreleased
+## 2026-12-07
 
 - **Continue an agent's session:** words after an agent's name now go to the agent, so `cbox codex resume <id>` continues the Codex session that Codex names when you leave, and `cbox claude --resume <id>` a Claude Code one.
 

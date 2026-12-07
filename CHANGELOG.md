@@ -4,6 +4,7 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-07
 
+- **Your instructions, for every agent:** put instructions you want in many projects into `~/.config/claudebox/instructions/` (a link to your dotfiles works). Every normal container sees them read-only at the same path, so a project's `AGENTS.md` can name them for Claude, Codex and opencode alike. Safe sessions do not get them. Run `cbox reset` in a project to add them to its container.
 - **Continue a session, the same way for every agent:** `cbox resume` lets you pick an earlier session, `cbox resume <id>` opens one, `cbox resume --last` the most recent; with an agent's name for the others: `cbox codex resume`, `cbox oc resume --last`. opencode has no list at its start: pick there with `/sessions`.
 - **Words for the agent:** after an agent's name, words cbox does not know go to the agent, e.g. `cbox claude --model opus` or the `codex resume <id>` Codex names when you leave, with `cbox` in front.
 - **`cbox codex` no longer promises work it can't keep:** Codex said "Any running work continues" when you left, but the container stops after your last session and its work with it. Codex now runs without its background server, so leaving stops the work in plain sight, and its 390 MB copy of itself in `~/.config/claudebox/.codex/packages` is no longer made (you can delete that folder).

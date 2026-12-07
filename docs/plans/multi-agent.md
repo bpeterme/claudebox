@@ -1,6 +1,6 @@
 # Plan: more agents in claudebox (Codex, pi)
 
-Status: updated 2026-12-07. Phases 0–3 and 1b done, released (main 571f369) and checked on a Mac. Next: 7 (your instructions, for every agent), 4 (pi), 5 (workers in `/team`); 6 needs its own plan.
+Status: updated 2026-12-07. Phases 0–3 and 1b done, released (main 571f369) and checked on a Mac. Phase 7 (your instructions) built on dev, not yet checked on a Mac. Next: 4 (pi), 5 (workers in `/team`); 6 needs its own plan.
 
 ## Goals
 
@@ -153,7 +153,7 @@ Later, not in phase 7:
 | 4 | pi, basic support | about 2 h | `cbox pi`, OpenRouter |
 | 5 | Workers in `/team` (claudebox + cmux-safe-mcp) | about 3 h | Lead starts pi and other workers in panes |
 | 6 | Lead switching | own plan | — |
-| 7 | Your instructions, for every agent | about 2 h | `~/.config/claudebox/instructions/` read-only in normal containers, same path as on the Mac; docs (commands, configuration), tests |
+| 7 | Your instructions, for every agent | built | `~/.config/claudebox/instructions/` read-only in normal containers, same path as on the Mac; docs (commands, configuration), tests |
 
 ## Spike findings
 

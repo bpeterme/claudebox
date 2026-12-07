@@ -10,6 +10,7 @@
 - 4 GB memory limit, 2 CPU cores, 512 max processes
 - Agent config read-only, except the login: safe and normal containers share one login, and a refresh in either keeps it valid for both. Each safe container has its own `~/.claude` (in `$CBOX_DATA_DIR/safe-claude/<name>`) whose entries link to the shared folder; its `.credentials.json` is the shared file itself (a hard link). A safe container can therefore change the shared login, but not your settings, hooks or skills. Claude Code's own records (transcripts for `/resume`, file history, prompt history) stay in the safe container's folder
 - Your other sessions' records are hidden: a safe container cannot read the transcripts, prompt history or file history of your other projects, nor of normal sessions in its own. It sees its own project's memory, read-only, so a safe session cannot leave notes for normal ones; other projects' memory is hidden too. Apple's runtime needs container 1.2.1 or newer for this; safe containers created by an older cbox say so at session start, `cbox reset` recreates them
+- [Your instructions](configuration.md#your-instructions-for-every-agent) (`~/.config/claudebox/instructions`) are not there
 - Claude Code's telemetry and error reports are off (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`)
 - Internet access only to allowed hosts (see below)
 - Secret files in the project read as empty (see below)

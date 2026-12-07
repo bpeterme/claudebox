@@ -6823,6 +6823,46 @@ _start_fakes() {
   [[ "$output" != *"~/.claude"* ]]
 }
 
+@test "_cbox_config_mounts: your instructions read-only at the same path; a link is followed; missing or empty: none" {
+  local dir="$_CBOX_CONFIG_DIR/instructions" dots="$BATS_TMPDIR/instr-dots"
+  rm -rf "$dir" "$dots" "$CBOX_HOST_CONFIG_DIR/claudebox"
+  run _cbox_config_mounts
+  [[ "$output" != *instructions* ]]
+  mkdir -p "$dir"
+  run _cbox_config_mounts
+  [[ "$output" != *instructions* ]]
+  echo "rule" > "$dir/flux.md"
+  run _cbox_config_mounts
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'\n'"$(_cbox_resolve_path "$dir"):/home/claude/.config/claudebox/instructions:ro"* ]]
+  # After the container's ~/.config, with its mount point made beforehand.
+  [[ "$output" == "$CBOX_HOST_CONFIG_DIR:/home/claude/.config"$'\n'* ]]
+  [ -d "$CBOX_HOST_CONFIG_DIR/claudebox/instructions" ]
+  # The folder as a link into a dotfiles repo: its target goes in.
+  rm -rf "$dir"; mkdir -p "$dots"; echo "rule" > "$dots/flux.md"; ln -s "$dots" "$dir"
+  run _cbox_config_mounts
+  [[ "$output" == *"$(_cbox_resolve_path "$dots"):/home/claude/.config/claudebox/instructions:ro"* ]]
+  # Never a folder holding config that runs on this Mac.
+  rm "$dir"; ln -s "$_CBOX_CONFIG_DIR" "$dir"
+  run _cbox_config_mounts
+  [[ "$output" == *"which holds config that runs on this Mac — not mounted."* && "$output" != *":/home/claude/.config/claudebox/instructions"* ]]
+  rm -f "$dir"; rm -rf "$dots"
+}
+
+@test "_cbox_create: safe containers get none of your instructions" {
+  local capture="$BATS_TMPDIR/create-instr" dir="$_CBOX_CONFIG_DIR/instructions"
+  rm -rf "$dir" "$capture"; mkdir -p "$dir"; echo "rule" > "$dir/flux.md"
+  cd "$BATS_TMPDIR"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+  _cbox_create "cbox-unit-instr" "safe"
+  ! grep -q 'claudebox/instructions' "$capture"
+  rm -f "$capture"
+  _cbox_create "cbox-unit-instr" "normal"
+  grep -q ':/home/claude/.config/claudebox/instructions:ro$' "$capture"
+  rm -rf "$dir" "$capture"
+}
+
 @test "doctor: names the settings file, MCP config and data folder in use" {
   CBOX_MCP_CONFIG=/opt/cbox/servers.json
   _cbox_rt_image_list() { :; }

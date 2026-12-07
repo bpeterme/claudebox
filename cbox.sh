@@ -8336,7 +8336,27 @@ _cbox_config_mounts() {
       echo "$real/$n:/home/claude/.config/$n:ro"
     fi
   done < <(_cbox_shared_config_names)
+  _cbox_instructions_mount
   return 0
+}
+
+# Your instructions for every agent and project: ~/.config/claudebox/
+# instructions (a folder, or a link to one), read-only at the same path in the
+# container, so a project's AGENTS.md can name ~/.config/claudebox/instructions/
+# <file> for both sides. Normal mode only (_cbox_config_mounts): safe sessions
+# get none of your instructions. Missing or empty: nothing.
+_cbox_instructions_mount() {
+  local dir="$_CBOX_CONFIG_DIR/instructions" target
+  [[ -d "$dir" ]] || return 0
+  target=$(_cbox_resolve_path "$dir")
+  [[ -n "$(ls -A "$target" 2>/dev/null)" ]] || return 0
+  if _cbox_holds_host_config "$target"; then
+    echo "⚠  $(_cbox_shown "$dir") points to $(_cbox_shown "$target"), which holds config that runs on this Mac — not mounted." >&2
+    return 0
+  fi
+  # The mount point, created here so the runtime does not create it as root.
+  mkdir -p "$CBOX_HOST_CONFIG_DIR/claudebox/instructions"
+  echo "$target:/home/claude/.config/claudebox/instructions:ro"
 }
 
 # ---------------------------------------------------------

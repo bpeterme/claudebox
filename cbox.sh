@@ -8336,17 +8336,19 @@ _cbox_config_mounts() {
       echo "$real/$n:/home/claude/.config/$n:ro"
     fi
   done < <(_cbox_shared_config_names)
-  _cbox_instructions_mount
+  _cbox_library_mount
   return 0
 }
 
-# Your instructions for every agent and project: ~/.config/claudebox/
-# instructions (a folder, or a link to one), read-only at the same path in the
-# container, so a project's AGENTS.md can name ~/.config/claudebox/instructions/
+# Your library: instructions for every agent and project in ~/.config/
+# claudebox/library (a folder, or a link to one), read-only at the same path in
+# the container, so a project's AGENTS.md can name ~/.config/claudebox/library/
 # <file> for both sides. Normal mode only (_cbox_config_mounts): safe sessions
-# get none of your instructions. Missing or empty: nothing.
-_cbox_instructions_mount() {
-  local dir="$_CBOX_CONFIG_DIR/instructions" target
+# get none of it. Missing or empty: nothing. Not "instructions": that word
+# means CLAUDE.md and much else to an agent.
+_CBOX_LIBRARY_PATH=/home/claude/.config/claudebox/library
+_cbox_library_mount() {
+  local dir="$_CBOX_CONFIG_DIR/library" target
   [[ -d "$dir" ]] || return 0
   target=$(_cbox_resolve_path "$dir")
   [[ -n "$(ls -A "$target" 2>/dev/null)" ]] || return 0
@@ -8355,8 +8357,8 @@ _cbox_instructions_mount() {
     return 0
   fi
   # The mount point, created here so the runtime does not create it as root.
-  mkdir -p "$CBOX_HOST_CONFIG_DIR/claudebox/instructions"
-  echo "$target:/home/claude/.config/claudebox/instructions:ro"
+  mkdir -p "$CBOX_HOST_CONFIG_DIR/claudebox/library"
+  echo "$target:$_CBOX_LIBRARY_PATH:ro"
 }
 
 # ---------------------------------------------------------
@@ -8969,6 +8971,8 @@ _cbox_create() {
     while IFS= read -r _cm; do
       [[ -n "$_cm" ]] && args+=(-v "$_cm")
     done <<<"$config_mounts"
+    # Claude learns about your library (_cbox_docs_install) where it is.
+    [[ $'\n'"$config_mounts" == *":$_CBOX_LIBRARY_PATH:ro"* ]] && args+=(--label "cbox.library=on")
     # The agents' own folders (home in agent.conf), after ~/.config, which
     # some of them lie in. A folder shared from the Mac (CBOX_SHARE_CONFIG)
     # takes the place of its own.
@@ -9344,6 +9348,15 @@ about cbox (normal and safe mode, cbox.env and .cbox settings, warden
 credentials, MCP servers, accounts, the image, what is new), read it and
 answer from it. `cbox` commands run in a terminal on the
 host, not in this container: tell the user what to run there.'
+# shellcheck disable=SC2016  # backticks are Markdown, not commands
+_CBOX_LIBRARY_NOTE='
+# The library
+
+`~/.config/claudebox/library/` holds instructions the user wrote for every
+agent and project, one file per topic (read-only here; the user edits them on
+the host). "The library" or "check … in the library" means this folder.
+Projects point to a file with `@~/.config/claudebox/library/<file>.md`.
+"Global instructions" means `~/.claude/CLAUDE.md`, not the library.'
 _cbox_docs_install() {
   local name="$1" src="$_CBOX_OWN_BUILD_DIR" sum stamp tmp f note="$_CBOX_DOCS_NOTE"
   [[ -f "$src/README.md" && -d "$src/docs" ]] || return 0
@@ -9352,6 +9365,7 @@ _cbox_docs_install() {
   for _a in $(_cbox_agent_extras); do
     _n=$(_cbox_agent_hook "$_a" note "$name") && [[ -n "$_n" ]] && note+=$'\n'"$_n"
   done
+  [[ "$(_cbox_rt_label "$name" cbox.library)" == "on" ]] && note+=$'\n'"$_CBOX_LIBRARY_NOTE"
   sum=$({ printf '%s\n' "$note"; cat "$src/README.md" "$src"/docs/*.md "$src/CHANGELOG.md" 2>/dev/null; } | cksum | cut -d' ' -f1)
   stamp="$CBOX_DATA_DIR/.docs-installed-$name"
   [[ "$(cat "$stamp" 2>/dev/null)" == "$sum" ]] && return 0
@@ -9839,6 +9853,14 @@ _cbox_on_start() {
 # enter container
 # ---------------------------------------------------------
 
+# Compat, remove after 2027-01-31: the library was called instructions for its
+# first release (2026-12-07). After the session and in cbox doctor.
+_cbox_old_library_note() {
+  local old="$_CBOX_CONFIG_DIR/instructions" new="$_CBOX_CONFIG_DIR/library"
+  [[ -e "$old" || -L "$old" ]] && [[ ! -e "$new" && ! -L "$new" ]] || return 0
+  echo "ℹ  $(_cbox_shown "$old") is now called library: mv $(_cbox_shown "$old") $(_cbox_shown "$new"), then cbox reset in your projects"
+}
+
 # Compat, remove after 2027-01-31 (with _CBOX_OLD_PATH_VARS): after the
 # session, a cbox.env that still moves cbox's fixed folders.
 _cbox_old_path_note() {
@@ -9862,6 +9884,7 @@ _cbox_old_path_note() {
       echo "ℹ  $v in cbox.env goes away soon: move $(_cbox_shown "$now") to $(_cbox_shown "$new") and remove the line"
     fi
   done
+  _cbox_old_library_note
   return 0
 }
 
@@ -10230,14 +10253,15 @@ _cbox_doctor_inline() {
   else
     echo "ℹ image additions: none ($(_cbox_shown "$_CBOX_CONFIG_DIR/image/dockerfile"), see dockerfile.example)"
   fi
-  # Your instructions (_cbox_instructions_mount): shown, so they are found.
-  local _instr="$_CBOX_CONFIG_DIR/instructions" _n
-  _n=$(find -L "$_instr" -mindepth 1 -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')
+  # Your library (_cbox_library_mount): shown, so it is found.
+  local _lib="$_CBOX_CONFIG_DIR/library" _n
+  _n=$(find -L "$_lib" -mindepth 1 -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')
   if (( _n > 0 )); then
-    echo "ℹ your instructions for every agent: $(_cbox_shown "$_instr") ($_n file$( (( _n == 1 )) || echo s), read-only, normal mode)"
+    echo "ℹ your library (instructions for every agent): $(_cbox_shown "$_lib") ($_n file$( (( _n == 1 )) || echo s), read-only, normal mode)"
   else
-    echo "ℹ your instructions for every agent: none ($(_cbox_shown "$_instr"), see docs/configuration.md)"
+    echo "ℹ your library (instructions for every agent): none ($(_cbox_shown "$_lib"), see docs/configuration.md)"
   fi
+  _cbox_old_library_note
   echo "ℹ data and logs (CBOX_DATA_DIR): $(_cbox_shown "$CBOX_DATA_DIR")"
 
   # Nothing prunes this cache automatically: unlike an image layer it survives

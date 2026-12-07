@@ -7,7 +7,7 @@ Everything cbox keeps for you is in `~/.config/claudebox/` (`$XDG_CONFIG_HOME/cl
 | On your computer | In the container | What |
 |---|---|---|
 | `cbox.env`, `mcp.json` | — | Your settings and [host MCP servers](mcp.md) (never visible to containers) |
-| `instructions/` | `~/.config/claudebox/instructions` | [Your instructions](#your-instructions-for-every-agent), read-only, for every agent and project (normal mode; safe sessions do not get them) |
+| `library/` | `~/.config/claudebox/library` | [Your library](#your-library-instructions-for-every-agent): instructions for every agent and project, read-only (normal mode; safe sessions do not get it) |
 | `image/dockerfile` | — | Your additions to the image ([The container image](image.md#your-own-additions-to-the-image)); a link to your dotfiles copy works |
 | `.claude/` | `~/.claude` | Claude Code: settings, login, transcripts. Read-write; read-only in safe mode, except the login. On first use cbox copies your settings, `CLAUDE.md`, keybindings, agents, commands, skills and output styles from your Mac's `~/.claude` (copies, not links); log in once inside the container |
 | `.config/` | `~/.config` | The container's own `~/.config` (normal mode, read-write), for other tools. `CBOX_SHARE_CONFIG` shares folders of your real `~/.config` read-only instead |
@@ -16,18 +16,19 @@ Everything cbox keeps for you is in `~/.config/claudebox/` (`$XDG_CONFIG_HOME/cl
 
 All containers share these folders, so one login covers every project and survives `cbox reset`. They hold logins: if you keep `~/.config/claudebox` in a dotfiles repository, link only `cbox.env` (and `mcp.json`), not the whole folder. Symlinks in them, up to one folder deep, work: cbox mounts each target at its own path, writable in normal mode, e.g. `.opencode/config/opencode.jsonc` → a file in your dotfiles. Each agent's folders come from its `agent.conf` (`home`). Changes take effect when a container is created.
 
-### Your instructions, for every agent
+### Your library: instructions for every agent
 
-Instructions you want in more than one project, whichever agent works there, go into `~/.config/claudebox/instructions/`, one file per topic (it may be a link to a folder in your dotfiles). Every normal container sees the folder read-only at the same path, so a project names a file the same way for its sessions in cbox and for agents on your Mac. In the project's `AGENTS.md`:
+Instructions you want in more than one project, whichever agent works there, go into your library, `~/.config/claudebox/library/`: one file per topic (the folder may be a link to one in your dotfiles). Every normal container sees it read-only at the same path, so a project names a file the same way for its sessions in cbox and for agents on your Mac. In the project's `AGENTS.md`:
 
 ```markdown
-Read and follow @~/.config/claudebox/instructions/<file>.md
+Read and follow @~/.config/claudebox/library/<file>.md
 ```
 
 For Claude Code, add a `CLAUDE.md` with the line `@AGENTS.md`: Claude imports `AGENTS.md` and, through the `@`, the file it names. Other agents (Codex, opencode) read `AGENTS.md` themselves and open the file when they follow the line, which is likely but not certain: put rules that must always hold into `AGENTS.md` itself.
 
-- No container can change them, so nothing in a container can rewrite what your Mac's agents follow.
-- Safe sessions do not get them: a project that names a file finds nothing there in safe mode.
+- Claude in a container knows the library: "check … in the library" means this folder to it, and "global instructions" your `~/.claude/CLAUDE.md`. For Claude on your Mac, add a line saying so to your own `CLAUDE.md`.
+- No container can change it, so nothing in a container can rewrite what your Mac's agents follow.
+- Safe sessions do not get it: a project that names a file finds nothing there in safe mode.
 - Links inside the folder to other places are not followed: keep real files in it.
 - A container sees the folder from its creation: run `cbox reset` once in projects created before you made it.
 

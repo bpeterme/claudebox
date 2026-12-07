@@ -1863,6 +1863,7 @@ _docs_install_setup() {
   TARBALL="$BATS_TMPDIR/docs.tar"; rm -f "$TARBALL" "$BATS_TMPDIR/runtime-calls"
   _CBOX_CMD=_fake_runtime
   _fake_runtime() { echo "$*" >> "$BATS_TMPDIR/runtime-calls"; cat > "$TARBALL"; }
+  _cbox_rt_label() { :; }
 }
 
 @test "_cbox_docs_install: README, docs and the note for Claude go in as root; plans stay out" {
@@ -1890,6 +1891,18 @@ _docs_install_setup() {
   rm -f "$CBOX_DATA_DIR"/.docs-installed-*
   _cbox_docs_install box1
   [ "$(grep -c '^exec ' "$BATS_TMPDIR/runtime-calls")" -eq 2 ]
+}
+
+@test "_cbox_docs_install: the note tells Claude what the library is, only where the container has it" {
+  _docs_install_setup
+  _cbox_rt_label() { [[ "$2" == cbox.library ]] && echo "$LABEL"; }
+  LABEL="" _cbox_docs_install box1
+  run tar -xOf "$TARBALL" ./.claude-note.md
+  [[ "$output" != *library* ]]
+  LABEL=on _cbox_docs_install box1
+  run tar -xOf "$TARBALL" ./.claude-note.md
+  [[ "$output" == *"# The library"*'"The library" or "check … in the library" means this folder.'* ]]
+  [[ "$output" == *'"Global instructions" means `~/.claude/CLAUDE.md`, not the library.'* ]]
 }
 
 @test "_cbox_docs_install: the note teaches Codex only in containers that have it" {
@@ -6823,43 +6836,44 @@ _start_fakes() {
   [[ "$output" != *"~/.claude"* ]]
 }
 
-@test "_cbox_config_mounts: your instructions read-only at the same path; a link is followed; missing or empty: none" {
-  local dir="$_CBOX_CONFIG_DIR/instructions" dots="$BATS_TMPDIR/instr-dots"
+@test "_cbox_config_mounts: your library read-only at the same path; a link is followed; missing or empty: none" {
+  local dir="$_CBOX_CONFIG_DIR/library" dots="$BATS_TMPDIR/lib-dots"
   rm -rf "$dir" "$dots" "$CBOX_HOST_CONFIG_DIR/claudebox"
   run _cbox_config_mounts
-  [[ "$output" != *instructions* ]]
+  [[ "$output" != *library* ]]
   mkdir -p "$dir"
   run _cbox_config_mounts
-  [[ "$output" != *instructions* ]]
+  [[ "$output" != *library* ]]
   echo "rule" > "$dir/flux.md"
   run _cbox_config_mounts
   [ "$status" -eq 0 ]
-  [[ "$output" == *$'\n'"$(_cbox_resolve_path "$dir"):/home/claude/.config/claudebox/instructions:ro"* ]]
+  [[ "$output" == *$'\n'"$(_cbox_resolve_path "$dir"):/home/claude/.config/claudebox/library:ro"* ]]
   # After the container's ~/.config, with its mount point made beforehand.
   [[ "$output" == "$CBOX_HOST_CONFIG_DIR:/home/claude/.config"$'\n'* ]]
-  [ -d "$CBOX_HOST_CONFIG_DIR/claudebox/instructions" ]
+  [ -d "$CBOX_HOST_CONFIG_DIR/claudebox/library" ]
   # The folder as a link into a dotfiles repo: its target goes in.
   rm -rf "$dir"; mkdir -p "$dots"; echo "rule" > "$dots/flux.md"; ln -s "$dots" "$dir"
   run _cbox_config_mounts
-  [[ "$output" == *"$(_cbox_resolve_path "$dots"):/home/claude/.config/claudebox/instructions:ro"* ]]
+  [[ "$output" == *"$(_cbox_resolve_path "$dots"):/home/claude/.config/claudebox/library:ro"* ]]
   # Never a folder holding config that runs on this Mac.
   rm "$dir"; ln -s "$_CBOX_CONFIG_DIR" "$dir"
   run _cbox_config_mounts
-  [[ "$output" == *"which holds config that runs on this Mac — not mounted."* && "$output" != *":/home/claude/.config/claudebox/instructions"* ]]
+  [[ "$output" == *"which holds config that runs on this Mac — not mounted."* && "$output" != *":/home/claude/.config/claudebox/library"* ]]
   rm -f "$dir"; rm -rf "$dots"
 }
 
-@test "_cbox_create: safe containers get none of your instructions" {
-  local capture="$BATS_TMPDIR/create-instr" dir="$_CBOX_CONFIG_DIR/instructions"
+@test "_cbox_create: your library and its label in normal containers; safe ones get neither" {
+  local capture="$BATS_TMPDIR/create-lib" dir="$_CBOX_CONFIG_DIR/library"
   rm -rf "$dir" "$capture"; mkdir -p "$dir"; echo "rule" > "$dir/flux.md"
   cd "$BATS_TMPDIR"
   _CBOX_CMD=_fake_runtime
   _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
-  _cbox_create "cbox-unit-instr" "safe"
-  ! grep -q 'claudebox/instructions' "$capture"
+  _cbox_create "cbox-unit-lib" "safe"
+  ! grep -q -E 'claudebox/library|cbox.library' "$capture"
   rm -f "$capture"
-  _cbox_create "cbox-unit-instr" "normal"
-  grep -q ':/home/claude/.config/claudebox/instructions:ro$' "$capture"
+  _cbox_create "cbox-unit-lib" "normal"
+  grep -q ':/home/claude/.config/claudebox/library:ro$' "$capture"
+  grep -qx 'cbox.library=on' "$capture"
   rm -rf "$dir" "$capture"
 }
 
@@ -6869,12 +6883,18 @@ _start_fakes() {
   run _cbox_doctor_inline
   [[ "$output" == *"host MCP servers: /opt/cbox/servers.json"* ]]
   [[ "$output" == *"data and logs (CBOX_DATA_DIR): $CBOX_DATA_DIR"* ]]
-  local dir="$_CBOX_CONFIG_DIR/instructions"; rm -rf "$dir"
+  local dir="$_CBOX_CONFIG_DIR/library" old="$_CBOX_CONFIG_DIR/instructions"; rm -rf "$dir" "$old"
   run _cbox_doctor_inline
-  [[ "$output" == *"ℹ your instructions for every agent: none (~/.config/claudebox/instructions, see docs/configuration.md)"* ]]
+  [[ "$output" == *"ℹ your library (instructions for every agent): none (~/.config/claudebox/library, see docs/configuration.md)"* && "$output" != *"now called library"* ]]
+  # Its first name: a reminder to rename it, until the library exists.
+  mkdir -p "$old"
+  run _cbox_doctor_inline
+  [[ "$output" == *"ℹ  ~/.config/claudebox/instructions is now called library: mv ~/.config/claudebox/instructions ~/.config/claudebox/library, then cbox reset in your projects"* ]]
+  [ "$(_cbox_old_path_note)" = "$(_cbox_old_library_note)" ]
+  rm -rf "$old"
   mkdir -p "$dir"; echo a > "$dir/a.md"; echo b > "$dir/b.md"
   run _cbox_doctor_inline
-  [[ "$output" == *"ℹ your instructions for every agent: ~/.config/claudebox/instructions (2 files, read-only, normal mode)"* ]]
+  [[ "$output" == *"ℹ your library (instructions for every agent): ~/.config/claudebox/library (2 files, read-only, normal mode)"* ]]
   rm -rf "$dir"
 }
 

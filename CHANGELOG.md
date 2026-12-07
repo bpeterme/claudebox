@@ -2,7 +2,7 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
-## Unreleased
+## 2026-12-07
 
 - **Agents can read the claudebox docs again:** the docs folder in containers (`/usr/share/doc/claudebox`) was readable only by root. Run `cbox reset` in a project, or start a new session, to fix it there.
 

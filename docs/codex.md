@@ -29,7 +29,7 @@ cbox updates Codex once a day at the first session start, like Claude Code; `cbo
 
 `cbox codex` starts Codex instead of Claude Code, with the same login; in normal mode also with your MCP servers (the Mac's and warden's, see [MCP servers](mcp.md)). `cbox safe codex` starts it in a safe container. The container is its sandbox, as for Claude Code: Codex's own sandbox is off. Whether Codex asks before it acts is its own setting (`approval_policy` in `~/.codex/config.toml`). To make it the default for every session, set `CBOX_AGENT=codex` in `cbox.env`.
 
-When you leave, Codex says how to continue: `codex resume <id>`. Run it as `cbox codex resume <id>` (`cbox safe codex resume <id>` in safe mode); `codex` on your Mac does not see the container's sessions. Codex runs without its background server in cbox: the container stops after your last session, so work you leave behind would not go on.
+When you leave, Codex says how to continue: `codex resume <id>`. Run it as `cbox codex resume <id>` (`cbox safe codex resume <id>` in safe mode), or pick from a list with `cbox codex resume` ([Continue a session](commands.md)); `codex` on your Mac does not see the container's sessions. Codex runs without its background server in cbox: the container stops after your last session, so work you leave behind would not go on.
 
 ## Try it without a rebuild
 

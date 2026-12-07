@@ -4,7 +4,18 @@
 
 **Start a session.** The words `safe`, `shell` and an agent's name (`oc`, `codex`) combine, in any order, with each other and with the start options: `cbox safe shell`, `cbox shell safe` and `cbox oc safe --keep` all work.
 
-**Words for the agent.** After an agent's name, the first word that is not one of cbox's goes to the agent, with everything after it: `cbox codex resume <id>` continues a Codex session, `cbox claude --resume <id>` a Claude Code one. Put cbox's words first (`cbox safe codex resume <id>`); for an option cbox would take itself, such as `-v`, use `--`: `cbox codex -- -v`.
+**Continue a session.** `resume` works the same for every agent; cbox turns it into the agent's own words:
+
+| Command | Continues |
+|---------|-----------|
+| `cbox resume` | a session you pick from a list (Claude Code, or the agent `CBOX_AGENT` names) |
+| `cbox resume <id>` | that session |
+| `cbox resume --last` | the most recent session |
+| `cbox codex resume`, `cbox oc resume --last`, `cbox safe codex resume <id>` | the same for another agent, or in safe mode |
+
+opencode has no list to pick from at its start: start it with `cbox oc` and pick one with `/sessions`. Safe containers keep their own sessions, so `cbox safe resume` lists only that project's safe ones.
+
+**Words for the agent.** After an agent's name, the first word that is not one of cbox's goes to the agent, with everything after it: `cbox claude --model opus`, `cbox codex exec "…"`. Put cbox's words first (`cbox safe codex …`); for a word cbox would take itself, such as `-v` or `resume`, use `--`: `cbox codex -- -v`.
 
 | Command | Description |
 |---------|-------------|

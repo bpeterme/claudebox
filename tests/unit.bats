@@ -2502,7 +2502,7 @@ _cbox_agent_claude_start
   printf '[agent]\n\ttitle = pi\n\tcommand = pi\n\tstart = pi --offline\n\tpackage = @x/pi\n\tcapabilities = mcp\n' > "$AGENTS/pi/agent.conf"
   echo "pi" > "$(_cbox_agents_file)"
   [[ "$(_cbox_help)" == *"  cbox pi                      pi instead of Claude Code"* ]]
-  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell pi --keep " ]
+  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell resume pi --keep " ]
   [ "$(_cbox_agent_conf pi start)" = "pi --offline" ]
   _cbox_agent_can pi mcp
   ! _cbox_agent_can pi voice
@@ -6763,11 +6763,53 @@ _start_fakes() {
   run cbox -- resume
   [ "$status" -eq 1 ]
   [ "$output" = "✘ -- passes the words after it to an agent; name it first: cbox codex -- …" ]
-  run cbox resume
-  [ "$output" = "✘ Unknown command: resume  (see cbox help)" ]
   run cbox shell codex resume 01a2
   [ "$status" -eq 1 ]
   [ "$output" = "✘ cbox shell starts zsh, not Codex: leave out shell to pass 'resume 01a2' on." ]
+}
+
+@test "cbox resume: the same words for every agent, translated with its agent.conf" {
+  _start_fakes
+  _cbox_enter() { echo "$2 $(printf '[%s]' ${_CBOX_AGENT_ARGS[@]+"${_CBOX_AGENT_ARGS[@]}"})"; }
+  _cbox_ensure() { :; }
+  run cbox codex resume
+  [ "$output" = "codex [resume]" ]
+  run cbox codex resume 01a2 "go on"
+  [ "$output" = "codex [resume][01a2][go on]" ]
+  run cbox codex resume --last
+  [ "$output" = "codex [resume][--last]" ]
+  run cbox claude resume
+  [ "$output" = "claude [--resume]" ]
+  run cbox claude resume 9f1e
+  [ "$output" = "claude [--resume][9f1e]" ]
+  run cbox claude resume --last
+  [ "$output" = "claude [--continue]" ]
+  run cbox oc resume ses_1
+  [ "$output" = "opencode [-s][ses_1]" ]
+  run cbox oc resume --last
+  [ "$output" = "opencode [-c]" ]
+  # Without an agent's name: the session's agent (Claude Code, or CBOX_AGENT).
+  run cbox safe resume --last
+  [ "$output" = "claude [--continue]" ]
+  CBOX_AGENT=codex run cbox resume
+  [ "$output" = "codex [resume]" ]
+  # The agent's own words still pass after --.
+  run cbox claude -- resume
+  [ "$output" = "claude [resume]" ]
+}
+
+@test "cbox resume: an agent without a list at its start, or without resume keys, says what works" {
+  _start_fakes
+  run cbox oc resume
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ opencode has no list of sessions to pick from at its start; pick one there: /sessions in opencode."$'\n'"   The last one: cbox oc resume --last" ]
+  _CBOX_AGENT_CONF_pi=$'agent.title=pi\nagent.command=pi'
+  run _cbox_agent_resume_args pi
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ cbox does not know how pi continues a session. Give it its own words after --: cbox pi -- …" ]
+  _CBOX_AGENT_CONF_pi=$'agent.title=pi\nagent.resume-last=-c'
+  run _cbox_agent_resume_args pi 1234
+  [ "$output" = "✘ pi cannot open a session by its id from the start. Pick one: cbox pi resume" ]
 }
 
 @test "_cbox_config_mounts: refusal names the configured cbox.env and Claude folder" {
@@ -6882,9 +6924,9 @@ _system_down_stubs() {
 }
 
 @test "_cbox_complete: after start words, the ones not used yet" {
-  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell --keep " ]
+  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell resume --keep " ]
   echo "opencode" > "$(_cbox_agents_file)"
-  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell oc --keep " ]
+  [ "$(_cbox_complete safe | tr '\n' ' ')" = "shell resume oc --keep " ]
   [ "$(_cbox_complete oc shell | tr '\n' ' ')" = "safe --keep " ]
   [ "$(_cbox_complete --keep safe shell | tr '\n' ' ')" = "oc " ]
 }

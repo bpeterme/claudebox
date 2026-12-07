@@ -7228,9 +7228,10 @@ _mail_watch_teardown() {
   hook="{\"session_id\":\"$MW_SESSION-1\",\"hook_event_name\":\"Stop\"}"
   run env -u WARDEN_MAIL python3 "$MW" arm <<<"$hook"
   no_group=$status
-  ( sleep 2; _mail_serve alpha '{"name":"mail_send","arguments":{"to":"rbox","subject":"q","text":"hi"}}' >/dev/null ) &
+  ( sleep 2; _mail_serve alpha '{"name":"mail_send","arguments":{"to":"rbox","subject":"q","text":"hi"}}' >/dev/null ) & sender=$!
   run env WARDEN_MAIL=team timeout 30 python3 "$MW" arm <<<"$hook"
-  wait
+  # Only the sender: with BATS_TEST_TIMEOUT, bats runs its own timer job here too.
+  wait "$sender"
   woke=$status woke_out=$output
   # Told once: armed again, it keeps waiting until disarm.
   WARDEN_MAIL=team python3 "$MW" arm <<<"$hook" 2>/dev/null & pid=$!

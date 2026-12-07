@@ -10230,6 +10230,14 @@ _cbox_doctor_inline() {
   else
     echo "ℹ image additions: none ($(_cbox_shown "$_CBOX_CONFIG_DIR/image/dockerfile"), see dockerfile.example)"
   fi
+  # Your instructions (_cbox_instructions_mount): shown, so they are found.
+  local _instr="$_CBOX_CONFIG_DIR/instructions" _n
+  _n=$(find -L "$_instr" -mindepth 1 -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')
+  if (( _n > 0 )); then
+    echo "ℹ your instructions for every agent: $(_cbox_shown "$_instr") ($_n file$( (( _n == 1 )) || echo s), read-only, normal mode)"
+  else
+    echo "ℹ your instructions for every agent: none ($(_cbox_shown "$_instr"), see docs/configuration.md)"
+  fi
   echo "ℹ data and logs (CBOX_DATA_DIR): $(_cbox_shown "$CBOX_DATA_DIR")"
 
   # Nothing prunes this cache automatically: unlike an image layer it survives

@@ -6869,6 +6869,13 @@ _start_fakes() {
   run _cbox_doctor_inline
   [[ "$output" == *"host MCP servers: /opt/cbox/servers.json"* ]]
   [[ "$output" == *"data and logs (CBOX_DATA_DIR): $CBOX_DATA_DIR"* ]]
+  local dir="$_CBOX_CONFIG_DIR/instructions"; rm -rf "$dir"
+  run _cbox_doctor_inline
+  [[ "$output" == *"ℹ your instructions for every agent: none (~/.config/claudebox/instructions, see docs/configuration.md)"* ]]
+  mkdir -p "$dir"; echo a > "$dir/a.md"; echo b > "$dir/b.md"
+  run _cbox_doctor_inline
+  [[ "$output" == *"ℹ your instructions for every agent: ~/.config/claudebox/instructions (2 files, read-only, normal mode)"* ]]
+  rm -rf "$dir"
 }
 
 # ---------------------------------------------------------------------------

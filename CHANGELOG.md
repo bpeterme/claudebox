@@ -2,7 +2,7 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
-## Unreleased
+## 2026-12-07
 
 - **Your instructions folder is now your library:** rename `~/.config/claudebox/instructions` to `~/.config/claudebox/library` (cbox reminds you) and run `cbox reset` in your projects. "Instructions" means many things to an agent; "check … in the library" means only this. Claude in a container now knows the library and where it is.
 

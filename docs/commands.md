@@ -4,6 +4,8 @@
 
 **Start a session.** The words `safe`, `shell` and an agent's name (`oc`, `codex`) combine, in any order, with each other and with the start options: `cbox safe shell`, `cbox shell safe` and `cbox oc safe --keep` all work.
 
+**Words for the agent.** After an agent's name, the first word that is not one of cbox's goes to the agent, with everything after it: `cbox codex resume <id>` continues a Codex session, `cbox claude --resume <id>` a Claude Code one. Put cbox's words first (`cbox safe codex resume <id>`); for an option cbox would take itself, such as `-v`, use `--`: `cbox codex -- -v`.
+
 | Command | Description |
 |---------|-------------|
 | `cbox` | Start or enter this project's container (Claude Code) |

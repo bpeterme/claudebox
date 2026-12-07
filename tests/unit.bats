@@ -5243,6 +5243,25 @@ _free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1"
   [[ "$(cat "$BATS_TMPDIR/enter-before")" == "before "*" safe" ]]
 }
 
+@test "_cbox_enter: words for the agent come last, each one argument (real zsh); a shell gets none" {
+  command -v zsh >/dev/null || skip "zsh missing"
+  EGRESS="" LOGIN="" CMD=codex CBOX_AGENT=codex _CBOX_AGENT_NAMED=1
+  export TMPDIR="$BATS_TMPDIR/enter-args-tmp"; mkdir -p "$TMPDIR"
+  _CBOX_CODEX_LOGIN_PORT=$(_free_port)
+  local _CBOX_AGENT_ARGS=(resume "a b" '$HOME;x')
+  MODE=normal run _enter_safe
+  [ "$status" -eq 0 ]
+  local line; line=$(grep 'zsh -ic' "$BATS_TMPDIR/enter-egress")
+  [[ "$line" == *"; codex --no-daemon --sandbox danger-full-access"*" resume a\\ b "* ]]
+  local bin="$BATS_TMPDIR/args-bin"; rm -rf "$bin"; mkdir -p "$bin"
+  printf '#!/bin/sh\nfor a; do echo "[$a]"; done\n' > "$bin/codex"; chmod +x "$bin/codex"
+  run env PATH="$bin:$PATH" zsh -fc "codex$(printf ' %q' "${_CBOX_AGENT_ARGS[@]}")"
+  [ "$output" = $'[resume]\n[a b]\n[$HOME;x]' ]
+  CMD=zsh MODE=normal run _enter_safe
+  run grep 'zsh -ic' "$BATS_TMPDIR/enter-egress"
+  [[ "$output" != *"resume"* ]]
+}
+
 @test "_cbox_agent_codex_start: the browser's sign-in callback on the Mac reaches Codex in the container" {
   command -v curl >/dev/null || skip "curl missing"
   _CBOX_CODEX_LOGIN_PORT=$(_free_port)
@@ -6721,6 +6740,34 @@ _start_fakes() {
   run cbox oc version
   [ "$status" -eq 0 ]
   [[ "$output" == "cbox "* ]]
+}
+
+@test "cbox start: words after an agent's name go to the agent; cbox's own words and commands stay cbox's" {
+  _start_fakes
+  _cbox_enter() { echo "enter $2 agent=${CBOX_AGENT:-claude} args=$(printf '[%s]' ${_CBOX_AGENT_ARGS[@]+"${_CBOX_AGENT_ARGS[@]}"})"; }
+  run cbox codex resume 01a2
+  [ "$output" = $'ensure normal\nenter codex agent=codex args=[resume][01a2]' ]
+  # cbox's words before the agent's, in any order; after the first agent word, all is the agent's.
+  run cbox codex safe -v resume --last safe
+  [ "$output" = $'ensure safe\nenter codex agent=codex args=[resume][--last][safe]' ]
+  run cbox claude --resume "a b"
+  [ "$output" = $'ensure normal\nenter claude agent=claude args=[--resume][a b]' ]
+  run cbox codex -- -v
+  [ "$output" = $'ensure normal\nenter codex agent=codex args=[-v]' ]
+  run cbox codex
+  [ "$output" = $'ensure normal\nenter codex agent=codex args=[]' ]
+  # A cbox command after an agent's name stays cbox's.
+  run cbox codex version
+  [[ "$output" == "cbox "* ]]
+  # Without an agent's name: no words to pass on.
+  run cbox -- resume
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ -- passes the words after it to an agent; name it first: cbox codex -- …" ]
+  run cbox resume
+  [ "$output" = "✘ Unknown command: resume  (see cbox help)" ]
+  run cbox shell codex resume 01a2
+  [ "$status" -eq 1 ]
+  [ "$output" = "✘ cbox shell starts zsh, not Codex: leave out shell to pass 'resume 01a2' on." ]
 }
 
 @test "_cbox_config_mounts: refusal names the configured cbox.env and Claude folder" {

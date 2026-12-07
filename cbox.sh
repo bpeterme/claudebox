@@ -75,6 +75,7 @@ EOF
         printf '  %-29s%s\n' "cbox $(_cbox_agent_start_word "$_a")" "$(_cbox_agent_conf "$_a" title) instead of Claude Code"
       done
       cat <<'EOF'
+  cbox <agent> <words>         passes the words on: cbox claude --resume <id>
   cbox safe shell              example: a zsh shell in a safe container
 
 Options for a start
@@ -9951,6 +9952,10 @@ _cbox_enter() {
   fi
 
   _cbox_agent_hook "$agent_bin" start "$name" "$mode" "$command"
+  # Words after the agent's name on cbox's line, last: cbox codex resume <id>.
+  if [[ "$command" == "$agent_bin" && -n "${_CBOX_AGENT_ARGS[*]:-}" ]]; then
+    _run+=$(printf ' %q' "${_CBOX_AGENT_ARGS[@]}")
+  fi
 
   if (( _tunnel )); then
     _cbox_tunnel_start "$name" "$_egress"
@@ -10283,8 +10288,10 @@ cbox() {
   # A session start combines the words safe, shell and oc with the start
   # options, in any order: cbox safe shell, cbox shell --keep safe. oc (and
   # the options) may also come before another command: cbox oc update.
-  # keepalive is the old word for --keep and still works.
-  local _safe="" _shell="" _keep="" _start=""
+  # keepalive is the old word for --keep and still works. After an agent's
+  # name, the first word that is not cbox's (or everything after --) and the
+  # rest go to the agent: cbox codex resume <id>, cbox claude --resume <id>.
+  local _safe="" _shell="" _keep="" _start="" _CBOX_AGENT_ARGS=()
   while (( $# )); do
     case "$1" in
       -v|--verbose) local CBOX_VERBOSE=1 ;;
@@ -10310,11 +10317,24 @@ cbox() {
       -h|--help) _cbox_help; return 0 ;;
       safe) _safe=1 _start=1 ;;
       shell) _shell=1 _start=1 ;;
-      -*) echo "✘ Unknown option: $1  (see cbox help)" >&2; return 1 ;;
+      --)
+        if [[ -z "${_CBOX_AGENT_NAMED:-}" ]]; then
+          echo "✘ -- passes the words after it to an agent; name it first: cbox codex -- …" >&2
+          return 1
+        fi
+        shift; _CBOX_AGENT_ARGS=("$@"); set --; break ;;
+      -*)
+        if [[ -n "${_CBOX_AGENT_NAMED:-}" ]]; then
+          _CBOX_AGENT_ARGS=("$@"); set --; break
+        fi
+        echo "✘ Unknown option: $1  (see cbox help)" >&2; return 1 ;;
       *)
         # An agent's name or alias (agents/): cbox oc, cbox codex.
         local _agent
-        if _agent=$(_cbox_agent_word "$1"); then
+        if [[ -n "${_CBOX_AGENT_NAMED:-}" && "$_CBOX_AGENT_RESERVED" != *" $1 "* ]]; then
+          # Not a word of cbox's: it and the rest are the agent's.
+          _CBOX_AGENT_ARGS=("$@"); set --; break
+        elif _agent=$(_cbox_agent_word "$1"); then
           local CBOX_AGENT="$_agent" _CBOX_AGENT_NAMED=1
         elif [[ -n "$_start" ]]; then
           echo "✘ Unknown word '$1'. A session start combines: safe, shell, $(_cbox_agent_start_words)  (see cbox help)" >&2
@@ -10465,6 +10485,10 @@ cbox() {
       [[ -n "$_shell" ]] && _mode=existing
       [[ -n "$_safe" ]] && _mode=safe
       _run=$(_cbox_agent_bin)
+      if [[ -n "$_shell" && -n "${_CBOX_AGENT_ARGS[*]:-}" ]]; then
+        echo "✘ cbox shell starts zsh, not $(_cbox_agent_conf "$_run" title): leave out shell to pass '${_CBOX_AGENT_ARGS[*]}' on." >&2
+        return 1
+      fi
       [[ -n "$_shell" ]] && _run=zsh
       _cbox_busy_begin "starting container..."
       _cbox_ensure "$name" "$_mode" || return 1

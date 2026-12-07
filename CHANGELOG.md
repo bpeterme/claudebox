@@ -2,6 +2,10 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## Unreleased
+
+- **Continue an agent's session:** words after an agent's name now go to the agent, so `cbox codex resume <id>` continues the Codex session that Codex names when you leave, and `cbox claude --resume <id>` a Claude Code one.
+
 ## 2026-12-07
 
 - **`cbox codex` no longer promises work it can't keep:** Codex said "Any running work continues" when you left, but the container stops after your last session and its work with it. Codex now runs without its background server, so leaving stops the work in plain sight, and its 390 MB copy of itself in `~/.config/claudebox/.codex/packages` is no longer made (you can delete that folder).

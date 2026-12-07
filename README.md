@@ -39,6 +39,7 @@ All commands: [docs/commands.md](docs/commands.md).
 | Other folders on your Mac | only cbox's share folder, plus the SSH folder and config you name in `cbox.env` | none |
 | Internet | yes | only hosts you allow; the Mac asks for new ones |
 | Your Claude settings, skills, hooks | read + write | read-only |
+| [Your instructions](docs/configuration.md#your-instructions-for-every-agent) (`~/.config/claudebox/instructions`) | read-only | none |
 | Transcripts of your other projects | read + write | hidden |
 | Credentials (API keys, storage, SSH) | through [warden](docs/warden.md), never the secret itself | the same |
 | `.git/config`, `.git/hooks` | read-only | read-only |
@@ -57,6 +58,7 @@ cbox copies these docs into every container (`/usr/share/doc/claudebox`) and tel
 | [Commands](docs/commands.md) | every `cbox` command |
 | [Normal and safe mode](docs/modes.md) | sandbox, outbound traffic, hidden files, folder check, git safety |
 | [Configuration](docs/configuration.md) | `cbox.env` settings, per-project `.cbox` |
+| [Your instructions](docs/configuration.md#your-instructions-for-every-agent) | instructions for every agent and project, kept once |
 | [Credentials (warden)](docs/warden.md) | APIs, storage, SSH, MCP servers, WhatsApp chats, agent mail |
 | [Host MCP servers](docs/mcp.md) | Mac apps (Calendar, Reminders, …) in the container |
 | [Several Claude accounts](docs/accounts.md) | switch subscriptions, pin one per project |

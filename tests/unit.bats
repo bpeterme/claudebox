@@ -3009,6 +3009,18 @@ _cbox_agent_claude_start
   [ -z "$output" ]
 }
 
+@test "_cbox_codex_login_stop: a bridge that is gone already does not end cbox before its teardown" {
+  sleep 0 & dead=$!; wait "$dead" || true
+  echo "$dead" > "$CBOX_DATA_DIR/.codex-login-box.pid"
+  # Under set -e, as in cbox: the failed kill must not end the caller.
+  out=$( set -e; _cbox_codex_login_stop box; echo reached )
+  [ "$out" = reached ]
+  [ ! -e "$CBOX_DATA_DIR/.codex-login-box.pid" ]
+  # No file: nothing to do.
+  out=$( set -e; _cbox_codex_login_stop box; echo reached )
+  [ "$out" = reached ]
+}
+
 @test "_cbox_codex_login_link: auth.json becomes a link into login/, the newest plain login wins" {
   local shared="$BATS_TMPDIR/cx-shared" safe="$BATS_TMPDIR/cx-safe"
   rm -rf "$shared" "$safe"; mkdir -p "$shared" "$safe"
@@ -7228,9 +7240,10 @@ _mail_watch_teardown() {
   hook="{\"session_id\":\"$MW_SESSION-1\",\"hook_event_name\":\"Stop\"}"
   run env -u WARDEN_MAIL python3 "$MW" arm <<<"$hook"
   no_group=$status
-  ( sleep 2; _mail_serve alpha '{"name":"mail_send","arguments":{"to":"rbox","subject":"q","text":"hi"}}' >/dev/null ) &
+  ( sleep 2; _mail_serve alpha '{"name":"mail_send","arguments":{"to":"rbox","subject":"q","text":"hi"}}' >/dev/null ) & sender=$!
   run env WARDEN_MAIL=team timeout 30 python3 "$MW" arm <<<"$hook"
-  wait
+  # Only the sender: with BATS_TEST_TIMEOUT, bats runs its own timer job here too.
+  wait "$sender"
   woke=$status woke_out=$output
   # Told once: armed again, it keeps waiting until disarm.
   WARDEN_MAIL=team python3 "$MW" arm <<<"$hook" 2>/dev/null & pid=$!
@@ -7316,10 +7329,121 @@ for ev in ("SessionStart", "Stop", "UserPromptSubmit"):
   [[ "$output" == *"warden resource 'team': members is not used by type = mail (it takes availability) — skipped"* ]]
 }
 
-@test "_cbox_mail_clear: deletes all mail only when no cbox session is left" {
+# The answers of container $1's team mail server, like _mail_serve.
+_team_serve() {
+  local box="$1"; shift
+  {
+    echo '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}'
+    echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+    local i=2 call
+    for call in "$@"; do
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$i,\"method\":\"tools/call\",\"params\":$call}"
+      i=$((i + 1))
+    done
+  } | python3 -I "$MD/server.py" "$MD" cbox-team "$box"
+}
+
+@test "team mail: sessions of one container write by name; each name reads its own mail once" {
+  _mail_setup
+  out=$(_team_serve box1 \
+    '{"name":"team_send","arguments":{"as":"Worker-Auth","to":"lead","text":"done: auth on branch auth"}}' \
+    '{"name":"team_send","arguments":{"as":"lead","to":"lead","text":"x"}}' \
+    '{"name":"team_send","arguments":{"as":"no spaces","to":"lead","text":"x"}}' \
+    '{"name":"team_send","arguments":{"to":"lead","text":"x"}}' \
+    '{"name":"mail_send","arguments":{"to":"lead","text":"x"}}')
+  [[ "$(_wa_text 0 <<<"$out")" == *'"instructions": "Team mail of box1. Messages between agent sessions of this project'* ]]
+  [[ "$(_wa_text 1 <<<"$out")" == *'"team_send"'*'"team_read"'*'"team_wait"'* ]]
+  [[ "$(_wa_text 1 <<<"$out")" != *'"mail_peers"'* ]]
+  [[ "$(_wa_text 2 <<<"$out")" == "Sent to lead as #1 in thread 20"*"-worker-auth-to-lead. To get the answer: team_wait as \"worker-auth\"." ]]
+  [ "$(_wa_text 3 <<<"$out")" = "ERROR you are lead: write to another session's name" ]
+  [[ "$(_wa_text 4 <<<"$out")" == "ERROR \`as\` must be a name like lead or worker-auth"* ]]
+  [[ "$(_wa_text 5 <<<"$out")" == "ERROR \`as\` must be a name"* ]]
+  [ "$(_wa_text 6 <<<"$out")" = "ERROR unknown tool mail_send" ]
+  tid=$(ls "$MD/mail/team/box1/threads")
+  # Another name in the same container does not see it, nor mark it read.
+  other=$(_team_serve box1 '{"name":"team_read","arguments":{"as":"worker-db"}}')
+  [ "$(_wa_text 2 <<<"$other")" = "No new messages." ]
+  lead=$(_team_serve box1 '{"name":"team_read","arguments":{"as":"lead"}}' '{"name":"team_read","arguments":{"as":"lead"}}' \
+    "{\"name\":\"team_send\",\"arguments\":{\"as\":\"lead\",\"thread\":\"$tid\",\"text\":\"merged, thanks\"}}")
+  [[ "$(_wa_text 2 <<<"$lead")" == "Messages between agent sessions"*"#1 from worker-auth, "*$'\n'"  │ done: auth on branch auth" ]]
+  [ "$(_wa_text 3 <<<"$lead")" = "No new messages." ]
+  [[ "$(_wa_text 4 <<<"$lead")" == "Sent to worker-auth as #2 in thread $tid."* ]]
+  # Another container's team is apart; group mail is untouched.
+  [ "$(_wa_text 2 <<<"$(_team_serve box2 '{"name":"team_read","arguments":{"as":"worker-auth"}}')")" = "No new messages." ]
+  [[ "$(_wa_text 2 <<<"$(_team_serve box1 '{"name":"team_read","arguments":{"as":"worker-auth"}}')")" == *"  │ merged, thanks" ]]
+  [ ! -e "$MD/mail/groups" ]
+}
+
+@test "team mail: team_wait returns a message for its name that arrives meanwhile; no cbox/watch" {
+  _mail_setup
+  out=$( {
+    echo '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"team_wait","arguments":{"as":"lead","minutes":1}}}'
+    sleep 1.5
+    _team_serve box1 '{"name":"team_send","arguments":{"as":"w1","to":"other","text":"not for the lead"}}' >/dev/null
+    _team_serve box1 '{"name":"team_send","arguments":{"as":"w1","to":"lead","text":"done"}}' >/dev/null
+    sleep 1.5
+    echo '{"jsonrpc":"2.0","id":6,"method":"cbox/watch","params":{"session":"abc","seconds":1}}'
+  } | timeout 30 python3 -I "$MD/server.py" "$MD" cbox-team box1 )
+  [[ "$(_wa_text 0 <<<"$out")" == *"#1 from w1, "*$'\n'"  │ done" ]]
+  [[ "$(_wa_text 0 <<<"$out")" != *"not for the lead"* ]]
+  [[ "$(sed -n 2p <<<"$out")" == *'"error": {"code": -32601, "message": "unknown method cbox/watch"}'* ]]
+}
+
+@test "team mail: no pause after 20 messages; at most 60 an hour for the whole container" {
+  _mail_setup
+  python3 - "$MD/mail/team/box1/threads" <<'PY'
+import datetime, json, os, sys
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+d = os.path.join(sys.argv[1], "20260101-t")
+os.makedirs(d)
+json.dump({"subject": "s", "between": ["a", "b"], "limit": 20}, open(os.path.join(d, "thread.json"), "w"))
+for n in range(1, 31):
+    who = "a" if n % 2 else "b"
+    open(os.path.join(d, f".{n:04d}"), "w").close()  # mail_append's claim
+    open(os.path.join(d, f"{n:04d}-{who}.md"), "w").write(f"from: {who}\nto: x\ntime: {now}\n\nm\n")
+PY
+  out=$(_team_serve box1 '{"name":"team_send","arguments":{"as":"a","thread":"20260101-t","text":"31"}}')
+  [[ "$(_wa_text 2 <<<"$out")" == "Sent to b as #31 in thread 20260101-t."* ]]
+  python3 - "$MD/mail/team/box1/threads/20260101-t" <<'PY'
+import datetime, os, sys
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+for n in range(32, 61):
+    open(os.path.join(sys.argv[1], f"{n:04d}-c.md"), "w").write(f"from: c\nto: x\ntime: {now}\n\nm\n")
+PY
+  out=$(_team_serve box1 '{"name":"team_send","arguments":{"as":"d","to":"a","text":"one more"}}')
+  [ "$(_wa_text 2 <<<"$out")" = "ERROR this project's sessions sent 60 messages in the last hour — wait before sending more" ]
+}
+
+@test "_cbox_team_start: adds team mail to the relay's servers and the agent's MCP map, with or without warden" {
+  rm -rf "$CBOX_WARDEN_DIR"
+  out=$(_cbox_team_start tbox "")
+  [ "$out" = '{"cbox-team": null}' ]
+  [ -s "$CBOX_WARDEN_DIR/mail/server.py" ]
+  relay=$(cat "$CBOX_WARDEN_DIR/sessions/tbox.mcp")
+  [[ "$relay" == *'"cbox-team"'*'"python3"'*'"-I"'*"\"$CBOX_WARDEN_DIR/mail/server.py\""*"\"$CBOX_WARDEN_DIR\""*'"cbox-team"'*'"tbox"'* ]]
+  # Warden's session wrote its own first: both stay.
+  printf '{"mcpServers": {"team": {"command": "python3", "args": ["x"]}}}\n' > "$CBOX_WARDEN_DIR/sessions/tbox.mcp"
+  out=$(_cbox_team_start tbox '{"team": null, "gh": "http://w/gh"}')
+  [ "$out" = '{"team": null, "gh": "http://w/gh", "cbox-team": null}' ]
+  [ "$(python3 -c 'import json,sys; print(" ".join(sorted(json.load(open(sys.argv[1]))["mcpServers"])))' "$CBOX_WARDEN_DIR/sessions/tbox.mcp")" = "cbox-team team" ]
+  # The relay runs it even without MCP servers of the user's own.
+  python3 -c "$(_cbox_mcp_py)" has-relay-servers "$BATS_TMPDIR/no-such-mcp.json" "$CBOX_WARDEN_DIR/sessions/tbox.mcp"
+  rm -rf "$CBOX_WARDEN_DIR"
+}
+
+@test "_cbox_team_start: off when containers can see warden's folder; the map stays as it was" {
+  rm -rf "$CBOX_WARDEN_DIR"
+  CBOX_WARDEN_DIR="$PWD/.warden-visible"
+  run _cbox_team_start tbox '{"gh": "http://w/gh"}'
+  rm -rf "$CBOX_WARDEN_DIR"
+  [[ "$output" == *"⚠  Team mail is off: "*"is visible inside containers"* ]]
+  [ "$(tail -1 <<<"$output")" = '{"gh": "http://w/gh"}' ]
+}
+
+@test "_cbox_mail_clear: deletes all mail, team mail too, only when no cbox session is left" {
   _share_setup
   CBOX_WARDEN_DIR="$BATS_TMPDIR/mail-clear"
-  rm -rf "$CBOX_WARDEN_DIR"; mkdir -p "$CBOX_WARDEN_DIR/mail/groups/team/threads/x"
+  rm -rf "$CBOX_WARDEN_DIR"; mkdir -p "$CBOX_WARDEN_DIR/mail/groups/team/threads/x" "$CBOX_WARDEN_DIR/mail/team/box1/threads/y"
   touch "$CBOX_WARDEN_DIR/mail/server.py"
   touch "$_CBOX_SESSION_DIR/.cbox-active-repob-1"   # PID 1 is always alive
   _cbox_mail_clear
@@ -7327,6 +7451,7 @@ for ev in ("SessionStart", "Stop", "UserPromptSubmit"):
   rm -f "$_CBOX_SESSION_DIR/.cbox-active-repob-1"
   _cbox_mail_clear
   [ ! -e "$CBOX_WARDEN_DIR/mail/groups" ]
+  [ ! -e "$CBOX_WARDEN_DIR/mail/team" ]
   [ -f "$CBOX_WARDEN_DIR/mail/server.py" ]
   run _cbox_warden_python mail "$CBOX_WARDEN_DIR" list
   [ "$output" = "No mail. (Mail is deleted when the last cbox session on this computer closes.)" ]
@@ -8684,6 +8809,12 @@ _awake_supply() {
   _awake_supply BAT0 Battery
   _awake_supply ucsi-source-psy-1 USB 1
   _cbox_on_ac
+}
+
+@test "_cbox_awake_stop: a caffeinate that is gone already does not end cbox before its teardown" {
+  sleep 0 & _CBOX_AWAKE_PID=$!; wait "$_CBOX_AWAKE_PID" || true
+  out=$( set -e; _cbox_awake_stop; echo "reached [$_CBOX_AWAKE_PID]" )
+  [ "$out" = "reached []" ]
 }
 
 @test "_cbox_awake_start: off unless CBOX_AWAKE is set" {

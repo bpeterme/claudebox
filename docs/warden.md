@@ -463,3 +463,30 @@ messages as they arrive.
   group with. The messages stay on the host in `$CBOX_DATA_DIR/warden/mail/`,
   never in a container.
 - Not available in safe mode.
+
+### Team mail: between sessions of one project
+
+Agent mail goes between projects. Team mail goes between the sessions of
+**one** project: the `/team` lead and its workers in their panes, whichever
+agent each one is (Claude, Codex, opencode). Nothing to set up: every normal
+session has it, also without any warden resources.
+
+In the container, each agent gets an MCP server named `cbox-team` with three
+tools: `team_send`, `team_read` and `team_wait`. Sessions have no names of
+their own, so every call says who is calling (`as`): the lead picks names
+like `lead` and `worker-auth` and writes them into each task, e.g. "when
+done, `team_send` as worker-auth to lead". The lead then waits with
+`team_wait` as lead (up to 30 minutes per call); press Esc to talk to it
+meanwhile.
+
+**Good to know:**
+
+- Each name has its own unread messages: the lead never reads a worker's
+  mail by accident. Any session can use any name; names keep messages apart,
+  they are not a security boundary (sessions of one container can read each
+  other's files anyway).
+- Team mail does not wake an idle agent; the lead waits for it instead.
+- No pause after 20 messages; at most 60 messages an hour per project.
+- Deleted with all other mail when the last `cbox` session closes. Stored on
+  the host in `$CBOX_DATA_DIR/warden/mail/team/`, never in a container.
+- Not available in safe mode.

@@ -3503,6 +3503,28 @@ _guard_repo() {
   [[ "$output" == *"core.fsmonitor"* ]]
 }
 
+@test "git guard: the project's own worktrees (Claude Code's --worktree) are not reported" {
+  _guard_repo
+  git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+  _cbox_git_guard_start "gp"
+  git worktree add -q .claude/worktrees/here 2>/dev/null
+  # Made in the container: the path there is /Workspace/<container>.
+  mkdir -p .claude/worktrees/box .git/worktrees/box
+  echo "gitdir: /Workspace/gp/.git/worktrees/box" > .claude/worktrees/box/.git
+  echo ../.. > .git/worktrees/box/commondir
+  run _cbox_git_guard_check "gp"
+  [ -z "$output" ]
+  # Anything else still is: another container's path, a way out, another commondir.
+  _cbox_git_guard_start "gp"
+  echo "gitdir: /Workspace/other/.git/worktrees/box" > .claude/worktrees/box/.git
+  mkdir -p .claude/worktrees/up && echo "gitdir: /Workspace/gp/.git/worktrees/../../elsewhere" > .claude/worktrees/up/.git
+  echo ../../../elsewhere > .git/worktrees/here/commondir
+  run _cbox_git_guard_check "gp"
+  [[ "$output" == *".claude/worktrees/box/.git → gitdir: /Workspace/other/"* ]]
+  [[ "$output" == *".claude/worktrees/up/.git → gitdir: /Workspace/gp/.git/worktrees/../../elsewhere"* ]]
+  [[ "$output" == *".git/worktrees/here/commondir: ../../../elsewhere"* ]]
+}
+
 # ---------------------------------------------------------------------------
 # Container ~/.config: own folder by default, chosen folders shared read-only
 # ---------------------------------------------------------------------------
@@ -5792,6 +5814,81 @@ other.invalid:443" ] || { cat "$TT/asked"; false; }
   run _enter_safe
   run cat "$BATS_TMPDIR/enter-egress"
   [[ "$output" != *"$_CBOX_SAFE_SETTINGS"* ]]
+}
+
+# Claude Code's start hook alone: $1 mode, $2 mail group, $3 worktree; prints
+# the session's command and the settings it writes.
+_claude_start_run() {
+  local _run="claude" _exec_args=() _warden_mail="$2" _worktree="$3"
+  _cbox_mcp_relay_start() { :; }
+  _cbox_generate_claude_json() { :; }
+  _cbox_agent_claude_start box "$1" claude
+  echo "$_run"
+  sed -n "s/.*print -rn -- '\([^']*\)' | base64 -d.*/\1/p" <<<"$_run" | base64 -d
+}
+
+@test "Claude start: a worktree session gets --worktree from the checked-out branch, in one settings file" {
+  run _claude_start_run normal "" 1
+  [[ "${lines[0]}" == *"; claude --settings $_CBOX_WORKTREE_SETTINGS --worktree" ]]
+  [ "${lines[1]}" = '{"worktree":{"baseRef":"head"}}' ]
+  run _claude_start_run safe "" 1
+  [[ "${lines[0]}" == *"; claude --settings ${_CBOX_SAFE_SETTINGS%.json}-worktree.json --worktree" ]]
+  [ "$(grep -o -- '--settings' <<<"${lines[0]}" | wc -l)" -eq 1 ]
+  python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["worktree"] == {"baseRef": "head"} and d["permissions"]["allow"] == ["WebFetch"]' "${lines[1]}"
+  run _claude_start_run normal team 1
+  [[ "${lines[0]}" == *"; claude --settings ${_CBOX_MAIL_HOOKS%.json}-worktree.json --worktree" ]]
+  python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["worktree"] == {"baseRef": "head"} and "Stop" in d["hooks"]' "${lines[1]}"
+  # Without: as before.
+  run _claude_start_run normal "" ""
+  [ "$output" = "rm -f $_CBOX_ACCOUNT_MARK; claude" ]
+  run _claude_start_run normal team ""
+  [[ "${lines[0]}" == *"; claude --settings $_CBOX_MAIL_HOOKS" ]]
+  [ "${lines[1]}" = "$(_cbox_mail_hooks_json)" ]
+}
+
+@test "_cbox_worktree_ask: only with another live session in a git project; default no" {
+  mkdir -p "$BATS_TMPDIR/wtproj/.git"; cd "$BATS_TMPDIR/wtproj"
+  cat > "$BATS_TMPDIR/wt-ask.sh" <<SH
+export HOME="$HOME"
+source "$CBOX_SH"
+cd "$BATS_TMPDIR/wtproj"
+_cbox_busy_hold() { return 1; }
+_cbox_container_has_sessions() { return \${PROBE:-0}; }
+_cbox_session_markers() { [[ -z "\${OTHER:-}" ]] || echo "/tmp/.cbox-active-wt-\$OTHER"; }
+_CBOX_AGENT_ARGS=(\${ARGS:-})
+_cbox_worktree_ask wt && echo YES || echo NO
+SH
+  # Without bats' output files: a failed check must not leave bats waiting for it.
+  sleep 300 >/dev/null 2>&1 3>&- & local other=$!
+  OTHER=$other run _in_pty "$BATS_TMPDIR/wt-ask.sh" $'\n'
+  [[ "$output" == *"Another session works in this project. Give this one its own worktree? [y/N]"* ]]
+  [[ "$output" == *NO* ]]
+  OTHER=$other run _in_pty "$BATS_TMPDIR/wt-ask.sh" $'y\n'
+  [[ "$output" == *YES* ]]
+  # No question: alone, a stale marker, the container has no session, turned off, resume, no git.
+  for env in "OTHER=" "OTHER=999999" "OTHER=$other PROBE=1" "OTHER=$other CBOX_WORKTREE_PROMPT=off" "OTHER=$other ARGS=--resume"; do
+    run env $env bash -c "$(declare -f _in_pty); _in_pty '$BATS_TMPDIR/wt-ask.sh' \$'y\\n'"
+    [[ "$output" != *"worktree?"* && "$output" == *NO* ]] || { echo "$env: $output"; false; }
+  done
+  rmdir .git
+  OTHER=$other run _in_pty "$BATS_TMPDIR/wt-ask.sh" $'y\n'
+  [[ "$output" == *NO* ]]
+  run _cbox_worktree_ask wt </dev/null
+  [ "$status" -eq 1 ]
+  kill "$other"; wait "$other" 2>/dev/null || true
+}
+
+@test "_cbox_enter: the worktree question is for Claude sessions only" {
+  _cbox_worktree_ask() { echo asked >> "$BATS_TMPDIR/wt-asked"; return 0; }
+  rm -f "$BATS_TMPDIR/wt-asked"
+  MODE=normal EGRESS="" LOGIN="" CMD=claude
+  run _enter_safe
+  run grep -- "claude --settings $_CBOX_WORKTREE_SETTINGS --worktree" "$BATS_TMPDIR/enter-egress"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$BATS_TMPDIR/wt-asked")" = asked ]
+  rm -f "$BATS_TMPDIR/wt-asked"
+  CMD=zsh run _enter_safe
+  [ ! -e "$BATS_TMPDIR/wt-asked" ]
 }
 
 @test "_cbox_enter: the first safe session ends with a note on the shorter allow list, once" {

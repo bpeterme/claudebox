@@ -4,6 +4,12 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-08
 
+- **Two Claude sessions in one project no longer get in each other's way:** when you start `cbox` in a project where another session is already working, cbox asks whether this one should get its own worktree, a separate copy of the project on its own branch, started from the branch you have checked out. Claude asks at the end whether to keep it; merge its branch to use the work. Turn the question off with `CBOX_WORKTREE_PROMPT=off`.
+- **Worktrees open on your Mac too:** worktrees made in a container, by Claude or `/team`, now work with git on your Mac as well, and never end up in your commits. For this cbox adds two lines to each project's `.git/config`. Needs git 2.48 or newer on the Mac.
+- **No more git warning for worktrees:** worktrees Claude makes inside the project (also for `/team`) no longer trigger the "New git settings" warning at the end of a session.
+
+## 2026-12-08
+
 - **Codex and opencode in safe mode get your instructions and skills:** like Claude there, they now see your `AGENTS.md`, skills, subagents, commands and settings, as copies that safe sessions cannot change, and never their sessions in other projects. Run `cbox reset` in a project to add this to its safe container.
 - **A skills folder for Codex and opencode:** put skills into `~/.config/claudebox/.agents/skills` (a link to your dotfiles works, for `skills` or the whole `.agents` folder); both read it, in normal and safe mode. Claude keeps its own in `.claude/skills`. Run `cbox reset` in a project to add it to its container.
 

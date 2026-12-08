@@ -61,6 +61,7 @@ Create `~/.config/claudebox/cbox.env` to override defaults. See [`cbox.env.examp
 | `CBOX_WARDEN_PORT` | `47100` | Port of the warden broker, bound only to the container-facing host address |
 | `CBOX_SESSION_ENV` | cmux, iTerm2, Terminal, kitty, WezTerm, tmux variables | Names of terminal variables a session passes to the host MCP servers it calls (see [Host MCP Servers](mcp.md)); empty passes none |
 | `CBOX_MEMORY` | `4g` | Memory of each container (both modes); a project's `.cbox` can set its own (`[container] memory = 8g`). Applies to newly created containers: `cbox reset` |
+| `CBOX_WORKTREE_PROMPT` | `on` | `off`: a second Claude session in a project does not ask whether it gets a worktree of its own (see [How it works](how-it-works.md)) |
 | `CBOX_EGRESS_ALLOW` | *(unset)* | Hosts a safe container may reach besides the defaults, e.g. `"openrouter.ai *.example.com host:8443"` (see [Outbound traffic in safe mode](modes.md#outbound-traffic-in-safe-mode)). Applies from the next session |
 | `CBOX_EGRESS_PROMPT` | `on` | `off`: a safe container's request for a host not on the allow list fails right away instead of asking on the Mac. Applies from the next session |
 | `CBOX_MASK` | *(safe mode: secret files)* | Files and folders in the project the container sees empty (see [Hidden secret files](modes.md#hidden-secret-files)). Unset: the default list in safe mode, nothing in normal mode; once set, it applies to both modes; `""` = nothing. Applies to newly created containers: `cbox reset` |

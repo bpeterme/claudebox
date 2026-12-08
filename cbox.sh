@@ -237,6 +237,18 @@ _CBOX_ACCOUNT_MARK="/home/claude/.cache/cbox/account"
 # Claude Code settings for a safe session (claude --settings): WebFetch asks no
 # more, the host's egress question is the gate (see "egress" in the warden python).
 _CBOX_SAFE_SETTINGS="/home/claude/.cache/cbox/safe-settings.json"
+# Claude Code settings for a session in a worktree of its own (_cbox_worktree_ask)
+# when it has no other settings file; otherwise "-worktree" is added to that
+# file's name. One fixed content per file: sessions of one container share them.
+_CBOX_WORKTREE_SETTINGS="/home/claude/.cache/cbox/worktree-settings.json"
+# Run at each session start: worktrees made in the container (claude
+# --worktree, isolated subagents) store relative paths, so git on the host
+# opens them too; the container's path, /Workspace/…, does not exist there.
+# In the container's ~/.gitconfig: Claude Code's git ignores GIT_CONFIG_*
+# variables. A value already set stays.
+# git records relative worktrees in the repo's .git/config, which is read-only
+# in the container (CBOX_PROTECT_GIT): _cbox_git_worktree_prep writes it first.
+_CBOX_GIT_RELATIVE_WORKTREES="git config --global --get worktree.useRelativePaths >/dev/null || git config --global worktree.useRelativePaths true 2>/dev/null"
 # Claude Code's registry of running sessions, on each container's own disk;
 # the shared folder's sessions entry links here (see _cbox_sessions_link).
 _CBOX_SESSIONS_LOCAL="/home/claude/.local/state/claude-sessions"
@@ -920,6 +932,30 @@ _cbox_container_has_sessions() {
   [[ -n "$out" ]] || return 2
   awk '$2 == 0 && $1 != 1 && $3 != "ps" && $3 != "tail" && !/cbox-tunnel serve/ { found = 1 }
        END { exit !found }' <<<"$out"
+}
+
+# A second Claude session in a project that already has one: asks (host
+# terminal only, default no) whether it works in a git worktree of its own
+# (Claude Code's --worktree), so the two do not change the same files. Not for
+# sessions given words of their own (cbox resume …). CBOX_WORKTREE_PROMPT=off:
+# never asks. Looks at the project's files only: git on the host must not run
+# in a repo the container can change (see "git guard").
+_cbox_worktree_ask() {
+  local name="$1" f pid other="" answer="" out=/dev/stdout
+  [[ "${CBOX_WORKTREE_PROMPT:-on}" != "off" && -t 0 && -e "$PWD/.git" ]] || return 1
+  [[ -z "${_CBOX_AGENT_ARGS[*]:-}" ]] || return 1
+  while IFS= read -r f; do
+    pid="${f##*-}"
+    [[ "$pid" != "$$" ]] && ps -p "$pid" >/dev/null 2>&1 && { other=1; break; }
+  done < <(_cbox_session_markers "$name")
+  [[ -n "$other" ]] || return 1
+  # Markers can outlive their session: the container has the last word.
+  _cbox_container_has_sessions "$name" || return 1
+  _cbox_busy_hold && out=/dev/tty
+  printf 'ℹ  Another session works in this project. Give this one its own worktree? [y/N] ' > "$out"
+  read -r answer || answer=""
+  _cbox_busy_release
+  [[ "$answer" == [yY]* ]]
 }
 
 # ---------------------------------------------------------
@@ -7821,21 +7857,31 @@ _cbox_agent_claude_start() {
   fi
   [[ "$mode" != "safe" ]] && _cbox_mcp_relay_start "$name"
   _cbox_generate_claude_json "$name" "$mode" "$_warden_mcp"
-  # Safe sessions: WebFetch without Claude Code's question; a host not on the
-  # allow list is asked about on the host instead. Safe sessions have no mail,
-  # so this is the only --settings then.
-  if [[ "$mode" == "safe" && "$command" == "claude" ]]; then
-    local _safe_settings
-    _safe_settings=$(_cbox_safe_settings_json | base64 | tr -d '\n')
-    _run="mkdir -p ${_CBOX_SAFE_SETTINGS%/*} && print -rn -- '$_safe_settings' | base64 -d >| $_CBOX_SAFE_SETTINGS; $_run --settings $_CBOX_SAFE_SETTINGS"
+  [[ "$command" == "claude" ]] || return 0
+  # Claude Code takes one --settings: cbox's settings for this session go into
+  # one file. Safe sessions: WebFetch without Claude Code's question; a host
+  # not on the allow list is asked about on the host instead. Mail (normal
+  # only) wakes the idle agent: hooks next to (not in) the user's settings.json.
+  local _json="" _file=""
+  if [[ "$mode" == "safe" ]]; then
+    _json=$(_cbox_safe_settings_json); _file=$_CBOX_SAFE_SETTINGS
+  elif [[ -n "$_warden_mail" ]]; then
+    _json=$(_cbox_mail_hooks_json); _file=$_CBOX_MAIL_HOOKS
   fi
-  # Mail wakes the idle agent: hooks of cbox's own settings file, next to
-  # (not in) the user's settings.json.
-  if [[ -n "$_warden_mail" && "$command" == "claude" ]]; then
-    local _hooks
-    _hooks=$(_cbox_mail_hooks_json | base64 | tr -d '\n')
-    _run="mkdir -p ${_CBOX_MAIL_HOOKS%/*} && print -rn -- '$_hooks' | base64 -d >| $_CBOX_MAIL_HOOKS; $_run --settings $_CBOX_MAIL_HOOKS"
+  # A worktree of its own (_cbox_worktree_ask) starts from what the project
+  # has checked out, not from origin's default branch (Claude Code's default).
+  if [[ -n "${_worktree:-}" ]]; then
+    if [[ -n "$_json" ]]; then
+      _json="{\"worktree\":{\"baseRef\":\"head\"},${_json#\{}"; _file="${_file%.json}-worktree.json"
+    else
+      _json='{"worktree":{"baseRef":"head"}}'; _file=$_CBOX_WORKTREE_SETTINGS
+    fi
   fi
+  if [[ -n "$_json" ]]; then
+    _json=$(printf '%s\n' "$_json" | base64 | tr -d '\n')
+    _run="mkdir -p ${_file%/*} && print -rn -- '$_json' | base64 -d >| $_file; $_run --settings $_file"
+  fi
+  [[ -z "${_worktree:-}" ]] || _run+=" --worktree"
   return 0
 }
 
@@ -9719,22 +9765,53 @@ _cbox_git_guard_gitdir() {
       fi
     done < <(git config --file "$gd/$f" --no-includes --list -z 2>/dev/null)
   done
-  [[ -f "$gd/commondir" ]] && printf '%s|commondir|%s\n' "$label" "$(head -n 1 "$gd/commondir")"
+  # A worktree's git dir names the repo's own .git (../..), itself scanned.
+  if [[ -f "$gd/commondir" ]]; then
+    value=$(head -n 1 "$gd/commondir")
+    [[ "$value" == "../.." && ( "$label" == .git/worktrees/* || "$label" == */.git/worktrees/* ) ]] ||
+      printf '%s|commondir|%s\n' "$label" "$value"
+  fi
   while IFS= read -r h; do
     printf '%s|hook|%s %s\n' "$label" "${h##*/}" "$(cksum < "$h" 2>/dev/null | cut -d' ' -f1)"
   done < <(find "$gd/hooks" -mindepth 1 -maxdepth 1 ! -type d ! -name '*.sample' 2>/dev/null | LC_ALL=C sort)
   return 0
 }
 
-# Prints the risky settings of every git dir under the project root, sorted.
+# Whether gitfile $4 (first line $3) points into the .git/worktrees of the
+# project's repo, or of a repo inside it: a worktree, e.g. Claude Code's
+# (--worktree, isolated subagents). Its git dir is scanned too. Paths: relative
+# (cbox sessions, _CBOX_GIT_RELATIVE_WORKTREES), or absolute, under $1 on this
+# computer or /Workspace/$2 in the container.
+_cbox_git_guard_own_worktree() {
+  local root="$1" name="$2" line="$3" file="$4" target seg dir top
+  [[ "$line" == "gitdir: "* ]] || return 1
+  target="${line#gitdir: }"
+  seg="${target##*/}"
+  [[ "$seg" =~ ^[A-Za-z0-9._+-]+$ && "$seg" != "." && "$seg" != ".." ]] || return 1
+  case "$target" in
+    "/Workspace/$name"/*) target="$root${target#"/Workspace/$name"}" ;;
+    /*) ;;
+    *) target="${file%/*}/$target" ;;
+  esac
+  dir=$(cd -P "${target%/*}" 2>/dev/null && pwd -P) || return 1
+  top=$(cd -P "$root" 2>/dev/null && pwd -P) || return 1
+  [[ "$dir" == */.git/worktrees ]] || return 1
+  dir="${dir%/.git/worktrees}"
+  [[ ( "$dir" == "$top" || "$dir" == "$top"/* ) && -d "$dir/.git" && ! -L "$dir/.git" ]]
+}
+
+# Prints the risky settings of every git dir under project root $1, sorted.
+# $2: the container's name, to know its paths for the project's worktrees.
 _cbox_git_guard_scan() {
-  local root="$1" g rel sub
+  local root="$1" name="${2:-}" g rel sub line
   while IFS= read -r g; do
     rel="${g#"$root"/}"
     if [[ -L "$g" ]]; then
       printf '%s|symlink|%s\n' "$rel" "$(/usr/bin/readlink "$g" 2>/dev/null || readlink "$g")"
     elif [[ -f "$g" ]]; then
-      printf '%s|gitfile|%s\n' "$rel" "$(head -n 1 "$g")"
+      line=$(head -n 1 "$g")
+      _cbox_git_guard_own_worktree "$root" "$name" "$line" "$g" ||
+        printf '%s|gitfile|%s\n' "$rel" "$line"
     elif [[ -d "$g" ]]; then
       _cbox_git_guard_gitdir "$g" "$rel"
       # Submodule and worktree git dirs live inside .git.
@@ -9747,6 +9824,35 @@ _cbox_git_guard_scan() {
       done < <(find "$g/worktrees" -mindepth 1 -maxdepth 1 -type d 2>/dev/null)
     fi
   done < <(find "$root" -name .git -prune -print 2>/dev/null)
+  return 0
+}
+
+# Before each session, on this computer: lets the container make worktrees of
+# the project's repo. Relative ones (_CBOX_GIT_RELATIVE_WORKTREES) need two
+# settings in .git/config, read-only in the container (CBOX_PROTECT_GIT); with
+# them set, git there does not write the file. Written in place: a running
+# container's mount keeps the file it was started with. And worktrees in
+# .claude/worktrees stay out of the project's commits (.git/info/exclude, not
+# committed). Repos inside the project: the container writes their config.
+_cbox_git_worktree_prep() {
+  local gd="$PWD/.git" tmp
+  [[ -d "$gd" && ! -L "$gd" && -f "$gd/config" ]] || return 0
+  if [[ "$(git config --file "$gd/config" --get core.repositoryformatversion 2>/dev/null)" != 1 ||
+        "$(git config --file "$gd/config" --type=bool --get extensions.relativeWorktrees 2>/dev/null)" != true ]]; then
+    tmp=$(mktemp "${TMPDIR:-/tmp}/cbox-gitconfig.XXXXXX") || return 0
+    if command cp "$gd/config" "$tmp" &&
+       git config --file "$tmp" core.repositoryformatversion 1 &&
+       git config --file "$tmp" extensions.relativeWorktrees true; then
+      cat "$tmp" > "$gd/config"
+    fi
+    rm -f "$tmp"
+  fi
+  [[ -d "$gd/info" ]] || mkdir "$gd/info"
+  if ! grep -qxF '/.claude/worktrees/' "$gd/info/exclude" 2>/dev/null; then
+    # A last line without its newline stays a line of its own.
+    [[ ! -s "$gd/info/exclude" || -z "$(tail -c 1 "$gd/info/exclude")" ]] || echo >> "$gd/info/exclude"
+    echo '/.claude/worktrees/' >> "$gd/info/exclude"
+  fi
   return 0
 }
 
@@ -9763,7 +9869,7 @@ _cbox_git_guard_start() {
   rm -rf "$dir"
   mkdir -p "$dir/hooks"
   chmod 700 "$dir"
-  _cbox_git_guard_scan "$PWD" | LC_ALL=C sort > "$dir/scan.tmp"
+  _cbox_git_guard_scan "$PWD" "$name" | LC_ALL=C sort > "$dir/scan.tmp"
   if [[ -d "$PWD/.git" && ! -L "$PWD/.git" ]]; then
     [[ -f "$PWD/.git/config" ]] && command cp -p "$PWD/.git/config" "$dir/config"
     while IFS= read -r f; do
@@ -9909,7 +10015,7 @@ _cbox_git_guard_check() {
   local dir="$CBOX_DATA_DIR/git-guard/$name"
   [[ -f "$dir/scan" ]] || return 0
   local new line label kind detail restorable=0
-  new=$(_cbox_git_guard_scan "$PWD" | LC_ALL=C sort | LC_ALL=C comm -13 "$dir/scan" -)
+  new=$(_cbox_git_guard_scan "$PWD" "$name" | LC_ALL=C sort | LC_ALL=C comm -13 "$dir/scan" -)
   if [[ -z "$new" ]]; then
     rm -rf "$dir"
     return 0
@@ -10224,9 +10330,13 @@ _cbox_enter() {
     _cbox_agent_hook "$_a" before "$name" "$mode"
   done
   _cbox_agent_hook "$agent_bin" prepare "$name" "$mode" "$command" || return 1
+  # Read by Claude Code's start hook.
+  local _worktree=""
+  [[ "$command" == "claude" ]] && _cbox_worktree_ask "$name" && _worktree=1
   # Several agents can share a container: say so before one more would not fit.
   _run="$(_cbox_low_memory_note); $_run"
   _run="print $_CBOX_OOM_ADJ >| /proc/self/oom_score_adj 2>/dev/null; $_run"
+  _run="$_CBOX_GIT_RELATIVE_WORKTREES; $_run"
   local _egress=""
   if [[ "$mode" == "safe" ]]; then
     # The container's only way out: the tunnel's proxy, which lets through
@@ -10311,6 +10421,8 @@ _cbox_enter() {
     echo "   have piled up (after long sessions). Recreate it when convenient: cbox reset"
   fi
 
+  # Before the git guard's record: its copy of .git/config includes the change.
+  _cbox_git_worktree_prep || true
   _cbox_git_guard_start "$name" || true
   _cbox_awake_start
   _cbox_on_start "$name" "${_exec_args[@]}"

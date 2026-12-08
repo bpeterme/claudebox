@@ -3531,6 +3531,57 @@ _guard_repo() {
   rm -rf "$BATS_TMPDIR/elsewhere"
 }
 
+@test "git guard: worktrees of a repo inside the project are not reported either" {
+  _guard_repo
+  git -C lib -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+  _cbox_git_guard_start "gp"
+  git -C lib -c worktree.useRelativePaths=true worktree add -q .claude/worktrees/sub 2>/dev/null
+  mkdir -p lib/.claude/worktrees/abs lib/.git/worktrees/abs
+  echo "gitdir: /Workspace/gp/lib/.git/worktrees/abs" > lib/.claude/worktrees/abs/.git
+  echo ../.. > lib/.git/worktrees/abs/commondir
+  run _cbox_git_guard_check "gp"
+  [ -z "$output" ]
+  # A folder that is no repo of the project's: reported.
+  _cbox_git_guard_start "gp"
+  # A link out of the project to a folder that has the same shape.
+  mkdir -p "$BATS_TMPDIR/x/.git/worktrees/x" lib/.claude/worktrees/f
+  ln -s "$BATS_TMPDIR" link
+  echo "gitdir: /Workspace/gp/link/x/.git/worktrees/x" > lib/.claude/worktrees/f/.git
+  run _cbox_git_guard_check "gp"
+  [[ "$output" == *"lib/.claude/worktrees/f/.git → gitdir: /Workspace/gp/link/x/.git/worktrees/x"* ]]
+  rm -rf link "$BATS_TMPDIR/x"
+}
+
+@test "_cbox_git_worktree_prep: the container can make relative worktrees without writing .git/config" {
+  local repo="$BATS_TMPDIR/prep-repo"
+  rm -rf "$repo"; git init -q "$repo"; cd "$repo"
+  git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+  git config core.fsmonitor false
+  printf 'keep-me' > .git/info/exclude
+  local inode; inode=$(ls -i .git/config | awk '{print $1}')
+  _cbox_git_worktree_prep
+  _cbox_git_worktree_prep
+  # In place, the rest kept, once.
+  [ "$(ls -i .git/config | awk '{print $1}')" = "$inode" ]
+  [ "$(git config --get core.repositoryformatversion)" = 1 ]
+  [ "$(git config --get extensions.relativeWorktrees)" = true ]
+  [ "$(git config --get core.fsmonitor)" = false ]
+  [ "$(cat .git/info/exclude)" = $'keep-me\n/.claude/worktrees/' ]
+  # What the container's git does then leaves .git/config as it is.
+  command cp .git/config "$BATS_TMPDIR/prep-config"
+  git -c worktree.useRelativePaths=true worktree add -q .claude/worktrees/w 2>/dev/null
+  cmp -s .git/config "$BATS_TMPDIR/prep-config"
+  grep -q '^gitdir: \.\./' .claude/worktrees/w/.git
+  [ -z "$(git status --porcelain)" ]
+  # No repo, or a .git that is a pointer: nothing touched.
+  cd "$BATS_TMPDIR"; rm -rf "$repo" "$BATS_TMPDIR/prep-config"
+  mkdir -p "$BATS_TMPDIR/prep-none"; cd "$BATS_TMPDIR/prep-none"
+  echo "gitdir: /elsewhere" > .git
+  _cbox_git_worktree_prep
+  [ "$(cat .git)" = "gitdir: /elsewhere" ]
+  cd "$BATS_TMPDIR"; rm -rf "$BATS_TMPDIR/prep-none"
+}
+
 # ---------------------------------------------------------------------------
 # Container ~/.config: own folder by default, chosen folders shared read-only
 # ---------------------------------------------------------------------------
@@ -5871,6 +5922,19 @@ _claude_start_run() {
   zsh -c "$_CBOX_GIT_RELATIVE_WORKTREES"
   [ "$(git config --global --get worktree.useRelativePaths)" = false ]
   rm -rf "$mac" "$HOME/.gitconfig"
+}
+
+@test "_cbox_enter: the worktree prep runs before the git guard's record" {
+  _cbox_git_worktree_prep() { echo prep >> "$BATS_TMPDIR/prep-order"; }
+  rm -f "$BATS_TMPDIR/prep-order"
+  MODE=normal EGRESS="" LOGIN="" CMD=claude
+  run _enter_safe
+  # _enter_safe stubs the guard; the order lives in _cbox_enter's text.
+  declare -f _cbox_enter | grep -E '_cbox_git_worktree_prep|_cbox_git_guard_start' | head -2 > "$BATS_TMPDIR/prep-order2"
+  [[ "$(sed -n 1p "$BATS_TMPDIR/prep-order2")" == *_cbox_git_worktree_prep* ]]
+  [[ "$(sed -n 2p "$BATS_TMPDIR/prep-order2")" == *_cbox_git_guard_start* ]]
+  [ "$(cat "$BATS_TMPDIR/prep-order")" = prep ]
+  rm -f "$BATS_TMPDIR/prep-order" "$BATS_TMPDIR/prep-order2"
 }
 
 @test "_cbox_enter: every session sets relative worktree paths before the agent starts" {

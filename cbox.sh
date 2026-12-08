@@ -246,6 +246,8 @@ _CBOX_WORKTREE_SETTINGS="/home/claude/.cache/cbox/worktree-settings.json"
 # opens them too; the container's path, /Workspace/…, does not exist there.
 # In the container's ~/.gitconfig: Claude Code's git ignores GIT_CONFIG_*
 # variables. A value already set stays.
+# git records relative worktrees in the repo's .git/config, which is read-only
+# in the container (CBOX_PROTECT_GIT): _cbox_git_worktree_prep writes it first.
 _CBOX_GIT_RELATIVE_WORKTREES="git config --global --get worktree.useRelativePaths >/dev/null || git config --global worktree.useRelativePaths true 2>/dev/null"
 # Claude Code's registry of running sessions, on each container's own disk;
 # the shared folder's sessions entry links here (see _cbox_sessions_link).
@@ -9775,26 +9777,27 @@ _cbox_git_guard_gitdir() {
   return 0
 }
 
-# Whether gitfile $4 (first line $3) points into the project's own
-# .git/worktrees: a worktree, e.g. Claude Code's (--worktree, isolated
-# subagents). Its git dir is scanned too. Paths: relative (cbox sessions,
-# _CBOX_GIT_RELATIVE_WORKTREES), or absolute, $1 on this computer or /Workspace/$2 in the
-# container.
+# Whether gitfile $4 (first line $3) points into the .git/worktrees of the
+# project's repo, or of a repo inside it: a worktree, e.g. Claude Code's
+# (--worktree, isolated subagents). Its git dir is scanned too. Paths: relative
+# (cbox sessions, _CBOX_GIT_RELATIVE_WORKTREES), or absolute, under $1 on this
+# computer or /Workspace/$2 in the container.
 _cbox_git_guard_own_worktree() {
-  local root="$1" name="$2" line="$3" file="$4" target base seg dir own
+  local root="$1" name="$2" line="$3" file="$4" target seg dir top
   [[ "$line" == "gitdir: "* ]] || return 1
   target="${line#gitdir: }"
   seg="${target##*/}"
   [[ "$seg" =~ ^[A-Za-z0-9._+-]+$ && "$seg" != "." && "$seg" != ".." ]] || return 1
-  if [[ "$target" == /* ]]; then
-    for base in "$root" "/Workspace/$name"; do
-      [[ "$target" == "$base/.git/worktrees/$seg" ]] && return 0
-    done
-    return 1
-  fi
-  dir=$(cd "${file%/*}/${target%/*}" 2>/dev/null && pwd -P) || return 1
-  own=$(cd "$root/.git/worktrees" 2>/dev/null && pwd -P) || return 1
-  [[ "$dir" == "$own" ]]
+  case "$target" in
+    "/Workspace/$name"/*) target="$root${target#"/Workspace/$name"}" ;;
+    /*) ;;
+    *) target="${file%/*}/$target" ;;
+  esac
+  dir=$(cd -P "${target%/*}" 2>/dev/null && pwd -P) || return 1
+  top=$(cd -P "$root" 2>/dev/null && pwd -P) || return 1
+  [[ "$dir" == */.git/worktrees ]] || return 1
+  dir="${dir%/.git/worktrees}"
+  [[ ( "$dir" == "$top" || "$dir" == "$top"/* ) && -d "$dir/.git" && ! -L "$dir/.git" ]]
 }
 
 # Prints the risky settings of every git dir under project root $1, sorted.
@@ -9821,6 +9824,35 @@ _cbox_git_guard_scan() {
       done < <(find "$g/worktrees" -mindepth 1 -maxdepth 1 -type d 2>/dev/null)
     fi
   done < <(find "$root" -name .git -prune -print 2>/dev/null)
+  return 0
+}
+
+# Before each session, on this computer: lets the container make worktrees of
+# the project's repo. Relative ones (_CBOX_GIT_RELATIVE_WORKTREES) need two
+# settings in .git/config, read-only in the container (CBOX_PROTECT_GIT); with
+# them set, git there does not write the file. Written in place: a running
+# container's mount keeps the file it was started with. And worktrees in
+# .claude/worktrees stay out of the project's commits (.git/info/exclude, not
+# committed). Repos inside the project: the container writes their config.
+_cbox_git_worktree_prep() {
+  local gd="$PWD/.git" tmp
+  [[ -d "$gd" && ! -L "$gd" && -f "$gd/config" ]] || return 0
+  if [[ "$(git config --file "$gd/config" --get core.repositoryformatversion 2>/dev/null)" != 1 ||
+        "$(git config --file "$gd/config" --type=bool --get extensions.relativeWorktrees 2>/dev/null)" != true ]]; then
+    tmp=$(mktemp "${TMPDIR:-/tmp}/cbox-gitconfig.XXXXXX") || return 0
+    if command cp "$gd/config" "$tmp" &&
+       git config --file "$tmp" core.repositoryformatversion 1 &&
+       git config --file "$tmp" extensions.relativeWorktrees true; then
+      cat "$tmp" > "$gd/config"
+    fi
+    rm -f "$tmp"
+  fi
+  [[ -d "$gd/info" ]] || mkdir "$gd/info"
+  if ! grep -qxF '/.claude/worktrees/' "$gd/info/exclude" 2>/dev/null; then
+    # A last line without its newline stays a line of its own.
+    [[ ! -s "$gd/info/exclude" || -z "$(tail -c 1 "$gd/info/exclude")" ]] || echo >> "$gd/info/exclude"
+    echo '/.claude/worktrees/' >> "$gd/info/exclude"
+  fi
   return 0
 }
 
@@ -10389,6 +10421,8 @@ _cbox_enter() {
     echo "   have piled up (after long sessions). Recreate it when convenient: cbox reset"
   fi
 
+  # Before the git guard's record: its copy of .git/config includes the change.
+  _cbox_git_worktree_prep || true
   _cbox_git_guard_start "$name" || true
   _cbox_awake_start
   _cbox_on_start "$name" "${_exec_args[@]}"

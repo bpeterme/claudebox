@@ -2532,7 +2532,7 @@ _cbox_agent_claude_start
   [[ " ${_CBOX_WARDEN_ENV[*]} " == *" CBOX_AGENT_EGRESS=opencode.ai models.dev "* ]]
   local e homes=""
   for e in "${_CBOX_WARDEN_ENV[@]}"; do [[ "$e" == CBOX_AGENT_HOMES=* ]] && homes="${e#*=}"; done
-  [ "$homes" = "$HOME/.config/claudebox/.codex"$'\n'"$HOME/.config/claudebox/.opencode/config"$'\n'"$HOME/.config/claudebox/.opencode/data" ]
+  [ "$homes" = "$HOME/.config/claudebox/.codex"$'\n'"$HOME/.config/claudebox/.opencode/config"$'\n'"$HOME/.config/claudebox/.opencode/data"$'\n'"$HOME/.config/claudebox/.agents" ]
   CBOX_AGENT=claude _cbox_warden_env
   [[ " ${_CBOX_WARDEN_ENV[*]} " == *" CBOX_AGENT_EGRESS= "* ]]
 }
@@ -2925,6 +2925,84 @@ _cbox_agent_claude_start
   [[ "$output" != *"cbox.codex"* && "$output" != *"/home/claude/.codex"* ]]
 }
 
+@test "_cbox_create: safe mode gives Codex and opencode folders of their own; .agents once, read-only there" {
+  local capture="$BATS_TMPDIR/create-safe-share-args" agents="$HOME/.config/claudebox/.agents"
+  local oc="$CBOX_DATA_DIR/safe-opencode/cbox-unit-share" cx="$CBOX_DATA_DIR/safe-codex/cbox-unit-share"
+  cd "$BATS_TMPDIR"; rm -rf "$agents" "$oc" "$cx"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+
+  echo "opencode codex" > "$(_cbox_agents_file)"
+  rm -f "$capture"; _cbox_create "cbox-unit-share" "safe"
+  run cat "$capture"
+  [[ "$output" == *$'\n'"$oc:/home/claude/.config/opencode"$'\n'* ]]
+  [[ "$output" == *$'\n'"$cx:/home/claude/.codex"$'\n'* ]]
+  [ "$(grep -c "^$agents:/home/claude/.agents" "$capture")" -eq 1 ]
+  grep -qx "$agents:/home/claude/.agents:ro" "$capture"
+  [ -d "$oc" ] && [ -d "$agents" ]
+
+  rm -f "$capture"; _cbox_create "cbox-unit-share" "normal"
+  grep -qx "$agents:/home/claude/.agents" "$capture"
+  ! grep -q "safe-opencode" "$capture"
+  # Your Mac's own ~/.agents behind the link: read-only, with a note.
+  rm -f "$capture"
+  ( _cbox_mac_agent_paths() { printf '%s\tCodex\n' "$agents"; }; _cbox_create "cbox-unit-share" "normal" )
+  grep -qx "$agents:/home/claude/.agents:ro" "$capture"
+
+  # Without an agent that reads it, no .agents.
+  echo "" > "$(_cbox_agents_file)"
+  rm -f "$capture"; _cbox_create "cbox-unit-share" "safe"
+  ! grep -q "/home/claude/.agents" "$capture"
+}
+
+@test "_cbox_create: .agents as a link is mounted as the folder it points to" {
+  local capture="$BATS_TMPDIR/create-agents-link" agents="$HOME/.config/claudebox/.agents"
+  local dots="$BATS_TMPDIR/agents-dots"
+  rm -rf "$capture" "$agents" "$dots"; mkdir -p "$dots/skills" "$HOME/.claude"
+  ln -s "$dots" "$agents"
+  mkdir -p "$BATS_TMPDIR/agents-link-project"; cd "$BATS_TMPDIR/agents-link-project"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+  echo "codex" > "$(_cbox_agents_file)"
+
+  _cbox_create "cbox-unit-agents-link" "normal"
+  grep -qx "$dots:/home/claude/.agents" "$capture"
+  rm -f "$capture"; _cbox_create "cbox-unit-agents-link" "safe"
+  grep -qx "$dots:/home/claude/.agents:ro" "$capture"
+
+  # A link to nothing, or to the Mac's Claude folder: not mounted, with a note.
+  rm -f "$agents" "$capture"; ln -s "$BATS_TMPDIR/agents-missing" "$agents"
+  run _cbox_create "cbox-unit-agents-link" "normal"
+  [[ "$output" == *"which is not a folder — not mounted"* ]]
+  ! grep -q "/home/claude/.agents" "$capture"
+  [ ! -e "$BATS_TMPDIR/agents-missing" ]
+  rm -f "$agents" "$capture"; ln -s "$HOME/.claude" "$agents"
+  run _cbox_create "cbox-unit-agents-link" "normal"
+  [[ "$output" == *"holds config that runs on this Mac — not mounted"* ]]
+  ! grep -q "/home/claude/.agents" "$capture"
+  rm -rf "$agents" "$dots"
+}
+
+@test "_cbox_create: safe mode mounts link targets in what it copies of an agent's folder, not the rest" {
+  local capture="$BATS_TMPDIR/create-safe-share-links" shared="$HOME/.config/claudebox/.codex"
+  local dots="$BATS_TMPDIR/share-dots"
+  rm -rf "$capture" "$dots" "$shared"
+  mkdir -p "$dots/demo" "$dots/secret" "$shared/skills" "$shared/sessions"
+  ln -s "$dots/demo" "$shared/skills/demo"
+  ln -s "$dots/secret" "$shared/sessions/old"
+  mkdir -p "$BATS_TMPDIR/share-links-project"; cd "$BATS_TMPDIR/share-links-project"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+  echo "codex" > "$(_cbox_agents_file)"
+
+  _cbox_create "cbox-unit-share-links" "safe"
+  grep -qx "$dots/demo:$dots/demo:ro" "$capture"
+  ! grep -q "$dots/secret" "$capture"
+  rm -f "$capture"; _cbox_create "cbox-unit-share-links" "normal"
+  grep -qx "$dots/secret:$dots/secret" "$capture"   # normal mode: the whole folder, as before
+  rm -rf "$shared"
+}
+
 @test "_cbox_create: an image not checked yet is checked once, in a throwaway container" {
   local capture="$BATS_TMPDIR/create-probe-args"
   cd "$BATS_TMPDIR"; rm -f "$capture" "$(_cbox_agents_file)"
@@ -3118,6 +3196,34 @@ _cbox_agent_claude_start
   LABEL=on _cbox_agent_codex_before box safe
   [ ! -L "$shared/auth.json" ] && [ ! -e "$safe/auth.json" ]
   grep -q 'enabled = false' "$safe/config.toml"   # its config is still the safe copy
+}
+
+@test "_cbox_safe_share: copies the listed entries fresh each time, follows your link, keeps links inside" {
+  local shared="$HOME/.config/claudebox/.codex" safe="$CBOX_DATA_DIR/safe-codex/box" dots="$BATS_TMPDIR/safe-share-dots"
+  rm -rf "$shared" "$safe" "$dots"
+  _cbox_safe_share codex box   # no own folder yet (older container): nothing
+  [ ! -e "$safe" ]
+  mkdir -p "$shared/sessions" "$safe" "$dots/skills/demo" "$dots/elsewhere"
+  echo "be kind" > "$shared/AGENTS.md"
+  echo "secret" > "$shared/sessions/s.jsonl"
+  echo "x" > "$dots/skills/demo/SKILL.md"
+  ln -s "$dots/skills" "$shared/skills"
+  ln -s "$dots/elsewhere" "$dots/skills/linked"
+
+  _cbox_safe_share codex box
+  [ "$(cat "$safe/AGENTS.md")" = "be kind" ] && [ ! -L "$safe/AGENTS.md" ]
+  [ -d "$safe/skills" ] && [ ! -L "$safe/skills" ]          # your link followed: a folder Codex may write in
+  [ "$(cat "$safe/skills/demo/SKILL.md")" = "x" ]
+  [ "$(readlink "$safe/skills/linked")" = "$dots/elsewhere" ]   # links inside stay links
+  [ ! -e "$safe/sessions" ]                                  # never its sessions
+
+  # Changes in the container last until the next session; a removed entry goes.
+  echo "changed" > "$safe/AGENTS.md"; mkdir -p "$safe/skills/.system"
+  rm "$shared/AGENTS.md"; echo "mine" > "$safe/history.jsonl"
+  _cbox_safe_share codex box
+  [ ! -e "$safe/AGENTS.md" ] && [ ! -e "$safe/skills/.system" ]
+  [ "$(cat "$safe/history.jsonl")" = "mine" ]                # the container's own records stay
+  rm -rf "$shared" "$safe" "$dots"
 }
 
 @test "_cbox_create: skips symlink targets nested inside a mounted target directory" {

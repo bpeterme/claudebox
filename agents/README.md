@@ -24,6 +24,8 @@ git-config format, like `.cbox`:
 	capabilities = mcp                    # see below
 	home         = .config/opencode:config  # its folders, see below (one line each)
 	home         = .local/share/opencode:data
+	safe-share   = AGENTS.md skills       # safe mode: these of its first home, see below
+	common       = .agents                # a folder several agents read, see below
 	mac          = ~/.config/opencode     # its folders on the Mac (one line each)
 	resume-id    = -s                     # cbox oc resume <id> → opencode -s <id>
 	resume-last  = -c                     # cbox oc resume --last → opencode -c
@@ -40,6 +42,17 @@ names `cbox <agent> -- …` for its own words.
 cbox keeps it in `~/.config/claudebox/.<agent>` on the computer, or in the
 subfolder named after the colon, shared by all normal containers. Claude
 Code's own folder (`.claude`) is cbox's core, not a `home` line.
+
+`safe-share` lists entries of the agent's first `home` that safe mode gets:
+a safe container has a folder of its own there
+(`$CBOX_DATA_DIR/safe-<agent>/<container>`, where the agent keeps its records),
+and cbox copies these entries into it at each session start. Name the user's
+instructions, skills, settings; never sessions or logins. Without
+`safe-share`, safe mode mounts none of the agent's folders.
+
+`common` is a folder in the home folder that several agents read (e.g.
+`.agents` for skills): `~/.config/claudebox/<name>`, mounted once however many
+agents name it; read-only in safe mode.
 
 `mac` names the folders the agent uses when installed on the Mac itself
 (`~/` and `~/.config/` follow your settings). The Mac runs and follows what

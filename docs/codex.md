@@ -19,7 +19,7 @@ The login is kept in `~/.config/claudebox/.codex/login` and shared by all your c
 
 - **Read only.** Codex reads your project and runs commands that change nothing. It cannot edit files: it suggests, and Claude decides what to apply. So only one agent ever writes to your project.
 - **Follow-up questions.** Claude can continue a conversation with Codex, which remembers what it already read.
-- **Safe mode too**, with the same login. Codex there reaches only OpenAI (`chatgpt.com`, `auth.openai.com`, `api.openai.com`), has no MCP servers, and keeps its sessions in the container's own folder, like Claude's. It sends no usage data there, loads no plugins and does not check for its own updates (cbox updates it), unless your `config.toml` turns them on. A model you reach through warden (e.g. OpenRouter) works in normal mode only: safe mode has no warden.
+- **Safe mode too**, with the same login. Codex there reaches only OpenAI (`chatgpt.com`, `auth.openai.com`, `api.openai.com`), has no MCP servers, and keeps its sessions in the container's own folder, like Claude's. Your `AGENTS.md`, skills, subagents, prompts and rules come along as copies, fresh at each session start. It sends no usage data there, loads no plugins and does not check for its own updates (cbox updates it), unless your `config.toml` turns them on. A model you reach through warden (e.g. OpenRouter) works in normal mode only: safe mode has no warden.
 
 ## Updates
 

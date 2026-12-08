@@ -11,10 +11,13 @@ Everything cbox keeps for you is in `~/.config/claudebox/` (`$XDG_CONFIG_HOME/cl
 | `image/dockerfile` | — | Your additions to the image ([The container image](image.md#your-own-additions-to-the-image)); a link to your dotfiles copy works |
 | `.claude/` | `~/.claude` | Claude Code: settings, login, transcripts. Read-write; read-only in safe mode, except the login. On first use cbox copies your settings, `CLAUDE.md`, keybindings, agents, commands, skills and output styles from your Mac's `~/.claude` (copies, not links); log in once inside the container |
 | `.config/` | `~/.config` | The container's own `~/.config` (normal mode, read-write), for other tools. `CBOX_SHARE_CONFIG` shares folders of your real `~/.config` read-only instead |
-| `.opencode/config/`, `.opencode/data/` | `~/.config/opencode`, `~/.local/share/opencode` | opencode's config, and its login and sessions (if your image has opencode; normal mode) |
-| `.codex/` | `~/.codex` | Codex's login, `config.toml` and sessions (if your image has Codex; normal mode) |
+| `.opencode/config/`, `.opencode/data/` | `~/.config/opencode`, `~/.local/share/opencode` | opencode's config, and its login and sessions (if your image has opencode; normal mode; safe mode gets a copy of its config, see [Safe mode](modes.md#safe-mode-cbox-safe-cbox-oc-safe)) |
+| `.codex/` | `~/.codex` | Codex's login, `config.toml` and sessions (if your image has Codex; normal mode; safe mode gets the login and a copy of its config) |
+| `.agents/` | `~/.agents` | Skills for Codex and opencode (`.agents/skills/<name>/SKILL.md`; if your image has one of them). Read-only in safe mode. Claude Code does not read it: its skills are in `.claude/skills` |
 
 All containers share these folders, so one login covers every project and survives `cbox reset`. They hold logins: if you keep `~/.config/claudebox` in a dotfiles repository, link only `cbox.env` (and `mcp.json`), not the whole folder. Symlinks in them, up to one folder deep, work: cbox mounts each target at its own path, writable in normal mode, e.g. `.opencode/config/opencode.jsonc` → a file in your dotfiles. Each agent's folders come from its `agent.conf` (`home`). Changes take effect when a container is created.
+
+Each agent reads its skills from its own folder, so using only one agent needs nothing new. To share one skills folder between agents, link their folders to it in your dotfiles, e.g. `.claude/skills` and `.agents/skills` → `dotfiles/skills`. Keep the agents' own entries out of your dotfiles' git: Codex writes `.system/` there, Claude Code `synced/`.
 
 ### Your library: instructions for every agent
 

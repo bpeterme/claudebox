@@ -2,6 +2,11 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## Unreleased
+
+- **Codex and opencode in safe mode get your instructions and skills:** like Claude there, they now see your `AGENTS.md`, skills, subagents, commands and settings, as copies that safe sessions cannot change, and never their sessions in other projects. Run `cbox reset` in a project to add this to its safe container.
+- **A skills folder for Codex and opencode:** put skills into `~/.config/claudebox/.agents/skills` (a link to your dotfiles works); both read it, in normal and safe mode. Claude keeps its own in `.claude/skills`. Run `cbox reset` in a project to add it to its container.
+
 ## 2026-12-07
 
 - **Team mail for every agent:** sessions of one project can now message each other by name (MCP server `cbox-team`), so a `/team` lead can hand tasks to Codex and opencode workers, not only to Claude, and hear back when they are done. Nothing to set up; normal mode only.

@@ -7661,6 +7661,68 @@ _cbox_agent_homes() {
 _cbox_agent_home_dirs() {
   local IFS=$' \t\n' a
   for a in $(_cbox_agent_extras); do _cbox_agent_homes "$a" 2>/dev/null | sed 's/:[^:]*$//'; done
+  # shellcheck disable=SC2046  # agent names: one word each
+  _cbox_agent_commons $(_cbox_agent_extras) | sed 's/:[^:]*$//'
+}
+
+# Folders several agents read (agent.conf: common = .agents), once each, as
+# <folder on this computer>:<path in the container>, for the agents given.
+# Each lives in ~/.config/claudebox under its own name, e.g. .agents.
+_cbox_agent_commons() {
+  local a c seen=" "
+  for a in "$@"; do
+    while IFS= read -r c; do
+      if [[ ! "$c" =~ ^\.[A-Za-z0-9._-]+$ || "$c" == ".." ]]; then
+        echo "⚠  agents/$a: common = $c ignored: a folder in the home folder, e.g. .agents" >&2
+        continue
+      fi
+      [[ "$seen" == *" $c "* ]] && continue
+      seen+="$c "
+      echo "$_CBOX_CONFIG_DIR/$c:/home/claude/$c"
+    done < <(_cbox_agent_conf_all "$a" common)
+  done
+  return 0
+}
+
+# What safe mode sees of the agents' folders on this computer, one per line:
+# the folder entries each copies (safe-share) and the common folders.
+_cbox_safe_share_dirs() {
+  local IFS=$' \t\n' a e src
+  for a in $(_cbox_agent_extras); do
+    src=$(_cbox_agent_homes "$a" 2>/dev/null | head -n 1 | sed 's/:[^:]*$//')
+    [[ -n "$src" ]] || continue
+    for e in $(_cbox_agent_conf "$a" safe-share || true); do echo "$src/$e"; done
+  done
+  # shellcheck disable=SC2046  # agent names: one word each
+  _cbox_agent_commons $(_cbox_agent_extras) | sed 's/:[^:]*$//'
+}
+
+# A safe container's own copy of an agent's folder (its first home):
+# $CBOX_DATA_DIR/safe-<agent>/<container>. The agent keeps its records there.
+_cbox_safe_agent_dir() { echo "$CBOX_DATA_DIR/safe-$1/$2"; }
+
+# Before each safe session: the entries of the agent's shared folder named in
+# agent.conf (safe-share: instructions, skills, …) are copied into the
+# container's own folder, fresh each time. The container never sees the
+# shared folder, so not your other projects' sessions; its own changes to the
+# copies last until the next session. A link you made for an entry (e.g.
+# skills → your dotfiles) is followed; links inside it stay links, their
+# targets mounted read-only like those in ~/.claude.
+_cbox_safe_share() {
+  local a="$1" name="$2" src dst e names=()
+  read -ra names <<<"$(_cbox_agent_conf "$a" safe-share || true)"
+  (( ${#names[@]} )) || return 0
+  src=$(_cbox_agent_homes "$a" 2>/dev/null | head -n 1 | sed 's/:[^:]*$//')
+  dst=$(_cbox_safe_agent_dir "$a" "$name")
+  [[ -n "$src" && -d "$dst" ]] || return 0
+  for e in "${names[@]}"; do
+    [[ "$e" =~ ^[A-Za-z0-9._-]+$ && "$e" != "." && "$e" != ".." ]] || continue
+    rm -rf "${dst:?}/$e"
+    [[ -e "$src/$e" ]] || continue
+    cp -RH "$src/$e" "$dst/$e" 2>/dev/null ||
+      echo "⚠  Safe mode: could not copy $(_cbox_shown "$src/$e") for this session." >&2
+  done
+  return 0
 }
 
 # True when agent $1 has capability $2 (mcp, mail, voice, account).
@@ -9037,6 +9099,19 @@ _cbox_create() {
   for _a in $(_cbox_agent_names); do
     [[ "$(_cbox_agent_conf "$_a" builtin)" == "true" ]] || _cbox_image_has "$_a" probe || continue
     _here+=("$_a")
+    # Safe mode: an agent with safe-share gets a folder of its own in place
+    # of the shared one (see _cbox_safe_share), before its hook mounts more
+    # into it. It exists first: the runtime would make it root-owned.
+    if [[ "$mode" == "safe" ]] && _cbox_agent_conf "$_a" safe-share >/dev/null; then
+      local _sd _sh
+      _sd=$(_cbox_safe_agent_dir "$_a" "$name")
+      _sh=$(_cbox_agent_homes "$_a" 2>/dev/null | head -n 1)
+      if [[ -n "$_sh" ]]; then
+        mkdir -p "$_sd"
+        args+=(-v "$_sd:${_sh##*:}")
+      fi
+      unset _sd _sh
+    fi
     _cbox_agent_hook "$_a" create "$name" "$mode" || return 1
   done
 
@@ -9183,6 +9258,23 @@ _cbox_create() {
     fi
   fi
 
+  # Folders several agents read (common in agent.conf, e.g. .agents for
+  # skills), once: writable in normal mode, read-only in safe mode and where
+  # an agent on the Mac uses them too.
+  local _c
+  while IFS= read -r _c; do
+    [[ -n "$_c" ]] || continue
+    mkdir -p "${_c%%:*}"
+    if [[ "$mode" == "safe" ]]; then
+      _c+=":ro"
+    elif _owner=$(_cbox_mac_owner "${_c%%:*}" "$_macp"); then
+      _ronote+=("$(_cbox_resolve_path "${_c%%:*}")|$_owner")
+      _c+=":ro"
+    fi
+    args+=(-v "$_c")
+  done < <(_cbox_agent_commons ${_here[@]+"${_here[@]}"})
+  unset _c
+
   # Secret files (CBOX_MASK) show up empty in the container.
   local _mask _m
   _mask=$(_cbox_mask_patterns "$mode" | _cbox_mask_paths | _cbox_mask_args "$name") || return 1
@@ -9207,14 +9299,13 @@ _cbox_create() {
   local _ro="" _link _target _kept _nested _scan_dirs=("$CBOX_CLAUDE_DIR")
   local _targets=() _mounted=()
   [[ "$mode" == "safe" ]] && _ro=":ro"
-  if [[ "$mode" == "normal" ]]; then
-    _scan_dirs+=("$CBOX_HOST_CONFIG_DIR")
-    # The agents' own folders, e.g. opencode/opencode.jsonc into your dotfiles.
-    # Resolved: a folder that is itself a link is mounted as the folder.
-    while IFS= read -r _link; do
-      [[ -d "$_link" ]] && _scan_dirs+=("$(_cbox_resolve_path "$_link")")
-    done < <(_cbox_agent_home_dirs)
-  fi
+  [[ "$mode" == "normal" ]] && _scan_dirs+=("$CBOX_HOST_CONFIG_DIR")
+  # The agents' own folders, e.g. opencode/opencode.jsonc into your dotfiles;
+  # in safe mode only what it copies of them (_cbox_safe_share), and .agents.
+  # Resolved: a folder that is itself a link is mounted as the folder.
+  while IFS= read -r _link; do
+    [[ -d "$_link" ]] && _scan_dirs+=("$(_cbox_resolve_path "$_link")")
+  done < <(if [[ "$mode" == "normal" ]]; then _cbox_agent_home_dirs; else _cbox_safe_share_dirs; fi)
   while IFS= read -r _link; do
     _target=$(_cbox_resolve_path "$_link")
     [[ -e "$_target" ]] || continue
@@ -10115,7 +10206,10 @@ _cbox_enter() {
     echo "ℹ  --account applies to Claude Code only; $(_cbox_agent_conf "$agent_bin" title) keeps its own login."
   fi
   local _a
-  for _a in $(_cbox_agent_names); do _cbox_agent_hook "$_a" before "$name" "$mode"; done
+  for _a in $(_cbox_agent_names); do
+    [[ "$mode" == "safe" ]] && _cbox_safe_share "$_a" "$name"
+    _cbox_agent_hook "$_a" before "$name" "$mode"
+  done
   _cbox_agent_hook "$agent_bin" prepare "$name" "$mode" "$command" || return 1
   # Several agents can share a container: say so before one more would not fit.
   _run="$(_cbox_low_memory_note); $_run"

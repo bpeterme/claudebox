@@ -3,10 +3,10 @@
 
 # Its folder (home in agent.conf) is shared by all normal containers like
 # Claude's: one sign-in covers every project, as Claude's helper and as
-# `cbox codex`. A safe container gets a folder of its own instead (its
-# sessions stay there, as Claude's do) plus the shared login only: login/,
-# where auth.json lives alone. The label gives Claude its instructions for
-# asking Codex (note below).
+# `cbox codex`. A safe container gets a folder of its own instead (cbox
+# mounts it, see safe-share in agent.conf: its sessions stay there, as
+# Claude's do) plus the shared login only: login/, where auth.json lives
+# alone. The label gives Claude its instructions for asking Codex (note below).
 _cbox_agent_codex_create() {
   local name="$1" mode="$2" safe
   args+=(--label "cbox.codex=on")
@@ -14,7 +14,6 @@ _cbox_agent_codex_create() {
   # The mount points exist first: the runtime would make them root-owned.
   safe=$(_cbox_codex_safe_dir "$name")
   mkdir -p "$safe/login"
-  args+=(-v "$safe:/home/claude/.codex")
   if _cbox_codex_login_shared; then
     mkdir -p "$(_cbox_codex_dir)/login"
     args+=(-v "$(_cbox_codex_dir)/login:/home/claude/.codex/login")
@@ -24,7 +23,7 @@ _cbox_agent_codex_create() {
 # Codex's shared folder on this computer (home in agent.conf), and a safe
 # container's own.
 _cbox_codex_dir() { _cbox_agent_homes codex 2>/dev/null | head -n 1 | sed 's/:[^:]*$//'; }
-_cbox_codex_safe_dir() { echo "$CBOX_DATA_DIR/safe-codex/$1"; }
+_cbox_codex_safe_dir() { _cbox_safe_agent_dir codex "$1"; }
 
 # True when the shared folder may hold the login for safe containers too: not
 # when it is (part of) the Codex folder of your Mac, which cbox leaves alone.

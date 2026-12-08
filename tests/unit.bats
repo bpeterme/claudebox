@@ -3508,6 +3508,9 @@ _guard_repo() {
   git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
   _cbox_git_guard_start "gp"
   git worktree add -q .claude/worktrees/here 2>/dev/null
+  # Relative paths, as cbox sessions make them (_CBOX_GIT_RELATIVE_WORKTREES).
+  git -c worktree.useRelativePaths=true worktree add -q .claude/worktrees/rel 2>/dev/null
+  grep -q '^gitdir: \.\./' .claude/worktrees/rel/.git
   # Made in the container: the path there is /Workspace/<container>.
   mkdir -p .claude/worktrees/box .git/worktrees/box
   echo "gitdir: /Workspace/gp/.git/worktrees/box" > .claude/worktrees/box/.git
@@ -3518,11 +3521,14 @@ _guard_repo() {
   _cbox_git_guard_start "gp"
   echo "gitdir: /Workspace/other/.git/worktrees/box" > .claude/worktrees/box/.git
   mkdir -p .claude/worktrees/up && echo "gitdir: /Workspace/gp/.git/worktrees/../../elsewhere" > .claude/worktrees/up/.git
+  mkdir -p "$BATS_TMPDIR/elsewhere/x" && echo "gitdir: ../../../../elsewhere/x" > .claude/worktrees/rel/.git
   echo ../../../elsewhere > .git/worktrees/here/commondir
   run _cbox_git_guard_check "gp"
   [[ "$output" == *".claude/worktrees/box/.git → gitdir: /Workspace/other/"* ]]
   [[ "$output" == *".claude/worktrees/up/.git → gitdir: /Workspace/gp/.git/worktrees/../../elsewhere"* ]]
   [[ "$output" == *".git/worktrees/here/commondir: ../../../elsewhere"* ]]
+  [[ "$output" == *".claude/worktrees/rel/.git → gitdir: ../../../../elsewhere/x"* ]]
+  rm -rf "$BATS_TMPDIR/elsewhere"
 }
 
 # ---------------------------------------------------------------------------
@@ -5844,6 +5850,36 @@ _claude_start_run() {
   run _claude_start_run normal team ""
   [[ "${lines[0]}" == *"; claude --settings $_CBOX_MAIL_HOOKS" ]]
   [ "${lines[1]}" = "$(_cbox_mail_hooks_json)" ]
+}
+
+@test "worktrees made in a session open on the host, where the project has another path" {
+  local box="$BATS_TMPDIR/wt-box" mac="$BATS_TMPDIR/wt-mac"
+  rm -rf "$box" "$mac" "$HOME/.gitconfig"; git init -q "$box"
+  git -C "$box" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+  # The session start, twice (the second changes nothing), then a worktree.
+  zsh -c "$_CBOX_GIT_RELATIVE_WORKTREES; $_CBOX_GIT_RELATIVE_WORKTREES"
+  [ "$(git config --global --get-all worktree.useRelativePaths)" = true ]
+  git -C "$box" worktree add -q .claude/worktrees/w 2>/dev/null
+  # The same folder under another path, as on the Mac.
+  mv "$box" "$mac"
+  [ "$(git -C "$mac/.claude/worktrees/w" rev-parse --show-toplevel)" = "$mac/.claude/worktrees/w" ]
+  run git -C "$mac" worktree list --porcelain
+  [[ "$output" == *"worktree $mac/.claude/worktrees/w"* ]]
+  [[ "$output" != *prunable* ]]
+  # A value of the user's own stays.
+  git config --global worktree.useRelativePaths false
+  zsh -c "$_CBOX_GIT_RELATIVE_WORKTREES"
+  [ "$(git config --global --get worktree.useRelativePaths)" = false ]
+  rm -rf "$mac" "$HOME/.gitconfig"
+}
+
+@test "_cbox_enter: every session sets relative worktree paths before the agent starts" {
+  for CMD in claude zsh; do
+    MODE=normal EGRESS="" LOGIN=""
+    run _enter_safe
+    run grep -F -- "$_CBOX_GIT_RELATIVE_WORKTREES; " "$BATS_TMPDIR/enter-egress"
+    [ "$status" -eq 0 ]
+  done
 }
 
 @test "_cbox_worktree_ask: only with another live session in a git project; default no" {

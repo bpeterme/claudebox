@@ -241,6 +241,12 @@ _CBOX_SAFE_SETTINGS="/home/claude/.cache/cbox/safe-settings.json"
 # when it has no other settings file; otherwise "-worktree" is added to that
 # file's name. One fixed content per file: sessions of one container share them.
 _CBOX_WORKTREE_SETTINGS="/home/claude/.cache/cbox/worktree-settings.json"
+# Run at each session start: worktrees made in the container (claude
+# --worktree, isolated subagents) store relative paths, so git on the host
+# opens them too; the container's path, /Workspace/…, does not exist there.
+# In the container's ~/.gitconfig: Claude Code's git ignores GIT_CONFIG_*
+# variables. A value already set stays.
+_CBOX_GIT_RELATIVE_WORKTREES="git config --global --get worktree.useRelativePaths >/dev/null || git config --global worktree.useRelativePaths true 2>/dev/null"
 # Claude Code's registry of running sessions, on each container's own disk;
 # the shared folder's sessions entry links here (see _cbox_sessions_link).
 _CBOX_SESSIONS_LOCAL="/home/claude/.local/state/claude-sessions"
@@ -9769,16 +9775,26 @@ _cbox_git_guard_gitdir() {
   return 0
 }
 
-# Whether gitfile line $3 points into the project's own .git/worktrees ($1 on
-# this computer, /Workspace/$2 in the container): a worktree, e.g. Claude
-# Code's (--worktree, isolated subagents). Its git dir is scanned too.
+# Whether gitfile $4 (first line $3) points into the project's own
+# .git/worktrees: a worktree, e.g. Claude Code's (--worktree, isolated
+# subagents). Its git dir is scanned too. Paths: relative (cbox sessions,
+# _CBOX_GIT_RELATIVE_WORKTREES), or absolute, $1 on this computer or /Workspace/$2 in the
+# container.
 _cbox_git_guard_own_worktree() {
-  local root="$1" name="$2" line="$3" base seg
-  for base in "$root" "/Workspace/$name"; do
-    seg="${line#"gitdir: $base/.git/worktrees/"}"
-    [[ "$seg" != "$line" && "$seg" =~ ^[A-Za-z0-9._+-]+$ && "$seg" != "." && "$seg" != ".." ]] && return 0
-  done
-  return 1
+  local root="$1" name="$2" line="$3" file="$4" target base seg dir own
+  [[ "$line" == "gitdir: "* ]] || return 1
+  target="${line#gitdir: }"
+  seg="${target##*/}"
+  [[ "$seg" =~ ^[A-Za-z0-9._+-]+$ && "$seg" != "." && "$seg" != ".." ]] || return 1
+  if [[ "$target" == /* ]]; then
+    for base in "$root" "/Workspace/$name"; do
+      [[ "$target" == "$base/.git/worktrees/$seg" ]] && return 0
+    done
+    return 1
+  fi
+  dir=$(cd "${file%/*}/${target%/*}" 2>/dev/null && pwd -P) || return 1
+  own=$(cd "$root/.git/worktrees" 2>/dev/null && pwd -P) || return 1
+  [[ "$dir" == "$own" ]]
 }
 
 # Prints the risky settings of every git dir under project root $1, sorted.
@@ -9791,7 +9807,7 @@ _cbox_git_guard_scan() {
       printf '%s|symlink|%s\n' "$rel" "$(/usr/bin/readlink "$g" 2>/dev/null || readlink "$g")"
     elif [[ -f "$g" ]]; then
       line=$(head -n 1 "$g")
-      _cbox_git_guard_own_worktree "$root" "$name" "$line" ||
+      _cbox_git_guard_own_worktree "$root" "$name" "$line" "$g" ||
         printf '%s|gitfile|%s\n' "$rel" "$line"
     elif [[ -d "$g" ]]; then
       _cbox_git_guard_gitdir "$g" "$rel"
@@ -10288,6 +10304,7 @@ _cbox_enter() {
   # Several agents can share a container: say so before one more would not fit.
   _run="$(_cbox_low_memory_note); $_run"
   _run="print $_CBOX_OOM_ADJ >| /proc/self/oom_score_adj 2>/dev/null; $_run"
+  _run="$_CBOX_GIT_RELATIVE_WORKTREES; $_run"
   local _egress=""
   if [[ "$mode" == "safe" ]]; then
     # The container's only way out: the tunnel's proxy, which lets through

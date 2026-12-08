@@ -9260,10 +9260,23 @@ _cbox_create() {
 
   # Folders several agents read (common in agent.conf, e.g. .agents for
   # skills), once: writable in normal mode, read-only in safe mode and where
-  # an agent on the Mac uses them too.
-  local _c
+  # an agent on the Mac uses them too. A folder that is a link (e.g. into
+  # your dotfiles) is mounted as the folder it points to, like your library.
+  local _c _ct
   while IFS= read -r _c; do
     [[ -n "$_c" ]] || continue
+    if [[ -L "${_c%%:*}" ]]; then
+      _ct=$(_cbox_resolve_path "${_c%%:*}")
+      if [[ ! -d "$_ct" ]]; then
+        echo "⚠  $(_cbox_shown "${_c%%:*}") points to $(_cbox_shown "$_ct"), which is not a folder — not mounted." >&2
+        continue
+      fi
+      if _cbox_holds_host_config "$_ct"; then
+        echo "⚠  $(_cbox_shown "${_c%%:*}") points to $(_cbox_shown "$_ct"), which holds config that runs on this Mac — not mounted." >&2
+        continue
+      fi
+      _c="$_ct:${_c##*:}"
+    fi
     mkdir -p "${_c%%:*}"
     if [[ "$mode" == "safe" ]]; then
       _c+=":ro"
@@ -9273,7 +9286,7 @@ _cbox_create() {
     fi
     args+=(-v "$_c")
   done < <(_cbox_agent_commons ${_here[@]+"${_here[@]}"})
-  unset _c
+  unset _c _ct
 
   # Secret files (CBOX_MASK) show up empty in the container.
   local _mask _m

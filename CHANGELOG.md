@@ -5,7 +5,7 @@ What changed for you in each release. Newest first; releases are named by date.
 ## 2026-12-08
 
 - **Codex and opencode in safe mode get your instructions and skills:** like Claude there, they now see your `AGENTS.md`, skills, subagents, commands and settings, as copies that safe sessions cannot change, and never their sessions in other projects. Run `cbox reset` in a project to add this to its safe container.
-- **A skills folder for Codex and opencode:** put skills into `~/.config/claudebox/.agents/skills` (a link to your dotfiles works); both read it, in normal and safe mode. Claude keeps its own in `.claude/skills`. Run `cbox reset` in a project to add it to its container.
+- **A skills folder for Codex and opencode:** put skills into `~/.config/claudebox/.agents/skills` (a link to your dotfiles works, for `skills` or the whole `.agents` folder); both read it, in normal and safe mode. Claude keeps its own in `.claude/skills`. Run `cbox reset` in a project to add it to its container.
 
 ## 2026-12-07
 

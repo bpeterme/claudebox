@@ -2955,6 +2955,34 @@ _cbox_agent_claude_start
   ! grep -q "/home/claude/.agents" "$capture"
 }
 
+@test "_cbox_create: .agents as a link is mounted as the folder it points to" {
+  local capture="$BATS_TMPDIR/create-agents-link" agents="$HOME/.config/claudebox/.agents"
+  local dots="$BATS_TMPDIR/agents-dots"
+  rm -rf "$capture" "$agents" "$dots"; mkdir -p "$dots/skills" "$HOME/.claude"
+  ln -s "$dots" "$agents"
+  mkdir -p "$BATS_TMPDIR/agents-link-project"; cd "$BATS_TMPDIR/agents-link-project"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+  echo "codex" > "$(_cbox_agents_file)"
+
+  _cbox_create "cbox-unit-agents-link" "normal"
+  grep -qx "$dots:/home/claude/.agents" "$capture"
+  rm -f "$capture"; _cbox_create "cbox-unit-agents-link" "safe"
+  grep -qx "$dots:/home/claude/.agents:ro" "$capture"
+
+  # A link to nothing, or to the Mac's Claude folder: not mounted, with a note.
+  rm -f "$agents" "$capture"; ln -s "$BATS_TMPDIR/agents-missing" "$agents"
+  run _cbox_create "cbox-unit-agents-link" "normal"
+  [[ "$output" == *"which is not a folder — not mounted"* ]]
+  ! grep -q "/home/claude/.agents" "$capture"
+  [ ! -e "$BATS_TMPDIR/agents-missing" ]
+  rm -f "$agents" "$capture"; ln -s "$HOME/.claude" "$agents"
+  run _cbox_create "cbox-unit-agents-link" "normal"
+  [[ "$output" == *"holds config that runs on this Mac — not mounted"* ]]
+  ! grep -q "/home/claude/.agents" "$capture"
+  rm -rf "$agents" "$dots"
+}
+
 @test "_cbox_create: safe mode mounts link targets in what it copies of an agent's folder, not the rest" {
   local capture="$BATS_TMPDIR/create-safe-share-links" shared="$HOME/.config/claudebox/.codex"
   local dots="$BATS_TMPDIR/share-dots"

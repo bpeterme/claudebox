@@ -2,7 +2,7 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
-## Unreleased
+## 2026-12-09
 
 - **A container no longer hangs when memory runs out:** when a job (for example a headless browser) fills the container's memory, cbox now stops that job while 10% is still free, instead of the whole container freezing for hours. The memory log says what was stopped. Run `cbox rebuild`, then `cbox reset` in a project, to get it there.
 

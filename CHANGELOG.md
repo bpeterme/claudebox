@@ -2,6 +2,10 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## 2026-12-09
+
+- **A container no longer hangs when memory runs out:** when a job (for example a headless browser) fills the container's memory, cbox now stops that job while 10% is still free, instead of the whole container freezing for hours. The memory log says what was stopped. Run `cbox rebuild`, then `cbox reset` in a project, to get it there.
+
 ## 2026-12-08
 
 - **Two Claude sessions in one project no longer get in each other's way:** when you start `cbox` in a project where another session is already working, cbox asks whether this one should get its own worktree, a separate copy of the project on its own branch, started from the branch you have checked out. Claude asks at the end whether to keep it; merge its branch to use the work. Turn the question off with `CBOX_WORKTREE_PROMPT=off`.

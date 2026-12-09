@@ -27,6 +27,7 @@ RUN apt-get update && apt-get install -y \
     btop \
     htop \
     iotop \
+    earlyoom \
     sox \
     libsox-fmt-pulse \
     pulseaudio-utils \

@@ -4815,8 +4815,8 @@ print(sorted(set(g.values())), g.get(hub), lab in g)" "$CBOX_WARDEN_DIR" "$(_fak
     run cat "$capture"
     [[ "$output" == *$'\n--init\n'* ]]
     [[ "$output" == *$'\n--label\ncbox.init=runtime\n'* ]]
-    [[ "$output" == *$'\n'"$CBOX_IMAGE"$'\nsh\n-c\n('* ]]
-    [[ "$output" == *$') >/dev/null 2>&1 & exec tail -f /dev/null' ]]
+    [[ "$output" == *$'\n'"$CBOX_IMAGE"$'\nsh\n-c\n( ('"$_CBOX_MEMLOG_SH) >/dev/null 2>&1 & ); "* ]]
+    [[ "$output" == *"( ($_CBOX_OOMGUARD_SH) >/dev/null 2>&1 & ); exec tail -f /dev/null" ]]
   done
 }
 
@@ -4902,6 +4902,50 @@ _memlog_run() {
   [ "${#lines[@]}" -eq 4 ]
   [[ "${lines[2]}" == *"Z OOM: memory full, the kernel killed 2 process(es)" ]]
   [[ "${lines[3]}" == *" oom_kills=3 "* ]]
+}
+
+# earlyoom's guard with a fake earlyoom that prints its arguments and a kill.
+_oomguard_run() {
+  local t="$BATS_TMPDIR/oomguard"
+  rm -rf "$t"; mkdir -p "$t/bin"
+  cat > "$t/bin/earlyoom" <<'FAKE'
+#!/bin/sh
+printf '%s\n' "$@" > "${0%/*}/../args"
+echo "earlyoom v1.9.0"
+echo "sending SIGTERM when mem avail <= 10.00% and swap free <= 10.00%,"
+echo "        SIGKILL when mem avail <=  5.00% and swap free <=  5.00%"
+echo "low memory! at or below SIGTERM limits: mem 10.00%, swap 10.00%"
+echo 'sending SIGTERM to process 812 uid 1000 "chrome": oom_score 920, oom_score_adj 500, VmRSS 3576 MiB, cmdline "/opt/ms-playwright/chromium-1/chrome-linux/chrome --type=renderer"'
+echo "process 812 exited after 0.200 seconds"
+FAKE
+  chmod +x "$t/bin/earlyoom"
+  CBOX_MEMLOG_FILE="$t/log/memory.log" CBOX_OOMGUARD_BIN="$t/bin/earlyoom" sh -c "$_CBOX_OOMGUARD_SH"
+}
+
+@test "memory guard: earlyoom's kill becomes one OOM line in the memory log" {
+  _oomguard_run
+  run cat "$BATS_TMPDIR/oomguard/log/memory.log"
+  [ "${#lines[@]}" -eq 1 ]
+  [[ "${lines[0]}" =~ ^20[0-9-]+T[0-9:]+Z\ OOM:\ memory\ low,\ earlyoom\ stopped\ \"chrome\"\ \(pid\ 812,\ 3576\ MB,\ SIGTERM\)$ ]]
+}
+
+@test "memory guard: browsers first, agents last, the container's own and root's never" {
+  _oomguard_run
+  run cat "$BATS_TMPDIR/oomguard/args"
+  [[ "$output" == *$'--prefer\n^(chrome|chromium|headless_shell|firefox)$\n'* ]]
+  [[ "$output" == *$'--avoid\n^(claude|codex|opencode)$\n'* ]]
+  [[ "$output" == *$'--ignore\n^(earlyoom|tail|sh|zsh|\\.cz-init|docker-init|tini)$'* ]]
+  [[ "$output" == *$'--ignore-root-user\n'* ]]
+  [[ "$output" == *$'-m\n10\n'* ]]
+  # earlyoom 1.9 with --sort-by-rss kills an --avoid process first.
+  [[ "$output" != *--sort-by-rss* ]]
+}
+
+@test "memory guard: without earlyoom in the image it ends quietly" {
+  run env CBOX_MEMLOG_FILE="$BATS_TMPDIR/oomguard-none/memory.log" CBOX_OOMGUARD_BIN=no-such-earlyoom sh -c "$_CBOX_OOMGUARD_SH"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ ! -e "$BATS_TMPDIR/oomguard-none" ]
 }
 
 @test "memory log: moves the log aside at 2.5 MB, keeps one old log" {

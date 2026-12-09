@@ -9005,6 +9005,36 @@ while :; do
   sleep "${CBOX_MEMLOG_INTERVAL:-60}"
 done'
 
+# sh code that runs next to the memory log: earlyoom stops the biggest job
+# while 10% of memory is still free (SIGTERM; SIGKILL at 5%). Without swap
+# the kernel's own out-of-memory kill can come too late or never: it keeps
+# dropping and rereading program code, and the container hangs at full CPU
+# for hours (a headless Chromium did that). It ranks by the kernel's
+# oom_score: browsers first, then the biggest; an agent only after the rest
+# (as oom_score_adj above); the container's own processes and root's never.
+# Not --sort-by-rss: earlyoom 1.9 then turns --avoid into "kill first" (it
+# stopped the Claude session instead of a 300 MB job). Each kill becomes an OOM
+# line in the memory log. earlyoom reads /proc/meminfo: on Apple's runtime
+# that is the container's VM; on Docker it is Docker's VM or the host, so a
+# container's own --memory limit stays with the kernel there.
+# The CBOX_OOMGUARD_BIN variable is for tests.
+# shellcheck disable=SC2016  # expanded in the container
+_CBOX_OOMGUARD_SH='f="${CBOX_MEMLOG_FILE:-'"$_CBOX_MEMLOG"'}"; e="${CBOX_OOMGUARD_BIN:-earlyoom}"
+command -v "$e" >/dev/null 2>&1 || exit 0
+mkdir -p "${f%/*}" || exit 0
+"$e" -m 10 -r 0 --ignore-root-user \
+  --prefer '"'"'^(chrome|chromium|headless_shell|firefox)$'"'"' \
+  --avoid '"'"'^(claude|codex|opencode)$'"'"' \
+  --ignore '"'"'^(earlyoom|tail|sh|zsh|\.cz-init|docker-init|tini)$'"'"' 2>&1 |
+while IFS= read -r l; do
+  case "$l" in
+    "sending SIG"*" to process "*)
+      s=$(printf "%s\n" "$l" | sed -n '"'"'s/^sending \(SIG[A-Z]*\) to process \([0-9]*\) uid [0-9]* "\([^"]*\)".*VmRSS \([0-9]*\) MiB.*/"\3" (pid \2, \4 MB, \1)/p'"'"')
+      echo "$(date -u +%FT%TZ) OOM: memory low, earlyoom stopped ${s:-a process}" >> "$f"
+      sync "$f" 2>/dev/null ;;
+  esac
+done'
+
 # The dockerfile in CBOX_BUILD_DIR, if that one starts with `FROM claudebox`:
 # it holds only the user's own additions to claudebox's image.
 _cbox_additions_dockerfile() {
@@ -9411,12 +9441,15 @@ _cbox_create() {
   # finished process whose parent is gone, and passes `stop` on. Without one,
   # finished processes piled up until the process limit stopped the container.
   # The command itself only has to keep the container running; next to it runs
-  # the memory log (_CBOX_MEMLOG_SH), from every start of the container.
+  # the memory log (_CBOX_MEMLOG_SH) and earlyoom (_CBOX_OOMGUARD_SH), from
+  # every start of the container. Each starts detached, `( (…) & )`, so the
+  # init collects it when it ends (e.g. an image without earlyoom); as a
+  # child of tail, which never waits, it would stay behind as a zombie.
   args+=(
     --init
     --label "cbox.init=runtime"
     "$CBOX_IMAGE"
-    sh -c "($_CBOX_MEMLOG_SH) >/dev/null 2>&1 & exec tail -f /dev/null"
+    sh -c "( ($_CBOX_MEMLOG_SH) >/dev/null 2>&1 & ); ( ($_CBOX_OOMGUARD_SH) >/dev/null 2>&1 & ); exec tail -f /dev/null"
   )
 
   # The runtime's progress steps and the container id it prints are noise

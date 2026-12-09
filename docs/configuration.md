@@ -109,15 +109,15 @@ The format is git's config format, so tools can write it too, e.g. `git config -
 **Sizing for many agents:** count about 400 MB per Claude session or headless `claude -p` agent, plus what their jobs use (a numpy or build job can take several GB). Leave about 1 GB for the rest. Example: 10 agents with small jobs fit in `memory = 8g`; 20 agents that each start numpy jobs need more, or fewer at a time.
 
 - **Start agents by free memory**, not by a fixed number: read `CBOX_MEMORY_MB` (below) and `MemAvailable` in `/proc/meminfo` before starting the next one.
-- **Cap each job:** `ulimit -v` in the job's shell (not for Node programs such as Claude Code itself), or Python's `resource.setrlimit`, ends a job that grows too big with an error, instead of filling the container.
-- **When memory runs out anyway**, the kernel ends a session or one of its jobs first (cbox marks them so, `oom_score_adj` 500), not the container's own processes. The memory log below shows what happened.
+- **Cap each job:** `ulimit -v` in the job's shell (not for Node programs such as Claude Code itself, nor for browsers), or Python's `resource.setrlimit`, ends a job that grows too big with an error, instead of filling the container.
+- **When memory runs low anyway**, `earlyoom` in the container stops the biggest job while 10% is still free: browsers first, then the biggest, an agent only after the rest, the container's own processes never. Without it the container could hang for hours instead of ending a job. On Docker it watches Docker's VM (or the host), so a container's own memory limit stays with the kernel, which also ends a session or one of its jobs first (cbox marks them so, `oom_score_adj` 500). The memory log below shows what happened.
 
 **Inside the container**, projects that start many agents or jobs can size themselves by two variables, since `/proc/meminfo` and `nproc` may show the whole VM rather than the container's limits:
 
 - `CBOX_MEMORY_MB`: the container's memory in MB (e.g. `8192`)
 - `CBOX_CPUS`: its CPUs (safe mode 2; Apple's runtime 4; Docker all of its VM's)
 
-**Memory log:** from its start, every container writes one line a minute to `~/.local/state/cbox/memory.log`: free memory, use and limit, swap, the kernel's out-of-memory kills so far, and the 5 programs using the most memory. A line starting `OOM:` marks a kill. Each line goes straight to disk, so after a crash the last minute is still there; ask the agent to read it. At 2.5 MB it moves to `memory.log.1` (at most 5 MB, about three weeks). It lives on the container's own disk: `cbox reset` deletes it.
+**Memory log:** from its start, every container writes one line a minute to `~/.local/state/cbox/memory.log`: free memory, use and limit, swap, the kernel's out-of-memory kills so far, and the 5 programs using the most memory. A line with `OOM:` marks a kill, by the kernel or by earlyoom (which says what it stopped). Each line goes straight to disk, so after a crash the last minute is still there; ask the agent to read it. At 2.5 MB it moves to `memory.log.1` (at most 5 MB, about three weeks). It lives on the container's own disk: `cbox reset` deletes it.
 
 Both reach a container when it is created: `cbox reset`.
 

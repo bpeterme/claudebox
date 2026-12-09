@@ -4815,9 +4815,8 @@ print(sorted(set(g.values())), g.get(hub), lab in g)" "$CBOX_WARDEN_DIR" "$(_fak
     run cat "$capture"
     [[ "$output" == *$'\n--init\n'* ]]
     [[ "$output" == *$'\n--label\ncbox.init=runtime\n'* ]]
-    [[ "$output" == *$'\n'"$CBOX_IMAGE"$'\nsh\n-c\n('* ]]
-    [[ "$output" == *$') >/dev/null 2>&1 & exec tail -f /dev/null' ]]
-    [[ "$output" == *"$_CBOX_OOMGUARD_SH) >/dev/null 2>&1 & exec tail"* ]]
+    [[ "$output" == *$'\n'"$CBOX_IMAGE"$'\nsh\n-c\n( ('"$_CBOX_MEMLOG_SH) >/dev/null 2>&1 & ); "* ]]
+    [[ "$output" == *"( ($_CBOX_OOMGUARD_SH) >/dev/null 2>&1 & ); exec tail -f /dev/null" ]]
   done
 }
 

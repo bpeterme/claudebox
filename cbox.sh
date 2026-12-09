@@ -9442,12 +9442,14 @@ _cbox_create() {
   # finished processes piled up until the process limit stopped the container.
   # The command itself only has to keep the container running; next to it runs
   # the memory log (_CBOX_MEMLOG_SH) and earlyoom (_CBOX_OOMGUARD_SH), from
-  # every start of the container.
+  # every start of the container. Each starts detached, `( (…) & )`, so the
+  # init collects it when it ends (e.g. an image without earlyoom); as a
+  # child of tail, which never waits, it would stay behind as a zombie.
   args+=(
     --init
     --label "cbox.init=runtime"
     "$CBOX_IMAGE"
-    sh -c "($_CBOX_MEMLOG_SH) >/dev/null 2>&1 & ($_CBOX_OOMGUARD_SH) >/dev/null 2>&1 & exec tail -f /dev/null"
+    sh -c "( ($_CBOX_MEMLOG_SH) >/dev/null 2>&1 & ); ( ($_CBOX_OOMGUARD_SH) >/dev/null 2>&1 & ); exec tail -f /dev/null"
   )
 
   # The runtime's progress steps and the container id it prints are noise

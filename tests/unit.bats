@@ -9407,6 +9407,37 @@ print(say_argv({}))' "$lib"
   [ "$text" = "First reply here." ]
 }
 
+@test "warden say: a recording that starts (voice input) stops the reply being read" {
+  _say_setup
+  # A fake pactl subscribe: reports a new recording once the test makes $WT/mic.
+  cat > "$WT/pactl" <<SH
+#!/bin/sh
+printf '%s\n' "\$@" > "$WT/pactl.argv"
+echo "Event 'change' on sink #0"
+while [ ! -e "$WT/mic" ]; do sleep 0.05; done
+echo "Event 'new' on source-output #7"
+exec sleep 30
+SH
+  chmod +x "$WT/pactl"
+  export CBOX_PACTL_CMD="$WT/pactl"
+  sock=$(_cbox_audio_socket); mkdir -p "${sock%/*}"; : > "$sock"
+  url=$(_warden_url)
+  curl -s -X POST --data-binary 'A long reply.' "$url/say"
+  _said 1
+  first=$(basename "$(ls "$WT"/said/*.argv)" .argv)
+  for i in $(seq 1 50); do [ -e "$WT/pactl.argv" ] && break; sleep 0.1; done
+  sleep 0.3
+  kill -0 "$first"                          # still speaking: no recording yet
+  touch "$WT/mic"
+  for i in $(seq 1 50); do kill -0 "$first" 2>/dev/null || break; sleep 0.1; done
+  stopped=no; kill -0 "$first" 2>/dev/null || stopped=yes
+  argv=$(cat "$WT/pactl.argv")
+  rm -f "$sock"; unset CBOX_PACTL_CMD
+  _say_teardown
+  [ "$stopped" = yes ]
+  [ "$argv" = $'-s\nunix:'"$sock"$'\nsubscribe' ]
+}
+
 @test "warden say: list, test and doctor show the resource and check the voice" {
   _say_setup
   run _cbox_warden_python list "$CBOX_WARDEN_DIR" "$PWD"

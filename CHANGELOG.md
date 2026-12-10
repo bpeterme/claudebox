@@ -4,6 +4,10 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-10
 
+- **Dictating stops the reading:** when you start voice input with `/voice` while a reply is being read aloud, the reading stops, so it no longer talks over you. To skip the rest of a reply with one key, see "Spoken replies" in the warden docs.
+
+## 2026-12-10
+
 - **cbox starts again with spoken replies on:** in a project with `type = say` but no agent mail, `cbox` stopped with "prompt[@]: unbound variable".
 
 ## 2026-12-10

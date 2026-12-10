@@ -6142,6 +6142,10 @@ def dvc_allowed(r, method, path, query):
 # newest text stops the one still speaking (across containers); DELETE stops it.
 
 SAY_BIN = os.environ.get("CBOX_SAY_CMD") or "/usr/bin/say"  # tests: a fake say
+# Voice input: while a reply is read, a new recording on cbox's PulseAudio
+# (/voice in a container) stops it. -s names the socket, so pactl never
+# starts a PulseAudio of its own.
+PACTL_BIN = os.environ.get("CBOX_PACTL_CMD") or shutil.which("pactl") or ""  # tests: a fake pactl
 SAY_SPEAK = ("closing", "first", "all")
 SAY_PROGRAM_RE = re.compile(r"^~?/[A-Za-z0-9_./-]+$")
 SAY_VOICE_RE = re.compile(r"^[A-Za-z0-9 ()._'-]{1,64}$")
@@ -6278,8 +6282,32 @@ class Speaker:
             except OSError:
                 pass
             cls.proc = proc
-            threading.Thread(target=proc.wait, daemon=True).start()
+            threading.Thread(target=cls._mic_watch, args=(proc,), daemon=True).start()
             return True
+
+    @classmethod
+    def _mic_watch(cls, proc):
+        """Waits for say to end; meanwhile, a recording that starts stops it."""
+        sock = os.environ.get("CBOX_PULSE_SOCKET", "")
+        if not (PACTL_BIN and sock and os.path.exists(sock)):
+            proc.wait()
+            return
+        try:
+            watch = subprocess.Popen([PACTL_BIN, "-s", f"unix:{sock}", "subscribe"], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                     errors="replace", start_new_session=True)
+        except OSError:
+            proc.wait()
+            return
+        threading.Thread(target=lambda: (proc.wait(), watch.terminate()), daemon=True).start()
+        for line in watch.stdout:
+            if "'new' on source-output" in line:
+                with cls.lock:
+                    if cls.proc is proc:
+                        cls._stop()
+                break
+        watch.terminate()
+        watch.wait()
 
 
 class Broker(http.server.BaseHTTPRequestHandler):
@@ -7694,6 +7722,7 @@ _cbox_warden_env() {
     "CBOX_AGENT_EGRESS=$(_cbox_agent_egress)"
     "CBOX_AGENT_HOMES=$(_cbox_agent_home_dirs)"
     "CBOX_VERBOSE=${CBOX_VERBOSE:-0}" "CBOX_MCP_CONFIG=$CBOX_MCP_CONFIG"
+    "CBOX_PULSE_SOCKET=$(_cbox_audio_socket)"
     "CBOX_SHARED_CONFIG_PATHS=$(_cbox_shared_config_names | sed "s|^|${XDG_CONFIG_HOME:-$HOME/.config}/|")"
   )
 }

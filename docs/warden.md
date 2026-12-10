@@ -543,6 +543,13 @@ dropped.
 **Quiet:**
 
 - A new reply cuts off the one still being read.
+- Voice input cuts it off too: when you start dictating with `/voice`
+  (`CBOX_AUDIO=1`), the reading stops, so it doesn't talk over you.
+- To skip the rest of a reply with one key, make a shortcut in the Shortcuts
+  app: add a "Run Shell Script" action with `killall say` (the first time,
+  turn on Shortcuts > Settings > Advanced > Allow Running Scripts), then give
+  it a key under the shortcut's details (ⓘ) > Add Keyboard Shortcut. The next
+  reply is read again as usual.
 - Tell Claude "stop reading aloud": it stops now and stays quiet until you say
   "read aloud again" (or the container stops).
 

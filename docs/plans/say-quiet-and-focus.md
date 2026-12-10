@@ -1,11 +1,11 @@
 # Plan: a key that stops the reading, and reading only where you look
 
-Status: part A built and Mac-verified 2026-12-10; part B built 2026-12-10 (claudebox + cmux-safe-mcp), not Mac-verified yet. Builds on [say.md](say.md) (spoken replies) and the voice-input stop (a new recording stops the reading).
+Status: part A built and Mac-verified 2026-12-10; part B built 2026-12-10 (claudebox + cmux-safe-mcp), Mac-verified for workspaces; the pane check was dropped (see below). Builds on [say.md](say.md) (spoken replies) and the voice-input stop (a new recording stops the reading).
 
 ## Goals
 
 - **One key stops the reply being read**, without starting a Claude turn and without touching the replies that come after it.
-- **Parallel sessions don't talk over your work.** A reply is read only when you look at the session it came from (its cmux pane, or its window or tab in another terminal). Until then it waits, and it is read when you come back.
+- **Parallel sessions don't talk over your work.** A reply is read only when you look at the session it came from (its cmux workspace, or its window or tab in another terminal). Until then it waits, and it is read when you come back.
 - **claudebox stays terminal-neutral.** It never asks cmux (or any terminal) directly; it runs a program you name. The cmux program ships with cmux-safe-mcp.
 
 Not in this plan: a key that works outside Claude Code (the Shortcuts app or Karabiner do that, see the warden docs); "sending a message stops the reading" (parked; a new reply already cuts off the old one).
@@ -41,15 +41,16 @@ when = cmux-safe-mcp focused   # optional; a host program that answers "is this 
 
 ### cmux-safe-mcp: `cmux-safe-mcp focused`
 
-A subcommand, not an MCP tool: reads `CMUX_WORKSPACE_ID` and `CMUX_SURFACE_ID` from its environment and exits 0 only when
+A subcommand, not an MCP tool: reads `CMUX_WORKSPACE_ID` from its environment and exits 0 only when
 
 1. cmux is the frontmost app, and
-2. that workspace is the selected one in cmux's key window, and
-3. that surface has the keyboard focus in it.
+2. that workspace is the one shown.
 
-It exits 1 otherwise, and 2 when it cannot tell (cmux not reachable, ids missing). Checked on the Mac 2026-12-10: `cmux identify --json --id-format both --no-caller` has a `focused` block (the surface compared by ref or UUID); `lsappinfo front` + `lsappinfo info -only bundleid` gives the app in front, compared with identify's `bundle_identifier`. It must answer well under a second, since warden asks every second while a text waits.
+The first build also required the session's surface to have the keyboard focus. On the Mac (cmux 0.65.2, 2026-12-10) no value follows a click between panes: identify's `focused` block named the same pane wherever you clicked, and `list-panes`' `focused` flag never moved either. So in a workspace with several panes only one arbitrary pane was ever read. The check now stops at the workspace; a pane check can come back once cmux reports pane focus.
 
-Tests: claudebox, with a fake `when` program: waits while it says 1, speaks when it says 0, speaks on an error, newest per session wins, two sessions wait side by side, identity shape checked. cmux-safe-mcp, with a fake cmux: each of the three conditions, and exit 2 when cmux is missing.
+It exits 1 otherwise, and 2 when it cannot tell (cmux not reachable, ids missing). Checked on the Mac 2026-12-10: `cmux identify --json --id-format both --no-caller` has a `focused` block (its workspace compared by ref or UUID); `lsappinfo front` + `lsappinfo info -only bundleid` gives the app in front, compared with identify's `bundle_identifier`. It must answer well under a second, since warden asks every second while a text waits.
+
+Tests: claudebox, with a fake `when` program: waits while it says 1, speaks when it says 0, speaks on an error, newest per session wins, two sessions wait side by side, identity shape checked. cmux-safe-mcp, with a fake cmux: each condition, and exit 2 when cmux is missing.
 
 ## Order and size
 

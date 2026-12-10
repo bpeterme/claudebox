@@ -541,8 +541,9 @@ names a program on your Mac that says whether a session is in front. A reply
 then waits until you look at its session and is read when you do; if more
 replies come meanwhile, only the newest is read, and one that waits longer
 than an hour is dropped. With cmux, `when = cmux-safe-mcp focused` reads a
-reply when its pane has the focus and cmux is in front (cmux-safe-mcp
-2026-12-07 or newer). Any program works: it gets the session's terminal
+reply when its workspace is shown and cmux is in front (cmux-safe-mcp
+2026-12-07 or newer); two sessions in panes of the shown workspace are
+both read, since cmux does not report which pane you clicked into. Any program works: it gets the session's terminal
 variables (`CMUX_SURFACE_ID`, `TERM_SESSION_ID`, …, see `CBOX_SESSION_ENV`)
 and exits 0 for "in front", 1 for "not yet"; anything else, or no answer
 within 2 seconds, reads the reply right away. `/quiet` and `/mute` also drop

@@ -17,7 +17,8 @@ What Claude Code offers: a keybinding can run a built-in action or a slash comma
 1. **The command.** When spoken replies are on, cbox starts Claude Code with `--plugin-dir` pointing at a small plugin in the container holding `commands/quiet.md` ("Stop reading the current reply aloud"). That gives `/quiet` autocomplete and a name a keybinding can use: plugin commands are named `/cbox:quiet` (plain `/quiet` is not expanded, checked 2026-12-10), so the binding is `"command:cbox:quiet"`. No file is written to the shared `~/.claude`.
 2. **The hook.** `cbox-say quiet` runs at `UserPromptSubmit` (added by `_cbox_hooks_json` next to the mail one). For `/quiet` (and `/cbox:quiet`) it sends `DELETE` to warden and answers `{"decision": "block", "reason": "Reading stopped."}`; for any other prompt it prints nothing.
 3. **The key.** The user adds one line to their Claude Code keybindings (`~/.claude/keybindings.json`, context `Chat`): `"<key>": "command:quiet"`. The docs show it. fn + Esc cannot work: terminals never send fn, so Claude Code would see plain Esc, which cancels the turn.
-4. **What it stops.** Only the reply being read now. Replies waiting for focus (part B) stay waiting.
+4. **`/cbox:mute` and `/cbox:unmute`** (added 2026-12-10, user: per session): mute stops the reading and writes `/tmp/cbox-say-off-<session_id>`, which the Stop hook checks; unmute removes it. "Stop reading aloud" told to Claude still mutes the whole container.
+5. **What it stops.** Only the reply being read now. Replies waiting for focus (part B) stay waiting.
 
 Tests: the hook blocks `/quiet` and `/cbox:quiet` and sends DELETE to a fake warden; other prompts pass with no output; the plugin folder holds the command; the hooks JSON has the quiet hook only when say is on. Mac check: the key runs `/quiet` in an interactive session, the reading stops, no turn starts.
 

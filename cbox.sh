@@ -4755,16 +4755,23 @@ _cbox_hooks_json() {
 }
 
 # Shell lines (the session's zsh) that write cbox's Claude Code plugin to
-# _CBOX_PLUGIN: /cbox:quiet, so /quiet autocompletes and a key can run it
-# ("command:cbox:quiet"). Its text never reaches Claude: cbox-say quiet blocks it.
+# _CBOX_PLUGIN: /cbox:quiet, /cbox:mute and /cbox:unmute, so they autocomplete
+# and a key can run them ("command:cbox:quiet"). Their text never reaches
+# Claude: cbox-say quiet blocks it.
 _cbox_plugin_run() {
-  local manifest command
+  local manifest name text body
   manifest=$(printf '{"name":"cbox","description":"cbox session commands"}\n' | base64 | tr -d '\n')
-  command=$(printf -- '---\ndescription: Stop reading the current reply aloud (cbox)\n---\n%s\n' \
-    "Stopped by cbox before it reaches Claude." | base64 | tr -d '\n')
-  printf '%s' "mkdir -p $_CBOX_PLUGIN/.claude-plugin $_CBOX_PLUGIN/commands" \
-    " && print -rn -- '$manifest' | base64 -d >| $_CBOX_PLUGIN/.claude-plugin/plugin.json" \
-    " && print -rn -- '$command' | base64 -d >| $_CBOX_PLUGIN/commands/quiet.md"
+  printf '%s' "rm -rf $_CBOX_PLUGIN && mkdir -p $_CBOX_PLUGIN/.claude-plugin $_CBOX_PLUGIN/commands" \
+    " && print -rn -- '$manifest' | base64 -d >| $_CBOX_PLUGIN/.claude-plugin/plugin.json"
+  while IFS='|' read -r name text; do
+    body=$(printf -- '---\ndescription: %s (cbox)\n---\n%s\n' "$text" \
+      "Handled by cbox before it reaches Claude." | base64 | tr -d '\n')
+    printf '%s' " && print -rn -- '$body' | base64 -d >| $_CBOX_PLUGIN/commands/$name.md"
+  done <<'CMDS'
+quiet|Stop reading the current reply aloud
+mute|Stop reading aloud for the rest of this session
+unmute|Read replies aloud again in this session
+CMDS
 }
 
 # Claude Code settings (claude --settings) for a safe session.
@@ -4839,8 +4846,9 @@ _cbox_say_py() {
 #   cbox-say        Stop (async): reads the turn's reply aloud on the Mac.
 #   cbox-say note   SessionStart: tells Claude how to mute it.
 #   cbox-say stop   ends the speech running now.
-#   cbox-say quiet  UserPromptSubmit: /quiet (or /cbox:quiet) ends the speech
-#                   running now and never reaches Claude.
+#   cbox-say quiet  UserPromptSubmit: /quiet ends the speech running now,
+#                   /mute also mutes this session, /unmute reads aloud again
+#                   (each also as /cbox:…); they never reach Claude.
 # WARDEN_SAY: the resource; WARDEN_SAY_SPEAK: closing | first | all | <program>.
 import json, os, re, subprocess, sys, time, unicodedata, urllib.request
 
@@ -5004,8 +5012,18 @@ def program(path, raw):
     return p.stdout.decode("utf-8", "replace")
 
 
+def session_mute(raw):
+    """This session's mute file (/mute), or None without a usable session id."""
+    try:
+        sid = json.loads(raw or b"{}").get("session_id", "")
+    except (ValueError, AttributeError):
+        return None
+    return f"{MUTE}-{sid}" if isinstance(sid, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid) else None
+
+
 def reply(raw):
-    if os.path.exists(MUTE):
+    muted = session_mute(raw)
+    if os.path.exists(MUTE) or (muted and os.path.exists(muted)):
         return 0
     speak = os.environ.get("WARDEN_SAY_SPEAK", "closing")
     if speak not in ("closing", "first", "all"):
@@ -5029,19 +5047,41 @@ def reply(raw):
     return 0
 
 
-QUIET = ("/quiet", "/cbox:quiet")
+QUIET = {f"{pre}{word}": word for pre in ("/", "/cbox:") for word in ("quiet", "mute", "unmute")}
 
 
 def quiet(raw):
-    """/quiet: stop the speech now; the prompt is blocked, so no turn starts."""
+    """/quiet stops the speech now, /mute also mutes this session, /unmute
+    undoes that. The prompt is blocked, so no turn starts."""
     try:
         prompt = json.loads(raw or b"{}").get("prompt", "")
     except (ValueError, AttributeError):
         return 0
-    if not isinstance(prompt, str) or prompt.strip() not in QUIET:
+    word = QUIET.get(prompt.strip()) if isinstance(prompt, str) else None
+    if not word:
         return 0
-    post("", "DELETE")
-    print(json.dumps({"decision": "block", "reason": "Reading stopped."}))
+    muted = session_mute(raw)
+    if word == "unmute":
+        if muted:
+            try:
+                os.remove(muted)
+            except OSError:
+                pass
+        reason = "Reading aloud again."
+        if os.path.exists(MUTE):
+            reason += " (Claude was told to stop reading aloud: ask it to read aloud again.)"
+    else:
+        post("", "DELETE")
+        reason = "Reading stopped."
+        if word == "mute":
+            try:
+                if not muted:
+                    raise OSError
+                open(muted, "a").close()
+                reason = "Muted for this session; /cbox:unmute reads aloud again."
+            except OSError:
+                reason = "Reading stopped; this session could not be muted."
+    print(json.dumps({"decision": "block", "reason": reason}))
     return 0
 
 

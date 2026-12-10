@@ -9595,6 +9595,33 @@ _hook() { printf '{"transcript_path":"%s","hook_event_name":"Stop"}' "$TR" | "$C
   [ "$got" = $'DELETE/w/tok/say\n\n--\nDELETE/w/tok/say\n\n--' ]
 }
 
+@test "cbox-say quiet: /mute stops and mutes only this session; /unmute reads aloud again" {
+  _cbox_say_setup
+  rm -f /tmp/cbox-say-off-s1 /tmp/cbox-say-off-s2
+  _transcript 'Hello.'
+  q() { printf '{"session_id":"%s","prompt":"%s"}' "$1" "$2" | "$CS" quiet; }
+  stop() { printf '{"session_id":"%s","transcript_path":"%s"}' "$1" "$TR" | "$CS"; }
+  run q s1 /cbox:mute
+  [ "$output" = '{"decision": "block", "reason": "Muted for this session; /cbox:unmute reads aloud again."}' ]
+  [ -e /tmp/cbox-say-off-s1 ]
+  [ "$(cat "$SAY_GOT")" = $'DELETE/w/tok/say\n\n--' ]; rm -f "$SAY_GOT"
+  stop s1                                   # muted: nothing sent
+  [ ! -e "$SAY_GOT" ]
+  stop s2                                   # another session still speaks
+  grep -qx 'Hello.' "$SAY_GOT"; rm -f "$SAY_GOT"
+  run q s1 /unmute
+  [ "$output" = '{"decision": "block", "reason": "Reading aloud again."}' ]
+  [ ! -e /tmp/cbox-say-off-s1 ]
+  [ ! -e "$SAY_GOT" ]                       # unmute stops nothing
+  stop s1
+  grep -qx 'Hello.' "$SAY_GOT"
+  # No usable session id: the reading stops, the session is not muted.
+  run q '../x' /mute
+  [ "$output" = '{"decision": "block", "reason": "Reading stopped; this session could not be muted."}' ]
+  ! ls /tmp/cbox-say-off-* 2>/dev/null
+  _cbox_say_teardown
+}
+
 @test "Claude start: spoken replies add cbox-say's hooks, with mail's in one file; safe sessions never get them" {
   run _claude_start_run normal "" "" say
   [[ "${lines[0]}" == *"; claude --settings $_CBOX_HOOKS --plugin-dir $_CBOX_PLUGIN" ]]
@@ -9614,11 +9641,13 @@ print([c["command"].split("/")[-1] for ev in ("SessionStart", "Stop", "UserPromp
   [[ "${lines[0]}" != *--plugin-dir* ]]
 }
 
-@test "Claude start: the plugin with /cbox:quiet is written before claude starts" {
+@test "Claude start: the plugin with /cbox:quiet, mute and unmute is written before claude starts" {
   run _claude_start_run normal "" "" say
   P="$BATS_TMPDIR/plugin"; rm -rf "$P"
   zsh -c "$(_CBOX_PLUGIN=$P _cbox_plugin_run)"
   [ "$(cat "$P/.claude-plugin/plugin.json")" = '{"name":"cbox","description":"cbox session commands"}' ]
   grep -qx 'description: Stop reading the current reply aloud (cbox)' "$P/commands/quiet.md"
+  grep -qx 'description: Stop reading aloud for the rest of this session (cbox)' "$P/commands/mute.md"
+  grep -qx 'description: Read replies aloud again in this session (cbox)' "$P/commands/unmute.md"
   [[ "${lines[0]}" == "$(_cbox_plugin_run); "* ]]
 }

@@ -546,8 +546,10 @@ dropped.
 - Voice input cuts it off too: when you start dictating with `/voice`
   (`CBOX_AUDIO=1`), the reading stops, so it doesn't talk over you.
 - `/quiet` stops the reply being read now; the replies after it are read as
-  usual. It never reaches Claude: no turn starts. (It shows as `/cbox:quiet`,
-  a command cbox adds to sessions with spoken replies.)
+  usual. `/mute` also keeps this session quiet until `/unmute`; other
+  sessions keep reading. None of them reaches Claude: no turn starts. (They
+  show as `/cbox:quiet`, `/cbox:mute` and `/cbox:unmute`, commands cbox adds
+  to sessions with spoken replies.)
 - To run `/quiet` with one key, add it to your Claude Code keybindings
   (`~/.claude/keybindings.json`), for example on fn + Backspace, which
   terminals send as `delete` (forward delete in Claude's prompt then stops
@@ -564,8 +566,9 @@ dropped.
   turn on Shortcuts > Settings > Advanced > Allow Running Scripts), then give
   it a key under the shortcut's details (ⓘ) > Add Keyboard Shortcut. The next
   reply is read again as usual.
-- Tell Claude "stop reading aloud": it stops now and stays quiet until you say
-  "read aloud again" (or the container stops).
+- Tell Claude "stop reading aloud": it stops now and the whole container stays
+  quiet, all its sessions, until you say "read aloud again" (or the container
+  stops).
 
 **Good to know:**
 

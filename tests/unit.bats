@@ -67,6 +67,8 @@ PL
 # running would hold bats' output open (bats then never exits) and keep ports
 # and sockets the following tests need.
 teardown() {
+  # cbox-say's fake warden (_cbox_say_setup).
+  if [[ -n "${SAY_PID:-}" ]]; then kill "$SAY_PID" 2>/dev/null || true; fi
   if [[ -n "${UP_PID:-}" ]]; then
     # A failed warden test: the broker's own log says why.
     [[ -n "${BATS_TEST_COMPLETED:-}" ]] || {
@@ -9427,15 +9429,24 @@ class H(http.server.BaseHTTPRequestHandler):
         open(sys.argv[2], "ab").write(self.path.encode() + b"\n" + body + b"\n--\n")
         self.send_response(204); self.end_headers()
     def log_message(self, *a): pass
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()' "$SAY_PORT" "$SAY_GOT" &
+http.server.HTTPServer.server_bind = lambda self: http.server.socketserver.TCPServer.server_bind(self)
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()' "$SAY_PORT" "$SAY_GOT" </dev/null >/dev/null 2>&1 3>&- &
   SAY_PID=$!
   export WARDEN_URL="http://127.0.0.1:$SAY_PORT/w/tok" WARDEN_SAY=say
   rm -f /tmp/cbox-say-off
-  sleep 0.3
+  # A cold python3 on macOS can take seconds to listen.
+  python3 -c '
+import socket, sys, time
+for _ in range(150):
+    try:
+        socket.create_connection(("127.0.0.1", int(sys.argv[1])), 0.2).close(); break
+    except OSError:
+        time.sleep(0.1)' "$SAY_PORT"
 }
 
 _cbox_say_teardown() {
   kill "$SAY_PID" 2>/dev/null || true
+  SAY_PID=""
   unset WARDEN_URL WARDEN_SAY WARDEN_SAY_SPEAK
 }
 

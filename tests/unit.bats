@@ -9440,6 +9440,98 @@ SH
   [ "$argv" = $'-s\nunix:'"$sock"$'\nsubscribe' ]
 }
 
+# A fake `when` program: answers with the exit code in $WT/focus-<surface>
+# (default 1: not in front) and logs the surface it was asked about.
+_say_when_setup() {
+  cat > "$WT/when" <<SH
+#!/bin/sh
+echo "\${CMUX_SURFACE_ID:-none} \$*" >> "$WT/when.log"
+f="$WT/focus-\${CMUX_SURFACE_ID:-none}"
+[ -e "\$f" ] && exit "\$(cat "\$f")"
+exit 1
+SH
+  chmod +x "$WT/when"
+  printf 'when = %s focused\n' "$WT/when" >> "$CBOX_WARDEN_DIR/resources"
+}
+
+# POSTs text as session $1 of the cmux surface $2.
+_say_as() {
+  local term
+  term=$(printf '{"CMUX_SURFACE_ID":"%s","NOT_ALLOWED":"x"}' "$2" | base64 | tr -d '\n')
+  curl -s -o /dev/null -w '%{http_code}' -X POST -H "X-Cbox-Session: $1" -H "X-Cbox-Term: $term" \
+    --data-binary "$3" "$(_warden_url)/say"
+}
+
+_said_texts() {
+  local f
+  for f in "$WT"/said/*.txt; do [ -e "$f" ] && { cat "$f"; echo; }; done | sort | tr '\n' '|'
+}
+
+@test "warden say: with when, a reply waits until its session is in front; newest per session wins" {
+  _say_setup
+  _say_when_setup
+  got=$(_say_as s1 SURF-A 'First from A.')
+  sleep 1.5
+  [ -z "$(_said_texts)" ]                   # A not in front: waits
+  grep -q '^SURF-A focused$' "$WT/when.log"  # asked with the session's surface, nothing else
+  ! grep -q NOT_ALLOWED "$WT/when.log"
+  sleep 0.2
+  got+=$(_say_as s1 SURF-A 'Second from A.')
+  sleep 1.1
+  got+=$(_say_as s2 SURF-B 'From B.')
+  echo 0 > "$WT/focus-SURF-A"
+  for i in $(seq 1 40); do [ -n "$(_said_texts)" ] && break; sleep 0.1; done
+  sleep 1.5
+  a=$(_said_texts)
+  echo 0 > "$WT/focus-SURF-B"
+  for i in $(seq 1 40); do [ "$(_said_texts)" != "$a" ] && break; sleep 0.1; done
+  b=$(_said_texts)
+  _say_teardown
+  [ "$got" = "204204204" ]
+  [ "$a" = "Second from A.|" ]                # the newest of A; B still waits
+  [ "$b" = "From B.|Second from A.|" ]
+}
+
+@test "warden say: with when, a stop drops the session's waiting reply; a broken when reads right away" {
+  _say_setup
+  _say_when_setup
+  _say_as s1 SURF-A 'Waiting.' >/dev/null
+  sleep 0.5
+  curl -s -X DELETE -H "X-Cbox-Session: s1" "$(_warden_url)/say"
+  echo 0 > "$WT/focus-SURF-A"
+  sleep 1.5
+  [ -z "$(_said_texts)" ]                   # dropped by the stop
+  echo 3 > "$WT/focus-SURF-B"
+  sleep 0.6
+  _say_as s2 SURF-B 'Read anyway.' >/dev/null
+  for i in $(seq 1 30); do [ -n "$(_said_texts)" ] && break; sleep 0.1; done
+  log=$(cat "$CBOX_WARDEN_DIR/broker.log")
+  _say_teardown
+  [ "$(_said_texts)" = "Read anyway.|" ]
+  [[ "$log" == *"focused: exit 3 — read now"* ]]
+}
+
+@test "warden say: when must be a plain command; list and test show it" {
+  lib=$(_warden_lib)
+  run python3 -c '
+exec(open(__import__("sys").argv[1]).read())
+for v in ("cmux-safe-mcp focused", "~/bin/front --pane", "x; rm -rf /", "-x", "a $(b)", ""):
+    print(validate("say", {"type": "say", "when": v}))' "$lib"
+  [ "${lines[0]}" = None ]
+  [ "${lines[1]}" = None ]
+  [[ "${lines[2]}" == "when must be a program on this Mac"* ]]
+  [[ "${lines[3]}" == "when must be"* ]]
+  [[ "${lines[4]}" == "when must be"* ]]
+  [[ "${lines[5]}" == "when must be"* ]]
+  _say_setup
+  printf 'when = no-such-program-here focused\n' >> "$CBOX_WARDEN_DIR/resources"
+  run _cbox_warden_python list "$CBOX_WARDEN_DIR" "$PWD"
+  [[ "$output" == *"speak = closing, when = no-such-program-here focused  [every container]"* ]]
+  run _cbox_warden_python say-check "$CBOX_WARDEN_DIR"
+  _say_teardown
+  [[ "$output" == *"when = no-such-program-here focused: no-such-program-here not found — replies are read right away"* ]]
+}
+
 @test "warden say: list, test and doctor show the resource and check the voice" {
   _say_setup
   run _cbox_warden_python list "$CBOX_WARDEN_DIR" "$PWD"
@@ -9467,7 +9559,9 @@ import http.server, sys
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        open(sys.argv[2], "ab").write(self.command.encode() * (self.command != "POST") + self.path.encode() + b"\n" + body + b"\n--\n")
+        who = " ".join(self.headers.get(h, "") for h in ("X-Cbox-Session", "X-Cbox-Term")).strip()
+        open(sys.argv[2], "ab").write(self.command.encode() * (self.command != "POST") + self.path.encode()
+                                      + (" " + who).rstrip().encode() + b"\n" + body + b"\n--\n")
         self.send_response(204); self.end_headers()
     do_DELETE = do_POST
     def log_message(self, *a): pass
@@ -9475,6 +9569,7 @@ http.server.HTTPServer.server_bind = lambda self: http.server.socketserver.TCPSe
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()' "$SAY_PORT" "$SAY_GOT" </dev/null >/dev/null 2>&1 3>&- &
   SAY_PID=$!
   export WARDEN_URL="http://127.0.0.1:$SAY_PORT/w/tok" WARDEN_SAY=say
+  unset CBOX_SESSION_TERM  # set when the tests run in a cbox session
   rm -f /tmp/cbox-say-off
   # A cold python3 on macOS can take seconds to listen.
   python3 -c '
@@ -9604,11 +9699,12 @@ _hook() { printf '{"transcript_path":"%s","hook_event_name":"Stop"}' "$TR" | "$C
   run q s1 /cbox:mute
   [ "$output" = '{"decision": "block", "reason": "Muted for this session; /cbox:unmute reads aloud again."}' ]
   [ -e /tmp/cbox-say-off-s1 ]
-  [ "$(cat "$SAY_GOT")" = $'DELETE/w/tok/say\n\n--' ]; rm -f "$SAY_GOT"
+  [ "$(cat "$SAY_GOT")" = $'DELETE/w/tok/say s1\n\n--' ]; rm -f "$SAY_GOT"
   stop s1                                   # muted: nothing sent
   [ ! -e "$SAY_GOT" ]
-  stop s2                                   # another session still speaks
-  grep -qx 'Hello.' "$SAY_GOT"; rm -f "$SAY_GOT"
+  CBOX_SESSION_TERM=eyJhIjoiYiJ9 stop s2    # another session still speaks, with its session and terminal
+  grep -qx 'Hello.' "$SAY_GOT"
+  grep -qx '/w/tok/say s2 eyJhIjoiYiJ9' "$SAY_GOT"; rm -f "$SAY_GOT"
   run q s1 /unmute
   [ "$output" = '{"decision": "block", "reason": "Reading aloud again."}' ]
   [ ! -e /tmp/cbox-say-off-s1 ]

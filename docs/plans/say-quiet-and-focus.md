@@ -1,6 +1,6 @@
 # Plan: a key that stops the reading, and reading only where you look
 
-Status: part A built 2026-12-10 (not Mac-verified yet); part B planned. Builds on [say.md](say.md) (spoken replies) and the voice-input stop (a new recording stops the reading).
+Status: part A built and Mac-verified 2026-12-10; part B built 2026-12-10 (claudebox + cmux-safe-mcp), not Mac-verified yet. Builds on [say.md](say.md) (spoken replies) and the voice-input stop (a new recording stops the reading).
 
 ## Goals
 
@@ -34,7 +34,7 @@ when = cmux-safe-mcp focused   # optional; a host program that answers "is this 
 
 - **Which session.** `cbox-say` sends the session's terminal identity with each text: `CBOX_SESSION_TERM`, which the container already has (base64 JSON of `TERM_PROGRAM`, `CMUX_WORKSPACE_ID`, `CMUX_SURFACE_ID`, …, the same names the MCP relay uses). warden checks its shape (known names, plain values) and drops anything else.
 - **The question.** warden runs the `when` program with those values in its environment and nothing on stdin. Exit 0: the session is in front, speak now. Exit 1: not in front, ask again in a second. Anything else, or no answer within 2 seconds: log one line and speak (a broken helper must not silence everything).
-- **Waiting.** One waiting text per session; a newer reply from the same session replaces it (newest wins, as today). Texts from different sessions wait side by side. A waiting text is dropped when its container stops, or after 1 hour.
+- **Waiting.** One waiting text per session; a newer reply from the same session replaces it (newest wins, as today). Texts from different sessions wait side by side. A waiting text is dropped after 1 hour (built without the container-stop drop: the hour covers it). `/quiet` and `/mute` drop their session's waiting text.
 - **Speaking.** Unchanged: one voice on the Mac, a new text cuts off the one being read, voice input stops it, `/quiet` stops it.
 - **Without `when`:** exactly today's behavior.
 - The program path comes from the resources file only (never from a container or a project's `.cbox`), like `say` itself.
@@ -47,7 +47,7 @@ A subcommand, not an MCP tool: reads `CMUX_WORKSPACE_ID` and `CMUX_SURFACE_ID` f
 2. that workspace is the selected one in cmux's key window, and
 3. that surface has the keyboard focus in it.
 
-It exits 1 otherwise, and 2 when it cannot tell (cmux not reachable, ids missing). Which cmux CLI calls give these answers is checked on the Mac first (`cmux identify`, `list-panes --json`, `list-windows --json`, and the frontmost app). It must answer well under a second, since warden asks every second while a text waits.
+It exits 1 otherwise, and 2 when it cannot tell (cmux not reachable, ids missing). Checked on the Mac 2026-12-10: `cmux identify --json --id-format both --no-caller` has a `focused` block (the surface compared by ref or UUID); `lsappinfo front` + `lsappinfo info -only bundleid` gives the app in front, compared with identify's `bundle_identifier`. It must answer well under a second, since warden asks every second while a text waits.
 
 Tests: claudebox, with a fake `when` program: waits while it says 1, speaks when it says 0, speaks on an error, newest per session wins, two sessions wait side by side, identity shape checked. cmux-safe-mcp, with a fake cmux: each of the three conditions, and exit 2 when cmux is missing.
 

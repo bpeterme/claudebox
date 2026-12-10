@@ -4,6 +4,7 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-10
 
+- **Replies are read where you look:** with several sessions side by side, add `when = cmux-safe-mcp focused` to your `say` resource (`cbox warden edit`), and a reply is read only when you look at its cmux pane; until then it waits. Other terminals can use a program of their own. See "Spoken replies" in the warden docs.
 - **`/quiet`, `/mute` and `/unmute`:** type `/quiet` (or press the key you give it) and the reply being read stops; the next reply is read as usual. `/mute` keeps this session quiet until `/unmute`, while other sessions keep reading. None of them reaches Claude. To put it on a key such as fn + Backspace, see "Spoken replies" in the warden docs.
 - **Dictating stops the reading:** when you start voice input with `/voice` while a reply is being read aloud, the reading stops, so it no longer talks over you.
 

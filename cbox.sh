@@ -4984,12 +4984,24 @@ def speech(md):
 
 # --- the hooks --------------------------------------------------------------------
 
-def post(text, method="POST"):
+def post(text, method="POST", raw=b""):
+    """Sends text to warden (DELETE: stop), with the session it came from:
+    warden can wait until that session is in front (say's when = …)."""
     url, name = os.environ.get("WARDEN_URL", ""), os.environ.get("WARDEN_SAY", "")
     if not url or not name:
         return
+    headers = {"Content-Type": "text/plain; charset=utf-8"}
+    try:
+        sid = json.loads(raw or b"{}").get("session_id", "")
+    except (ValueError, AttributeError):
+        sid = ""
+    if isinstance(sid, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid):
+        headers["X-Cbox-Session"] = sid
+    term = os.environ.get("CBOX_SESSION_TERM", "")
+    if re.fullmatch(r"[A-Za-z0-9+/=]{1,4096}", term):
+        headers["X-Cbox-Term"] = term
     req = urllib.request.Request(f"{url}/{name}", data=text.encode() if text else None, method=method,
-                                 headers={"Content-Type": "text/plain; charset=utf-8"})
+                                 headers=headers)
     try:
         urllib.request.urlopen(req, timeout=3).close()
     except (OSError, ValueError) as e:
@@ -5043,7 +5055,7 @@ def reply(raw):
         text = pick(items, speak)
     text = speech(text)
     if text:
-        post(text)
+        post(text, raw=raw)
     return 0
 
 
@@ -5071,7 +5083,7 @@ def quiet(raw):
         if os.path.exists(MUTE):
             reason += " (Claude was told to stop reading aloud: ask it to read aloud again.)"
     else:
-        post("", "DELETE")
+        post("", "DELETE", raw)
         reason = "Reading stopped."
         if word == "mute":
             try:
@@ -5137,7 +5149,7 @@ _cbox_warden_py() {
   _cbox_whatsapp_py
   _cbox_mail_py
   cat <<'PYEOF'
-import base64, configparser, datetime, hashlib, hmac, http.client, http.server, ipaddress, json, os, re, secrets, select, shutil, signal, socket, socketserver, ssl, struct, subprocess, sys, threading, time
+import base64, configparser, datetime, hashlib, hmac, http.client, http.server, ipaddress, json, os, re, secrets, select, shlex, shutil, signal, socket, socketserver, ssl, struct, subprocess, sys, threading, time
 from fnmatch import fnmatchcase
 from urllib.parse import urlsplit, unquote, parse_qsl, quote, urlencode
 
@@ -6229,6 +6241,12 @@ SAY_VOICE_RE = re.compile(r"^[A-Za-z0-9 ()._'-]{1,64}$")
 SAY_MAX = 4000
 SAY_BODY_MAX = 64 * 1024
 SAY_REST = "The rest is on screen."
+# when = <host program>: a reply waits until the program says its session is
+# in front (exit 0); 1: ask again in a second; anything else: speak anyway.
+SAY_WHEN_WORD_RE = re.compile(r"^[A-Za-z0-9_./~:=@%+-]{1,200}$")
+SAY_WAIT_SECONDS = 3600
+SAY_SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
+SAY_TERM_VALUE_RE = re.compile(r"^[\x20-\x7e]{1,256}$")
 
 
 def say_speak_problem(v):
@@ -6237,10 +6255,24 @@ def say_speak_problem(v):
     return "must be closing, first, all or the path of a program in the container (e.g. ~/.claude/say-pick)"
 
 
+def say_when_argv(v):
+    """The when program's argv, or None when the value is not a plain command."""
+    try:
+        words = shlex.split(v)
+    except ValueError:
+        return None
+    if not 1 <= len(words) <= 8 or not all(SAY_WHEN_WORD_RE.match(w) for w in words) or words[0].startswith("-"):
+        return None
+    return [os.path.expanduser(words[0])] + words[1:]
+
+
 def validate_say(r):
-    extra = set(r) - {"type", "availability", "voice", "rate", "max", "speak"}
+    extra = set(r) - {"type", "availability", "voice", "rate", "max", "speak", "when"}
     if extra:
-        return f"{', '.join(sorted(extra))} is not used by type = say (it takes voice, rate, max, speak, availability)"
+        return (f"{', '.join(sorted(extra))} is not used by type = say "
+                "(it takes voice, rate, max, speak, when, availability)")
+    if "when" in r and not say_when_argv(r["when"]):
+        return "when must be a program on this Mac with plain arguments, e.g. when = cmux-safe-mcp focused"
     if r.get("voice") and not SAY_VOICE_RE.match(r["voice"]):
         return "voice must be a name from: say -v '?' (letters, digits, spaces, brackets)"
     for key, low, high in (("rate", 50, 600), ("max", 100, 50000)):
@@ -6316,6 +6348,11 @@ def say_check(name, r):
         hint = f" — closest: {', '.join(close)}" if close else ""
         return False, (f"{name}: voice '{v}' is not installed{hint} (list: say -v '?'; "
                        "Siri voices don't work with say)")
+    if r.get("when"):
+        argv = say_when_argv(r["when"]) or [""]
+        if not (shutil.which(argv[0]) if "/" not in argv[0] else os.access(argv[0], os.X_OK)):
+            return False, f"{name}: when = {r['when']}: {argv[0]} not found — replies are read right away"
+        return True, f"{name}: say found, voice {v or 'of the system'}, read when {r['when']} says so"
     return True, f"{name}: say found, voice {v or 'of the system'}"
 
 
@@ -6340,17 +6377,28 @@ class Speaker:
         cls.proc = None
 
     @classmethod
-    def speak(cls, box, r, text):
-        """Starts speaking; False when the container sent text less than a second ago."""
+    def speak(cls, box, r, text, session="-", term=None):
+        """Starts speaking, or with when = …, hands the text to Waiter; False when
+        the container sent text less than a second ago."""
         with cls.lock:
             now = time.monotonic()
             if now - cls.last.get(box, -10) < 1:
                 return False
             cls.last[box] = now
+        text = say_clean(text, int(r.get("max", SAY_MAX)))
+        if not text:
+            return True
+        if r.get("when"):
+            Waiter.add((box, session), r, text, term or {})
+            return True
+        cls.play(r, text)
+        return True
+
+    @classmethod
+    def play(cls, r, text):
+        """Speaks text now, cutting off what is being read."""
+        with cls.lock:
             cls._stop()
-            text = say_clean(text, int(r.get("max", SAY_MAX)))
-            if not text:
-                return True
             proc = subprocess.Popen(say_argv(r), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, start_new_session=True)
             try:
@@ -6360,7 +6408,6 @@ class Speaker:
                 pass
             cls.proc = proc
             threading.Thread(target=cls._mic_watch, args=(proc,), daemon=True).start()
-            return True
 
     @classmethod
     def _mic_watch(cls, proc):
@@ -6385,6 +6432,82 @@ class Speaker:
                 break
         watch.terminate()
         watch.wait()
+
+
+class Waiter:
+    """Replies waiting until their session is in front (say's when = …): one
+    per session, the newest wins; dropped after SAY_WAIT_SECONDS."""
+    cond = threading.Condition()
+    pending = {}  # (container, session) -> {"r", "text", "term", "since"}
+    thread = None
+
+    @classmethod
+    def add(cls, key, r, text, term):
+        with cls.cond:
+            cls.pending[key] = {"r": r, "text": text, "term": term, "since": time.monotonic()}
+            if not cls.thread:
+                cls.thread = threading.Thread(target=cls.loop, daemon=True)
+                cls.thread.start()
+            cls.cond.notify()
+
+    @classmethod
+    def drop(cls, key):
+        with cls.cond:
+            cls.pending.pop(key, None)
+
+    @classmethod
+    def ask(cls, item):
+        """0: speak now, 1: keep waiting. Problems speak now (logged)."""
+        argv = say_when_argv(item["r"].get("when", ""))
+        names = set(os.environ.get("CBOX_SESSION_ENV", "").split())
+        env = {k: v for k, v in os.environ.items() if k not in names}
+        env.update(item["term"])
+        try:
+            p = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE, timeout=2)
+        except (OSError, subprocess.SubprocessError, TypeError) as e:
+            log_line(Broker.d, f"say: when = {item['r'].get('when')} did not answer ({e.__class__.__name__}) — read now")
+            return 0
+        if p.returncode in (0, 1):
+            return p.returncode
+        why = p.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [f"exit {p.returncode}"]
+        log_line(Broker.d, f"say: when = {item['r'].get('when')}: {why[0][:200]} — read now")
+        return 0
+
+    @classmethod
+    def loop(cls):
+        while True:
+            with cls.cond:
+                while not cls.pending:
+                    cls.cond.wait()
+                items = list(cls.pending.items())
+            for key, item in items:
+                expired = time.monotonic() - item["since"] > SAY_WAIT_SECONDS
+                if not expired and cls.ask(item) == 1:
+                    continue
+                with cls.cond:
+                    if cls.pending.get(key) is not item:
+                        continue  # a newer reply or a stop came meanwhile
+                    del cls.pending[key]
+                if not expired:
+                    Speaker.play(item["r"], item["text"])
+            with cls.cond:
+                cls.cond.wait(1)
+
+
+def say_session(headers):
+    """(session, terminal identity) cbox-say sent along: the Claude session id
+    and the terminal variables CBOX_SESSION_ENV names, plain values only."""
+    sid = headers.get("X-Cbox-Session", "")
+    sid = sid if SAY_SESSION_RE.match(sid) else "-"
+    names = set(os.environ.get("CBOX_SESSION_ENV", "").split())
+    try:
+        data = json.loads(base64.b64decode(headers.get("X-Cbox-Term", "") or "e30=", validate=True))
+    except (ValueError, TypeError):
+        data = {}
+    term = {k: v for k, v in data.items() if k in names and isinstance(v, str) and SAY_TERM_VALUE_RE.match(v)} \
+        if isinstance(data, dict) else {}
+    return sid, term
 
 
 class Broker(http.server.BaseHTTPRequestHandler):
@@ -6554,6 +6677,9 @@ class Broker(http.server.BaseHTTPRequestHandler):
             return self.fail(404, f"'{name}' takes POST or DELETE on $WARDEN_URL/{name}", who)
         if self.command == "DELETE":
             Speaker.stop()
+            session, _ = say_session(self.headers)
+            if session != "-":
+                Waiter.drop((who, session))  # /quiet, /mute: this session's waiting reply too
             return self.send_bytes(204, b"", "text/plain")
         if self.command != "POST":
             return self.fail(405, f"'{name}' takes POST (text to speak) or DELETE (stop)", who)
@@ -6563,7 +6689,7 @@ class Broker(http.server.BaseHTTPRequestHandler):
         if len(body) > SAY_BODY_MAX:
             return self.fail(413, f"text too long (at most {SAY_BODY_MAX} bytes)", who)
         try:
-            started = Speaker.speak(who, r, body.decode("utf-8", "replace"))
+            started = Speaker.speak(who, r, body.decode("utf-8", "replace"), *say_session(self.headers))
         except OSError as e:
             return self.fail(502, f"say could not start: {error_text(e)}", who)
         if not started:
@@ -7348,7 +7474,7 @@ def cmd_list(d, project):
             continue
         if r.get("type") == "say":
             print(f"{'✔' if here else '·'} {n:<16} spoken replies, voice {r.get('voice') or 'of the system'}, "
-                  f"speak = {r.get('speak', 'closing')}  [{note}]")
+                  f"speak = {r.get('speak', 'closing')}{', when = ' + r['when'] if r.get('when') else ''}  [{note}]")
             if not say_here():
                 print("  ℹ needs macOS's say — off on this host")
             continue
@@ -7799,7 +7925,7 @@ _cbox_warden_env() {
     "CBOX_AGENT_EGRESS=$(_cbox_agent_egress)"
     "CBOX_AGENT_HOMES=$(_cbox_agent_home_dirs)"
     "CBOX_VERBOSE=${CBOX_VERBOSE:-0}" "CBOX_MCP_CONFIG=$CBOX_MCP_CONFIG"
-    "CBOX_PULSE_SOCKET=$(_cbox_audio_socket)"
+    "CBOX_PULSE_SOCKET=$(_cbox_audio_socket)" "CBOX_SESSION_ENV=$CBOX_SESSION_ENV"
     "CBOX_SHARED_CONFIG_PATHS=$(_cbox_shared_config_names | sed "s|^|${XDG_CONFIG_HOME:-$HOME/.config}/|")"
   )
 }

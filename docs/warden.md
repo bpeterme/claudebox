@@ -508,6 +508,7 @@ voice        = Ava (Premium)   # optional; default: the Mac's system voice
 rate         = 200             # optional; words per minute
 max          = 4000            # optional; characters per reply (about 3 minutes)
 speak        = closing         # optional; see below
+when         = cmux-safe-mcp focused   # optional; read only where you look, see below
 ```
 
 Then `cbox warden test say`: you hear a test line, or it names the voice it
@@ -534,6 +535,18 @@ Your own program runs in the container with Claude Code's Stop hook JSON on
 stdin (it has `transcript_path`); what it prints is read aloud. No output, an
 error, or more than 5 seconds: nothing is read. Problems go to
 `/tmp/cbox-say.log` in the container.
+
+**Only where you look:** with several sessions working side by side, `when`
+names a program on your Mac that says whether a session is in front. A reply
+then waits until you look at its session and is read when you do; if more
+replies come meanwhile, only the newest is read, and one that waits longer
+than an hour is dropped. With cmux, `when = cmux-safe-mcp focused` reads a
+reply when its pane has the focus and cmux is in front (cmux-safe-mcp
+2026-12-07 or newer). Any program works: it gets the session's terminal
+variables (`CMUX_SURFACE_ID`, `TERM_SESSION_ID`, …, see `CBOX_SESSION_ENV`)
+and exits 0 for "in front", 1 for "not yet"; anything else, or no answer
+within 2 seconds, reads the reply right away. `/quiet` and `/mute` also drop
+the session's waiting reply.
 
 **How it sounds:** Markdown is turned into sentences. Headings, list items
 and table rows each become a sentence; code blocks and inline code (paths,

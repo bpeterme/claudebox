@@ -7076,6 +7076,19 @@ PY
   [ "$output" = "✘ Unknown command: nonsense  (see cbox help)" ]
 }
 
+@test "help: cbox warden|account|mcp help, -h, --help show the topic's help" {
+  local topic word
+  for topic in warden account mcp; do
+    for word in help -h --help; do
+      run cbox "$topic" "$word"
+      [ "$status" -eq 0 ]
+      [ "$output" = "$(_cbox_help "$topic")" ]
+    done
+  done
+  run cbox warden nonsense
+  [[ "$output" == *"|log|help]"* ]]
+}
+
 # cbox() with the runtime faked: prints what a start would do.
 _start_fakes() {
   cd "$BATS_TMPDIR"
@@ -7355,8 +7368,8 @@ _system_down_stubs() {
 }
 
 @test "_cbox_complete: subcommands, ignoring -v and oc in front" {
-  [ "$(_cbox_complete mcp | tr '\n' ' ')" = "list import " ]
-  [ "$(_cbox_complete -v oc warden | tr '\n' ' ')" = "list edit secret approve test tools whatsapp mail log " ]
+  [ "$(_cbox_complete mcp | tr '\n' ' ')" = "list import help " ]
+  [ "$(_cbox_complete -v oc warden | tr '\n' ' ')" = "list edit secret approve test tools whatsapp mail log help " ]
   [ "$(_cbox_complete warden secret)" = "set" ]
   [ "$(_cbox_complete warden whatsapp)" = "pick" ]
   [ "$(_cbox_complete warden whatsapp pick chats)" = "--all" ]
@@ -7654,9 +7667,11 @@ for ev in ("SessionStart", "Stop", "UserPromptSubmit"):
   [ "$output" = $'SessionStart cbox-mail-watch arm True 86400 cbox: new agent mail\nStop cbox-mail-watch arm True 86400 cbox: new agent mail\nUserPromptSubmit cbox-mail-watch disarm False 10 -' ]
 }
 
-@test "_cbox_hooks_json: spoken replies without mail leave UserPromptSubmit out, bash-3.2-safe" {
-  run python3 -c 'import json, sys; print(sorted(json.load(sys.stdin)["hooks"]))' <<<"$(set -u; _cbox_hooks_json "" on)"
-  [ "$output" = "['SessionStart', 'Stop']" ]
+@test "_cbox_hooks_json: spoken replies without mail get note, reading and /quiet, bash-3.2-safe" {
+  run python3 -c 'import json, sys
+h = json.load(sys.stdin)["hooks"]
+print([c["command"].split("/")[-1] for ev in sorted(h) for c in h[ev][0]["hooks"]])' <<<"$(set -u; _cbox_hooks_json "" on)"
+  [ "$output" = "['cbox-say note', 'cbox-say', 'cbox-say quiet']" ]
   # macOS /bin/bash 3.2 treats "${arr[@]}" on an empty array as unbound under
   # `set -u`; newer bash (and this test runner) does not, so check statically.
   ! grep -nE '(^|[^+])"\$\{(start|stop|prompt)\[@\]\}"' "$CBOX_SH"
@@ -7854,7 +7869,8 @@ _cbox_bin() {
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "list" ]
   [ "${lines[8]}" = "log" ]
-  [ "${lines[9]}" = "SEP" ]
+  [ "${lines[9]}" = "help" ]
+  [ "${lines[10]}" = "SEP" ]
   [[ "$output" == *$'\n--keep\n'* ]]
 }
 
@@ -7865,7 +7881,7 @@ _cbox_bin() {
     source "$1" >/dev/null 2>&1
     words=(cbox mcp ""); CURRENT=3; _cbox_zsh_complete' _ "$CBOX_SH"
   [ "$status" -eq 0 ]
-  [ "$output" = $'list\nimport' ]
+  [ "$output" = $'list\nimport\nhelp' ]
 }
 
 @test "bash completion (sourced cbox.sh): several words, inherited newline IFS" {
@@ -8992,7 +9008,7 @@ _pin_setup() {
   command rm -f .cbox
   [[ "$(_cbox_complete)" == *--account* ]]
   [ "$(_cbox_complete --account work account use | tr '\n' ' ')" = "personal work " ]
-  [ "$(_cbox_complete -v --account work oc mcp | tr '\n' ' ')" = "list import " ]
+  [ "$(_cbox_complete -v --account work oc mcp | tr '\n' ' ')" = "list import help " ]
 }
 
 # A session start in pinproj, whose recorded pin is $1 (empty: none),
@@ -9407,6 +9423,129 @@ print(say_argv({}))' "$lib"
   [ "$text" = "First reply here." ]
 }
 
+@test "warden say: a recording that starts (voice input) stops the reply being read" {
+  _say_setup
+  # A fake pactl subscribe: reports a new recording once the test makes $WT/mic.
+  cat > "$WT/pactl" <<SH
+#!/bin/sh
+printf '%s\n' "\$@" > "$WT/pactl.argv"
+echo "Event 'change' on sink #0"
+while [ ! -e "$WT/mic" ]; do sleep 0.05; done
+echo "Event 'new' on source-output #7"
+exec sleep 30
+SH
+  chmod +x "$WT/pactl"
+  export CBOX_PACTL_CMD="$WT/pactl"
+  sock=$(_cbox_audio_socket); mkdir -p "${sock%/*}"; : > "$sock"
+  url=$(_warden_url)
+  curl -s -X POST --data-binary 'A long reply.' "$url/say"
+  _said 1
+  first=$(basename "$(ls "$WT"/said/*.argv)" .argv)
+  for i in $(seq 1 50); do [ -e "$WT/pactl.argv" ] && break; sleep 0.1; done
+  sleep 0.3
+  kill -0 "$first"                          # still speaking: no recording yet
+  touch "$WT/mic"
+  for i in $(seq 1 50); do kill -0 "$first" 2>/dev/null || break; sleep 0.1; done
+  stopped=no; kill -0 "$first" 2>/dev/null || stopped=yes
+  argv=$(cat "$WT/pactl.argv")
+  rm -f "$sock"; unset CBOX_PACTL_CMD
+  _say_teardown
+  [ "$stopped" = yes ]
+  [ "$argv" = $'-s\nunix:'"$sock"$'\nsubscribe' ]
+}
+
+# A fake `when` program: answers with the exit code in $WT/focus-<surface>
+# (default 1: not in front) and logs the surface it was asked about.
+_say_when_setup() {
+  cat > "$WT/when" <<SH
+#!/bin/sh
+echo "\${CMUX_SURFACE_ID:-none} \$*" >> "$WT/when.log"
+f="$WT/focus-\${CMUX_SURFACE_ID:-none}"
+[ -e "\$f" ] && exit "\$(cat "\$f")"
+exit 1
+SH
+  chmod +x "$WT/when"
+  printf 'when = %s focused\n' "$WT/when" >> "$CBOX_WARDEN_DIR/resources"
+}
+
+# POSTs text as session $1 of the cmux surface $2.
+_say_as() {
+  local term
+  term=$(printf '{"CMUX_SURFACE_ID":"%s","NOT_ALLOWED":"x"}' "$2" | base64 | tr -d '\n')
+  curl -s -o /dev/null -w '%{http_code}' -X POST -H "X-Cbox-Session: $1" -H "X-Cbox-Term: $term" \
+    --data-binary "$3" "$(_warden_url)/say"
+}
+
+_said_texts() {
+  local f
+  for f in "$WT"/said/*.txt; do [ -e "$f" ] && { cat "$f"; echo; }; done | sort | tr '\n' '|'
+}
+
+@test "warden say: with when, a reply waits until its session is in front; newest per session wins" {
+  _say_setup
+  _say_when_setup
+  got=$(_say_as s1 SURF-A 'First from A.')
+  sleep 1.5
+  [ -z "$(_said_texts)" ]                   # A not in front: waits
+  grep -q '^SURF-A focused$' "$WT/when.log"  # asked with the session's surface, nothing else
+  ! grep -q NOT_ALLOWED "$WT/when.log"
+  sleep 0.2
+  got+=$(_say_as s1 SURF-A 'Second from A.')
+  sleep 1.1
+  got+=$(_say_as s2 SURF-B 'From B.')
+  echo 0 > "$WT/focus-SURF-A"
+  for i in $(seq 1 40); do [ -n "$(_said_texts)" ] && break; sleep 0.1; done
+  sleep 1.5
+  a=$(_said_texts)
+  echo 0 > "$WT/focus-SURF-B"
+  for i in $(seq 1 40); do [ "$(_said_texts)" != "$a" ] && break; sleep 0.1; done
+  b=$(_said_texts)
+  _say_teardown
+  [ "$got" = "204204204" ]
+  [ "$a" = "Second from A.|" ]                # the newest of A; B still waits
+  [ "$b" = "From B.|Second from A.|" ]
+}
+
+@test "warden say: with when, a stop drops the session's waiting reply; a broken when reads right away" {
+  _say_setup
+  _say_when_setup
+  _say_as s1 SURF-A 'Waiting.' >/dev/null
+  sleep 0.5
+  curl -s -X DELETE -H "X-Cbox-Session: s1" "$(_warden_url)/say"
+  echo 0 > "$WT/focus-SURF-A"
+  sleep 1.5
+  [ -z "$(_said_texts)" ]                   # dropped by the stop
+  echo 3 > "$WT/focus-SURF-B"
+  sleep 0.6
+  _say_as s2 SURF-B 'Read anyway.' >/dev/null
+  for i in $(seq 1 30); do [ -n "$(_said_texts)" ] && break; sleep 0.1; done
+  log=$(cat "$CBOX_WARDEN_DIR/broker.log")
+  _say_teardown
+  [ "$(_said_texts)" = "Read anyway.|" ]
+  [[ "$log" == *"focused: exit 3 — read now"* ]]
+}
+
+@test "warden say: when must be a plain command; list and test show it" {
+  lib=$(_warden_lib)
+  run python3 -c '
+exec(open(__import__("sys").argv[1]).read())
+for v in ("cmux-safe-mcp focused", "~/bin/front --pane", "x; rm -rf /", "-x", "a $(b)", ""):
+    print(validate("say", {"type": "say", "when": v}))' "$lib"
+  [ "${lines[0]}" = None ]
+  [ "${lines[1]}" = None ]
+  [[ "${lines[2]}" == "when must be a program on this Mac"* ]]
+  [[ "${lines[3]}" == "when must be"* ]]
+  [[ "${lines[4]}" == "when must be"* ]]
+  [[ "${lines[5]}" == "when must be"* ]]
+  _say_setup
+  printf 'when = no-such-program-here focused\n' >> "$CBOX_WARDEN_DIR/resources"
+  run _cbox_warden_python list "$CBOX_WARDEN_DIR" "$PWD"
+  [[ "$output" == *"speak = closing, when = no-such-program-here focused  [every container]"* ]]
+  run _cbox_warden_python say-check "$CBOX_WARDEN_DIR"
+  _say_teardown
+  [[ "$output" == *"when = no-such-program-here focused: no-such-program-here not found — replies are read right away"* ]]
+}
+
 @test "warden say: list, test and doctor show the resource and check the voice" {
   _say_setup
   run _cbox_warden_python list "$CBOX_WARDEN_DIR" "$PWD"
@@ -9434,13 +9573,17 @@ import http.server, sys
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        open(sys.argv[2], "ab").write(self.path.encode() + b"\n" + body + b"\n--\n")
+        who = " ".join(self.headers.get(h, "") for h in ("X-Cbox-Session", "X-Cbox-Term")).strip()
+        open(sys.argv[2], "ab").write(self.command.encode() * (self.command != "POST") + self.path.encode()
+                                      + (" " + who).rstrip().encode() + b"\n" + body + b"\n--\n")
         self.send_response(204); self.end_headers()
+    do_DELETE = do_POST
     def log_message(self, *a): pass
 http.server.HTTPServer.server_bind = lambda self: http.server.socketserver.TCPServer.server_bind(self)
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()' "$SAY_PORT" "$SAY_GOT" </dev/null >/dev/null 2>&1 3>&- &
   SAY_PID=$!
   export WARDEN_URL="http://127.0.0.1:$SAY_PORT/w/tok" WARDEN_SAY=say
+  unset CBOX_SESSION_TERM  # set when the tests run in a cbox session
   rm -f /tmp/cbox-say-off
   # A cold python3 on macOS can take seconds to listen.
   python3 -c '
@@ -9540,18 +9683,81 @@ _hook() { printf '{"transcript_path":"%s","hook_event_name":"Stop"}' "$TR" | "$C
   _cbox_say_teardown
 }
 
+@test "cbox-say quiet: /quiet and /cbox:quiet stop the reading and are blocked; other prompts pass" {
+  _cbox_say_setup
+  q() { printf '{"hook_event_name":"UserPromptSubmit","prompt":"%s"}' "$1" | "$CS" quiet; }
+  run q '/quiet'
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"decision": "block", "reason": "Reading stopped."}' ]
+  run q ' /cbox:quiet '
+  [ "$output" = '{"decision": "block", "reason": "Reading stopped."}' ]
+  got=$(cat "$SAY_GOT"); rm -f "$SAY_GOT"
+  run q '/quiet please'
+  [ -z "$output" ]
+  run q 'be quiet'
+  [ -z "$output" ]
+  run "$CS" quiet <<<'not json'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  _cbox_say_teardown
+  [ ! -e "$SAY_GOT" ]
+  [ "$got" = $'DELETE/w/tok/say\n\n--\nDELETE/w/tok/say\n\n--' ]
+}
+
+@test "cbox-say quiet: /mute stops and mutes only this session; /unmute reads aloud again" {
+  _cbox_say_setup
+  rm -f /tmp/cbox-say-off-s1 /tmp/cbox-say-off-s2
+  _transcript 'Hello.'
+  q() { printf '{"session_id":"%s","prompt":"%s"}' "$1" "$2" | "$CS" quiet; }
+  stop() { printf '{"session_id":"%s","transcript_path":"%s"}' "$1" "$TR" | "$CS"; }
+  run q s1 /cbox:mute
+  [ "$output" = '{"decision": "block", "reason": "Muted for this session; /cbox:unmute reads aloud again."}' ]
+  [ -e /tmp/cbox-say-off-s1 ]
+  [ "$(cat "$SAY_GOT")" = $'DELETE/w/tok/say s1\n\n--' ]; rm -f "$SAY_GOT"
+  stop s1                                   # muted: nothing sent
+  [ ! -e "$SAY_GOT" ]
+  CBOX_SESSION_TERM=eyJhIjoiYiJ9 stop s2    # another session still speaks, with its session and terminal
+  grep -qx 'Hello.' "$SAY_GOT"
+  grep -qx '/w/tok/say s2 eyJhIjoiYiJ9' "$SAY_GOT"; rm -f "$SAY_GOT"
+  run q s1 /unmute
+  [ "$output" = '{"decision": "block", "reason": "Reading aloud again."}' ]
+  [ ! -e /tmp/cbox-say-off-s1 ]
+  [ ! -e "$SAY_GOT" ]                       # unmute stops nothing
+  stop s1
+  grep -qx 'Hello.' "$SAY_GOT"
+  # No usable session id: the reading stops, the session is not muted.
+  run q '../x' /mute
+  [ "$output" = '{"decision": "block", "reason": "Reading stopped; this session could not be muted."}' ]
+  ! ls /tmp/cbox-say-off-* 2>/dev/null
+  _cbox_say_teardown
+}
+
 @test "Claude start: spoken replies add cbox-say's hooks, with mail's in one file; safe sessions never get them" {
   run _claude_start_run normal "" "" say
-  [[ "${lines[0]}" == *"; claude --settings $_CBOX_HOOKS" ]]
+  [[ "${lines[0]}" == *"; claude --settings $_CBOX_HOOKS --plugin-dir $_CBOX_PLUGIN" ]]
   run python3 -c 'import json, sys
 h = json.loads(sys.argv[1])["hooks"]
 print(sorted(h), [c["command"].split("/")[-1] for c in h["Stop"][0]["hooks"]], h["Stop"][0]["hooks"][0].get("async"))' "${lines[1]}"
-  [ "$output" = "['SessionStart', 'Stop'] ['cbox-say'] True" ]
+  [ "$output" = "['SessionStart', 'Stop', 'UserPromptSubmit'] ['cbox-say'] True" ]
   run _claude_start_run normal team "" say
   run python3 -c 'import json, sys
 h = json.loads(sys.argv[1])["hooks"]
 print([c["command"].split("/")[-1] for ev in ("SessionStart", "Stop", "UserPromptSubmit") for c in h[ev][0]["hooks"]])' "${lines[1]}"
-  [ "$output" = "['cbox-mail-watch arm', 'cbox-say note', 'cbox-mail-watch arm', 'cbox-say', 'cbox-mail-watch disarm']" ]
+  [ "$output" = "['cbox-mail-watch arm', 'cbox-say note', 'cbox-mail-watch arm', 'cbox-say', 'cbox-mail-watch disarm', 'cbox-say quiet']" ]
   run _claude_start_run safe "" "" say
   [[ "${lines[1]}" != *cbox-say* ]]
+  [[ "${lines[0]}" != *--plugin-dir* ]]
+  run _claude_start_run normal team ""
+  [[ "${lines[0]}" != *--plugin-dir* ]]
+}
+
+@test "Claude start: the plugin with /cbox:quiet, mute and unmute is written before claude starts" {
+  run _claude_start_run normal "" "" say
+  P="$BATS_TMPDIR/plugin"; rm -rf "$P"
+  zsh -c "$(_CBOX_PLUGIN=$P _cbox_plugin_run)"
+  [ "$(cat "$P/.claude-plugin/plugin.json")" = '{"name":"cbox","description":"cbox session commands"}' ]
+  grep -qx 'description: Stop reading the current reply aloud (cbox)' "$P/commands/quiet.md"
+  grep -qx 'description: Stop reading aloud for the rest of this session (cbox)' "$P/commands/mute.md"
+  grep -qx 'description: Read replies aloud again in this session (cbox)' "$P/commands/unmute.md"
+  [[ "${lines[0]}" == "$(_cbox_plugin_run); "* ]]
 }

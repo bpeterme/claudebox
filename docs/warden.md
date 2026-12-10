@@ -508,6 +508,7 @@ voice        = Ava (Premium)   # optional; default: the Mac's system voice
 rate         = 200             # optional; words per minute
 max          = 4000            # optional; characters per reply (about 3 minutes)
 speak        = closing         # optional; see below
+when         = cmux-safe-mcp focused   # optional; read only where you look, see below
 ```
 
 Then `cbox warden test say`: you hear a test line, or it names the voice it
@@ -535,6 +536,19 @@ stdin (it has `transcript_path`); what it prints is read aloud. No output, an
 error, or more than 5 seconds: nothing is read. Problems go to
 `/tmp/cbox-say.log` in the container.
 
+**Only where you look:** with several sessions working side by side, `when`
+names a program on your Mac that says whether a session is in front. A reply
+then waits until you look at its session and is read when you do; if more
+replies come meanwhile, only the newest is read, and one that waits longer
+than an hour is dropped. With cmux, `when = cmux-safe-mcp focused` reads a
+reply when its workspace is shown and cmux is in front (cmux-safe-mcp
+2026-12-07 or newer); two sessions in panes of the shown workspace are
+both read, since cmux does not report which pane you clicked into. Any program works: it gets the session's terminal
+variables (`CMUX_SURFACE_ID`, `TERM_SESSION_ID`, …, see `CBOX_SESSION_ENV`)
+and exits 0 for "in front", 1 for "not yet"; anything else, or no answer
+within 2 seconds, reads the reply right away. `/quiet` and `/mute` also drop
+the session's waiting reply.
+
 **How it sounds:** Markdown is turned into sentences. Headings, list items
 and table rows each become a sentence; code blocks and inline code (paths,
 hashes, commands) are skipped; links keep their text; emoji and ✔/✘ are
@@ -543,8 +557,32 @@ dropped.
 **Quiet:**
 
 - A new reply cuts off the one still being read.
-- Tell Claude "stop reading aloud": it stops now and stays quiet until you say
-  "read aloud again" (or the container stops).
+- Voice input cuts it off too: when you start dictating with `/voice`
+  (`CBOX_AUDIO=1`), the reading stops, so it doesn't talk over you.
+- `/quiet` stops the reply being read now; the replies after it are read as
+  usual. `/mute` also keeps this session quiet until `/unmute`; other
+  sessions keep reading. None of them reaches Claude: no turn starts. (They
+  show as `/cbox:quiet`, `/cbox:mute` and `/cbox:unmute`, commands cbox adds
+  to sessions with spoken replies.)
+- To run `/quiet` with one key, add it to your Claude Code keybindings
+  (`~/.claude/keybindings.json`), for example on fn + Backspace, which
+  terminals send as `delete` (forward delete in Claude's prompt then stops
+  working):
+
+  ```json
+  { "context": "Chat", "bindings": { "delete": "command:cbox:quiet" } }
+  ```
+
+  Terminals never send fn alone, so fn + Esc or fn + Enter can't be told
+  apart from Esc and Enter.
+- To skip the rest of a reply with one key outside Claude Code too, make a
+  shortcut in the Shortcuts app: add a "Run Shell Script" action with `killall say` (the first time,
+  turn on Shortcuts > Settings > Advanced > Allow Running Scripts), then give
+  it a key under the shortcut's details (ⓘ) > Add Keyboard Shortcut. The next
+  reply is read again as usual.
+- Tell Claude "stop reading aloud": it stops now and the whole container stays
+  quiet, all its sessions, until you say "read aloud again" (or the container
+  stops).
 
 **Good to know:**
 

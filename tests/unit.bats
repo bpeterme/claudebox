@@ -2644,6 +2644,16 @@ _cbox_agent_claude_start
   rm -rf "$old" "$HOME/.config/opencode"
 }
 
+@test "agents: only Claude sessions run cdot (it syncs Claude Code only)" {
+  local a h
+  for a in opencode codex; do
+    for h in pull push; do
+      [ -z "$(declare -F "_cbox_agent_${a}_$h")" ]
+    done
+  done
+  declare -F _cbox_agent_claude_pull _cbox_agent_claude_push >/dev/null
+}
+
 @test "agents: home paths stay in the container's home folder" {
   _agents_copy
   printf '[agent]\n\thome = .ok\n\thome = ../escape\n\thome = /etc:x\n\thome = .a:../b\n\thome = .x:sub\n' >> "$AGENTS/codex/agent.conf"

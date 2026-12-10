@@ -7654,9 +7654,11 @@ for ev in ("SessionStart", "Stop", "UserPromptSubmit"):
   [ "$output" = $'SessionStart cbox-mail-watch arm True 86400 cbox: new agent mail\nStop cbox-mail-watch arm True 86400 cbox: new agent mail\nUserPromptSubmit cbox-mail-watch disarm False 10 -' ]
 }
 
-@test "_cbox_hooks_json: spoken replies without mail leave UserPromptSubmit out, bash-3.2-safe" {
-  run python3 -c 'import json, sys; print(sorted(json.load(sys.stdin)["hooks"]))' <<<"$(set -u; _cbox_hooks_json "" on)"
-  [ "$output" = "['SessionStart', 'Stop']" ]
+@test "_cbox_hooks_json: spoken replies without mail get note, reading and /quiet, bash-3.2-safe" {
+  run python3 -c 'import json, sys
+h = json.load(sys.stdin)["hooks"]
+print([c["command"].split("/")[-1] for ev in sorted(h) for c in h[ev][0]["hooks"]])' <<<"$(set -u; _cbox_hooks_json "" on)"
+  [ "$output" = "['cbox-say note', 'cbox-say', 'cbox-say quiet']" ]
   # macOS /bin/bash 3.2 treats "${arr[@]}" on an empty array as unbound under
   # `set -u`; newer bash (and this test runner) does not, so check statically.
   ! grep -nE '(^|[^+])"\$\{(start|stop|prompt)\[@\]\}"' "$CBOX_SH"
@@ -9465,8 +9467,9 @@ import http.server, sys
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        open(sys.argv[2], "ab").write(self.path.encode() + b"\n" + body + b"\n--\n")
+        open(sys.argv[2], "ab").write(self.command.encode() * (self.command != "POST") + self.path.encode() + b"\n" + body + b"\n--\n")
         self.send_response(204); self.end_headers()
+    do_DELETE = do_POST
     def log_message(self, *a): pass
 http.server.HTTPServer.server_bind = lambda self: http.server.socketserver.TCPServer.server_bind(self)
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()' "$SAY_PORT" "$SAY_GOT" </dev/null >/dev/null 2>&1 3>&- &
@@ -9571,18 +9574,51 @@ _hook() { printf '{"transcript_path":"%s","hook_event_name":"Stop"}' "$TR" | "$C
   _cbox_say_teardown
 }
 
+@test "cbox-say quiet: /quiet and /cbox:quiet stop the reading and are blocked; other prompts pass" {
+  _cbox_say_setup
+  q() { printf '{"hook_event_name":"UserPromptSubmit","prompt":"%s"}' "$1" | "$CS" quiet; }
+  run q '/quiet'
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"decision": "block", "reason": "Reading stopped."}' ]
+  run q ' /cbox:quiet '
+  [ "$output" = '{"decision": "block", "reason": "Reading stopped."}' ]
+  got=$(cat "$SAY_GOT"); rm -f "$SAY_GOT"
+  run q '/quiet please'
+  [ -z "$output" ]
+  run q 'be quiet'
+  [ -z "$output" ]
+  run "$CS" quiet <<<'not json'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  _cbox_say_teardown
+  [ ! -e "$SAY_GOT" ]
+  [ "$got" = $'DELETE/w/tok/say\n\n--\nDELETE/w/tok/say\n\n--' ]
+}
+
 @test "Claude start: spoken replies add cbox-say's hooks, with mail's in one file; safe sessions never get them" {
   run _claude_start_run normal "" "" say
-  [[ "${lines[0]}" == *"; claude --settings $_CBOX_HOOKS" ]]
+  [[ "${lines[0]}" == *"; claude --settings $_CBOX_HOOKS --plugin-dir $_CBOX_PLUGIN" ]]
   run python3 -c 'import json, sys
 h = json.loads(sys.argv[1])["hooks"]
 print(sorted(h), [c["command"].split("/")[-1] for c in h["Stop"][0]["hooks"]], h["Stop"][0]["hooks"][0].get("async"))' "${lines[1]}"
-  [ "$output" = "['SessionStart', 'Stop'] ['cbox-say'] True" ]
+  [ "$output" = "['SessionStart', 'Stop', 'UserPromptSubmit'] ['cbox-say'] True" ]
   run _claude_start_run normal team "" say
   run python3 -c 'import json, sys
 h = json.loads(sys.argv[1])["hooks"]
 print([c["command"].split("/")[-1] for ev in ("SessionStart", "Stop", "UserPromptSubmit") for c in h[ev][0]["hooks"]])' "${lines[1]}"
-  [ "$output" = "['cbox-mail-watch arm', 'cbox-say note', 'cbox-mail-watch arm', 'cbox-say', 'cbox-mail-watch disarm']" ]
+  [ "$output" = "['cbox-mail-watch arm', 'cbox-say note', 'cbox-mail-watch arm', 'cbox-say', 'cbox-mail-watch disarm', 'cbox-say quiet']" ]
   run _claude_start_run safe "" "" say
   [[ "${lines[1]}" != *cbox-say* ]]
+  [[ "${lines[0]}" != *--plugin-dir* ]]
+  run _claude_start_run normal team ""
+  [[ "${lines[0]}" != *--plugin-dir* ]]
+}
+
+@test "Claude start: the plugin with /cbox:quiet is written before claude starts" {
+  run _claude_start_run normal "" "" say
+  P="$BATS_TMPDIR/plugin"; rm -rf "$P"
+  zsh -c "$(_CBOX_PLUGIN=$P _cbox_plugin_run)"
+  [ "$(cat "$P/.claude-plugin/plugin.json")" = '{"name":"cbox","description":"cbox session commands"}' ]
+  grep -qx 'description: Stop reading the current reply aloud (cbox)' "$P/commands/quiet.md"
+  [[ "${lines[0]}" == "$(_cbox_plugin_run); "* ]]
 }

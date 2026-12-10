@@ -230,6 +230,9 @@ _CBOX_OPENCODE_CONFIG="/home/claude/.cache/cbox/opencode.json"
 # group or with spoken replies (claude --settings): the hooks of cbox-mail-watch
 # and cbox-say (_cbox_hooks_json).
 _CBOX_HOOKS="/home/claude/.cache/cbox/hooks.json"
+# A Claude Code plugin cbox loads for sessions with spoken replies (claude
+# --plugin-dir): its /cbox:quiet command, caught by cbox-say quiet.
+_CBOX_PLUGIN="/home/claude/.cache/cbox/plugin"
 # The cbox account the container's sessions run on (its name, not the token),
 # written at each session start, removed when there is none. The claude wrapper
 # reads it: with an account, a claude that finds no token never falls back to
@@ -4735,6 +4738,7 @@ _cbox_hooks_json() {
   if [[ -n "$2" ]]; then
     start+=("{\"type\":\"command\",\"command\":\"$dir/cbox-say note\",\"timeout\":10}")
     stop+=("{\"type\":\"command\",\"command\":\"$dir/cbox-say\",\"async\":true,\"timeout\":30}")
+    prompt+=("{\"type\":\"command\",\"command\":\"$dir/cbox-say quiet\",\"timeout\":10}")
   fi
   local out="" ev
   for ev in SessionStart Stop UserPromptSubmit; do
@@ -4748,6 +4752,19 @@ _cbox_hooks_json() {
     out+="${out:+,}\"$ev\":[{\"hooks\":[$(IFS=,; printf '%s' "${hooks[*]}")]}]"
   done
   printf '{"hooks":{%s}}\n' "$out"
+}
+
+# Shell lines (the session's zsh) that write cbox's Claude Code plugin to
+# _CBOX_PLUGIN: /cbox:quiet, so /quiet autocompletes and a key can run it
+# ("command:cbox:quiet"). Its text never reaches Claude: cbox-say quiet blocks it.
+_cbox_plugin_run() {
+  local manifest command
+  manifest=$(printf '{"name":"cbox","description":"cbox session commands"}\n' | base64 | tr -d '\n')
+  command=$(printf -- '---\ndescription: Stop reading the current reply aloud (cbox)\n---\n%s\n' \
+    "Stopped by cbox before it reaches Claude." | base64 | tr -d '\n')
+  printf '%s' "mkdir -p $_CBOX_PLUGIN/.claude-plugin $_CBOX_PLUGIN/commands" \
+    " && print -rn -- '$manifest' | base64 -d >| $_CBOX_PLUGIN/.claude-plugin/plugin.json" \
+    " && print -rn -- '$command' | base64 -d >| $_CBOX_PLUGIN/commands/quiet.md"
 }
 
 # Claude Code settings (claude --settings) for a safe session.
@@ -4822,6 +4839,8 @@ _cbox_say_py() {
 #   cbox-say        Stop (async): reads the turn's reply aloud on the Mac.
 #   cbox-say note   SessionStart: tells Claude how to mute it.
 #   cbox-say stop   ends the speech running now.
+#   cbox-say quiet  UserPromptSubmit: /quiet (or /cbox:quiet) ends the speech
+#                   running now and never reaches Claude.
 # WARDEN_SAY: the resource; WARDEN_SAY_SPEAK: closing | first | all | <program>.
 import json, os, re, subprocess, sys, time, unicodedata, urllib.request
 
@@ -5010,6 +5029,22 @@ def reply(raw):
     return 0
 
 
+QUIET = ("/quiet", "/cbox:quiet")
+
+
+def quiet(raw):
+    """/quiet: stop the speech now; the prompt is blocked, so no turn starts."""
+    try:
+        prompt = json.loads(raw or b"{}").get("prompt", "")
+    except (ValueError, AttributeError):
+        return 0
+    if not isinstance(prompt, str) or prompt.strip() not in QUIET:
+        return 0
+    post("", "DELETE")
+    print(json.dumps({"decision": "block", "reason": "Reading stopped."}))
+    return 0
+
+
 NOTE = ("cbox reads your closing message of each turn aloud on the user's Mac. "
         f"If the user asks you to stop reading aloud, run: touch {MUTE} && {os.path.abspath(__file__)} stop. "
         f"To read aloud again: rm -f {MUTE}. Write replies that sound fine when spoken.")
@@ -5022,8 +5057,10 @@ if __name__ == "__main__":
     if action == "stop":
         post("", "DELETE")
         sys.exit(0)
+    if action == "quiet":
+        sys.exit(quiet(sys.stdin.buffer.read()))
     if action:
-        sys.stderr.write("usage: cbox-say [note|stop] (Claude Code hook; reads the hook's JSON on stdin)\n")
+        sys.stderr.write("usage: cbox-say [note|stop|quiet] (Claude Code hook; reads the hook's JSON on stdin)\n")
         sys.exit(1)
     sys.exit(reply(sys.stdin.buffer.read()))
 PYEOF
@@ -8390,6 +8427,7 @@ _cbox_agent_claude_start() {
     _json=$(printf '%s\n' "$_json" | base64 | tr -d '\n')
     _run="mkdir -p ${_file%/*} && print -rn -- '$_json' | base64 -d >| $_file; $_run --settings $_file"
   fi
+  [[ -n "$_warden_say" && "$mode" != "safe" ]] && _run="$(_cbox_plugin_run); $_run --plugin-dir $_CBOX_PLUGIN"
   [[ -z "${_worktree:-}" ]] || _run+=" --worktree"
   return 0
 }

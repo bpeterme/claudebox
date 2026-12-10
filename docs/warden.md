@@ -545,8 +545,22 @@ dropped.
 - A new reply cuts off the one still being read.
 - Voice input cuts it off too: when you start dictating with `/voice`
   (`CBOX_AUDIO=1`), the reading stops, so it doesn't talk over you.
-- To skip the rest of a reply with one key, make a shortcut in the Shortcuts
-  app: add a "Run Shell Script" action with `killall say` (the first time,
+- `/quiet` stops the reply being read now; the replies after it are read as
+  usual. It never reaches Claude: no turn starts. (It shows as `/cbox:quiet`,
+  a command cbox adds to sessions with spoken replies.)
+- To run `/quiet` with one key, add it to your Claude Code keybindings
+  (`~/.claude/keybindings.json`), for example on fn + Backspace, which
+  terminals send as `delete` (forward delete in Claude's prompt then stops
+  working):
+
+  ```json
+  { "context": "Chat", "bindings": { "delete": "command:cbox:quiet" } }
+  ```
+
+  Terminals never send fn alone, so fn + Esc or fn + Enter can't be told
+  apart from Esc and Enter.
+- To skip the rest of a reply with one key outside Claude Code too, make a
+  shortcut in the Shortcuts app: add a "Run Shell Script" action with `killall say` (the first time,
   turn on Shortcuts > Settings > Advanced > Allow Running Scripts), then give
   it a key under the shortcut's details (ⓘ) > Add Keyboard Shortcut. The next
   reply is read again as usual.

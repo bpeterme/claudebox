@@ -1,6 +1,6 @@
 # Plan: a key that stops the reading, and reading only where you look
 
-Status: planned 2026-12-10. Builds on [say.md](say.md) (spoken replies) and the voice-input stop (a new recording stops the reading).
+Status: part A built 2026-12-10 (not Mac-verified yet); part B planned. Builds on [say.md](say.md) (spoken replies) and the voice-input stop (a new recording stops the reading).
 
 ## Goals
 
@@ -14,7 +14,7 @@ Not in this plan: a key that works outside Claude Code (the Shortcuts app or Kar
 
 What Claude Code offers: a keybinding can run a built-in action or a slash command (`"command:<name>"`), never a shell command. A `UserPromptSubmit` hook sees a slash command as typed (`"prompt": "/quiet"`) and can block it, so it never reaches the model (checked 2026-12-10 with `claude -p`).
 
-1. **The command.** When spoken replies are on, cbox starts Claude Code with `--plugin-dir` pointing at a small plugin in the container holding `commands/quiet.md` ("Stop reading the current reply aloud"). That gives `/quiet` autocomplete and a name a keybinding can use. No file is written to the shared `~/.claude`.
+1. **The command.** When spoken replies are on, cbox starts Claude Code with `--plugin-dir` pointing at a small plugin in the container holding `commands/quiet.md` ("Stop reading the current reply aloud"). That gives `/quiet` autocomplete and a name a keybinding can use: plugin commands are named `/cbox:quiet` (plain `/quiet` is not expanded, checked 2026-12-10), so the binding is `"command:cbox:quiet"`. No file is written to the shared `~/.claude`.
 2. **The hook.** `cbox-say quiet` runs at `UserPromptSubmit` (added by `_cbox_hooks_json` next to the mail one). For `/quiet` (and `/cbox:quiet`) it sends `DELETE` to warden and answers `{"decision": "block", "reason": "Reading stopped."}`; for any other prompt it prints nothing.
 3. **The key.** The user adds one line to their Claude Code keybindings (`~/.claude/keybindings.json`, context `Chat`): `"<key>": "command:quiet"`. The docs show it. fn + Esc cannot work: terminals never send fn, so Claude Code would see plain Esc, which cancels the turn.
 4. **What it stops.** Only the reply being read now. Replies waiting for focus (part B) stay waiting.
@@ -56,6 +56,6 @@ Tests: claudebox, with a fake `when` program: waits while it says 1, speaks when
 2. Mac check of cmux's focus information (one host command block).
 3. Part B in claudebox, then cmux-safe-mcp `focused`: about half a day together, then one dev branch test with both.
 
-## Open questions
+## Decided
 
-- Which key for `/quiet` (fn + Esc is not possible).
+- Key for `/quiet`: fn + Backspace (terminals send it as `delete`), chosen by the user 2026-12-10.

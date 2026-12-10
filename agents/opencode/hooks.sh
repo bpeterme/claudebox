@@ -37,19 +37,6 @@ _cbox_agent_opencode_start() {
   return 0
 }
 
-_cbox_agent_opencode_pull() {
-  if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
-    _cbox_cdot _pull-opencode
-  else
-    _cbox_cdot _pull-opencode >/dev/null 2>&1
-  fi
-  return 0
-}
-
-_cbox_agent_opencode_push() {
-  _cbox_cdot_push _push-opencode
-}
-
 _cbox_agent_opencode_doctor() {
   local cfg="$_CBOX_CONFIG_DIR/.opencode/config"
   _cbox_shared_config_names | grep -qx opencode && cfg="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"

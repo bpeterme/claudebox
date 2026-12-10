@@ -67,6 +67,8 @@ PL
 # running would hold bats' output open (bats then never exits) and keep ports
 # and sockets the following tests need.
 teardown() {
+  # cbox-say's fake warden (_cbox_say_setup).
+  if [[ -n "${SAY_PID:-}" ]]; then kill "$SAY_PID" 2>/dev/null || true; fi
   if [[ -n "${UP_PID:-}" ]]; then
     # A failed warden test: the broker's own log says why.
     [[ -n "${BATS_TEST_COMPLETED:-}" ]] || {
@@ -2642,6 +2644,16 @@ _cbox_agent_claude_start
   CBOX_SHARE_CONFIG="opencode" run _cbox_agent_opencode_create box normal
   [ -f "$old/y" ] && [ ! -e "$cfg/.opencode" ]
   rm -rf "$old" "$HOME/.config/opencode"
+}
+
+@test "agents: only Claude sessions run cdot (it syncs Claude Code only)" {
+  local a h
+  for a in opencode codex; do
+    for h in pull push; do
+      [ -z "$(declare -F "_cbox_agent_${a}_$h")" ]
+    done
+  done
+  declare -F _cbox_agent_claude_pull _cbox_agent_claude_push >/dev/null
 }
 
 @test "agents: home paths stay in the container's home folder" {
@@ -5917,10 +5929,11 @@ other.invalid:443" ] || { cat "$TT/asked"; false; }
   [[ "$output" != *"$_CBOX_SAFE_SETTINGS"* ]]
 }
 
-# Claude Code's start hook alone: $1 mode, $2 mail group, $3 worktree; prints
-# the session's command and the settings it writes.
+# Claude Code's start hook alone: $1 mode, $2 mail group, $3 worktree, $4 say
+# resource; prints the session's command and the settings it writes.
 _claude_start_run() {
-  local _run="claude" _exec_args=() _warden_mail="$2" _worktree="$3"
+  local _run="claude" _exec_args=() _warden_mail="$2" _worktree="$3" _warden_say="${4:-}"
+  _cbox_put() { cat >/dev/null; }
   _cbox_mcp_relay_start() { :; }
   _cbox_generate_claude_json() { :; }
   _cbox_agent_claude_start box "$1" claude
@@ -5937,14 +5950,14 @@ _claude_start_run() {
   [ "$(grep -o -- '--settings' <<<"${lines[0]}" | wc -l)" -eq 1 ]
   python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["worktree"] == {"baseRef": "head"} and d["permissions"]["allow"] == ["WebFetch"]' "${lines[1]}"
   run _claude_start_run normal team 1
-  [[ "${lines[0]}" == *"; claude --settings ${_CBOX_MAIL_HOOKS%.json}-worktree.json --worktree" ]]
+  [[ "${lines[0]}" == *"; claude --settings ${_CBOX_HOOKS%.json}-worktree.json --worktree" ]]
   python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["worktree"] == {"baseRef": "head"} and "Stop" in d["hooks"]' "${lines[1]}"
   # Without: as before.
   run _claude_start_run normal "" ""
   [ "$output" = "rm -f $_CBOX_ACCOUNT_MARK; claude" ]
   run _claude_start_run normal team ""
-  [[ "${lines[0]}" == *"; claude --settings $_CBOX_MAIL_HOOKS" ]]
-  [ "${lines[1]}" = "$(_cbox_mail_hooks_json)" ]
+  [[ "${lines[0]}" == *"; claude --settings $_CBOX_HOOKS" ]]
+  [ "${lines[1]}" = "$(_cbox_hooks_json team "")" ]
 }
 
 @test "worktrees made in a session open on the host, where the project has another path" {
@@ -7631,12 +7644,12 @@ time.sleep(1)' "python3 $MW" "$BATS_TMPDIR/hook.json"
   [ "$left" -eq 0 ]
 }
 
-@test "_cbox_mail_hooks_json: arm at SessionStart and Stop in the background, disarm at UserPromptSubmit" {
+@test "_cbox_hooks_json: mail arms at SessionStart and Stop in the background, disarms at UserPromptSubmit" {
   run python3 -c 'import json, sys
 h = json.load(sys.stdin)["hooks"]
 for ev in ("SessionStart", "Stop", "UserPromptSubmit"):
     c = h[ev][0]["hooks"][0]
-    print(ev, c["command"].split("/")[-1], c.get("asyncRewake", False), c["timeout"], c.get("rewakeSummary", "-"))' <<<"$(_cbox_mail_hooks_json)"
+    print(ev, c["command"].split("/")[-1], c.get("asyncRewake", False), c["timeout"], c.get("rewakeSummary", "-"))' <<<"$(_cbox_hooks_json team "")"
   [ "$status" -eq 0 ]
   [ "$output" = $'SessionStart cbox-mail-watch arm True 86400 cbox: new agent mail\nStop cbox-mail-watch arm True 86400 cbox: new agent mail\nUserPromptSubmit cbox-mail-watch disarm False 10 -' ]
 }
@@ -9254,4 +9267,283 @@ _awake_supply() {
   [ -n "$_CBOX_AWAKE_PID" ]
   [[ " $(jobs -p | tr '\n' ' ') " != *" $_CBOX_AWAKE_PID "* ]]
   _cbox_awake_stop
+}
+
+# ---------------------------------------------------------------------------
+# say: spoken replies (warden type = say, cbox-say in the container)
+# ---------------------------------------------------------------------------
+
+# warden with a fake say: each run writes its argv and stdin to $WT/said/<pid>.*
+# and keeps speaking (sleeping) until stopped. `say -v ?` lists two voices.
+_say_setup() {
+  _warden_setup
+  mkdir -p "$WT/said"
+  cat > "$WT/say" <<SH
+#!/bin/sh
+if [ "\$1 \$2" = "-v ?" ]; then
+  printf 'Ava (Premium)       en_US    # Hello\nSamantha            en_US    # Hello\n'; exit 0
+fi
+printf '%s\n' "\$@" > "$WT/said/\$\$.argv"
+cat > "$WT/said/\$\$.txt"
+exec sleep 30
+SH
+  chmod +x "$WT/say"
+  export CBOX_SAY_CMD="$WT/say"
+  printf '[say]\ntype = say\nvoice = Ava (Premium)\nrate = 210\nmax = 120\n' >> "$CBOX_WARDEN_DIR/resources"
+}
+
+_say_teardown() {
+  local f
+  for f in "$WT"/said/*.argv; do
+    [[ -e "$f" ]] && kill "$(basename "$f" .argv)" 2>/dev/null || true
+  done
+  unset CBOX_SAY_CMD
+  _warden_teardown
+}
+
+# Waits until N texts were spoken (fake say wrote N .txt files).
+_said() {
+  local i
+  for ((i = 0; i < 50; i++)); do
+    [ "$(find "$WT/said" -name '*.txt' | wc -l | tr -d ' ')" -ge "$1" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+@test "warden say: validates the resource; a project may only set speak" {
+  lib=$(_warden_lib)
+  run python3 -c '
+exec(open(__import__("sys").argv[1]).read())
+for r in ({"type": "say"}, {"type": "say", "voice": "Ava (Premium)", "rate": "200", "max": "4000", "speak": "first"},
+          {"type": "say", "speak": "~/.claude/say-pick"}, {"type": "say", "speak": "loud"},
+          {"type": "say", "speak": "~/../x"}, {"type": "say", "rate": "fast"}, {"type": "say", "voice": "$(x)"},
+          {"type": "say", "upstream": "http://x"}):
+    print(validate("say", r))
+r = {"type": "say", "speak": "closing"}
+print(with_project("say", r, {"speak": "all"})[0]["speak"])
+print(with_project("say", r, {"prefix": "x"})[1])
+print(with_project("say", r, {"speak": "; rm"})[1])' "$lib"
+  [ "${lines[0]}" = None ]
+  [ "${lines[1]}" = None ]
+  [ "${lines[2]}" = None ]
+  [[ "${lines[3]}" == "speak must be closing, first, all"* ]]
+  [[ "${lines[4]}" == "speak must be"* ]]
+  [ "${lines[5]}" = "rate must be a number from 50 to 600" ]
+  [[ "${lines[6]}" == "voice must be"* ]]
+  [[ "${lines[7]}" == "upstream is not used by type = say"* ]]
+  [ "${lines[8]}" = all ]
+  [[ "${lines[9]}" == *"only speak is allowed" ]]
+  [[ "${lines[10]}" == ".cbox speak for 'say': must be"* ]]
+}
+
+@test "warden say: cleans the text: no embedded commands or control characters, cut at a sentence end" {
+  lib=$(_warden_lib)
+  run python3 -c '
+exec(open(__import__("sys").argv[1]).read())
+print(repr(say_clean("Hi [[volm 0.1]]there.\x07 Next\x1b[31m line.\n\n\nEnd [[slnc 99999")))
+print(repr(say_clean("One sentence here. Two sentence here. Three is long", 40)))
+print(say_argv({"voice": "Ava (Premium)", "rate": "200"}))
+print(say_argv({}))' "$lib"
+  [ "${lines[0]}" = "'Hi there. Next [31m line.\\nEnd [slnc 99999'" ]
+  [ "${lines[1]}" = "'One sentence here. Two sentence here. The rest is on screen.'" ]
+  [[ "${lines[2]}" == *"', '-v', 'Ava (Premium)', '-r', '200', '-f', '-']" ]]
+  [[ "${lines[3]}" == *"say', '-f', '-']" ]]
+}
+
+@test "warden say: the session hands out the resource and speak; a project's .cbox overrides speak" {
+  _say_setup
+  run _warden_env
+  [[ "$output" == *$'WARDEN_SAY=say\nWARDEN_SAY_SPEAK=closing'* ]]
+  sed -i.bak 's/^max = 120$/max = 120\navailability = project/' "$CBOX_WARDEN_DIR/resources"
+  run _warden_env
+  [[ "$output" != *WARDEN_SAY* ]]
+  printf '[warden "say"]\nspeak = first\n' > .cbox
+  _warden_approve_yes
+  run _warden_env
+  [[ "$output" == *$'WARDEN_SAY=say\nWARDEN_SAY_SPEAK=first'* ]]
+  # Without say on the host: one line, no grant.
+  unset CBOX_SAY_CMD
+  if [[ "$(uname)" != Darwin ]]; then
+    _warden_env > "$WT/out"
+    ! grep -q WARDEN_SAY "$WT/out"
+    grep -q "spoken replies need macOS's say" "$WT/stderr"
+  fi
+  _say_teardown
+}
+
+@test "warden say: speaks with the configured argv, text on stdin; newest wins; 429 past the rate; DELETE stops" {
+  _say_setup
+  url=$(_warden_url)
+  code() { curl -s -o /dev/null -w '%{http_code} ' "$@"; }
+  got=$(code -X POST --data-binary 'First reply [[rset 0]]here.' "$url/say")
+  _said 1
+  got+=$(code -X POST --data-binary 'Too soon.' "$url/say")
+  first=$(basename "$(ls "$WT"/said/*.argv)" .argv)
+  sleep 1.1
+  got+=$(code -X POST --data-binary 'Second reply.' "$url/say")
+  _said 2
+  sleep 0.3
+  ! kill -0 "$first" 2>/dev/null            # the newer text stopped the first
+  second=$(ls "$WT"/said/*.argv | grep -v "/$first.argv" | xargs basename | sed 's/.argv//')
+  got+=$(code -X DELETE "$url/say")
+  sleep 0.3
+  ! kill -0 "$second" 2>/dev/null
+  got+=$(code "$url/say")                   # GET: not a way in
+  got+=$(code -X POST --data-binary 'x' "$url/say/other")
+  argv=$(cat "$WT/said/$first.argv")
+  text=$(cat "$WT/said/$first.txt")
+  _say_teardown
+  [ "$got" = "204 429 204 204 405 404 " ]
+  [ "$argv" = $'-v\nAva (Premium)\n-r\n210\n-f\n-' ]
+  [ "$text" = "First reply here." ]
+}
+
+@test "warden say: list, test and doctor show the resource and check the voice" {
+  _say_setup
+  run _cbox_warden_python list "$CBOX_WARDEN_DIR" "$PWD"
+  [[ "$output" == *"say              spoken replies, voice Ava (Premium), speak = closing  [every container]"* ]]
+  run _cbox_warden_python test "$CBOX_WARDEN_DIR" say
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"say: say found, voice Ava (Premium)"* ]]
+  _said 1
+  sed -i.bak 's/^voice = .*/voice = Ava/' "$CBOX_WARDEN_DIR/resources"
+  run _cbox_warden_python say-check "$CBOX_WARDEN_DIR"
+  _say_teardown
+  [[ "$output" == "✘ spoken replies: say: voice 'Ava' is not installed — closest: Ava (Premium)"*"Siri voices don't work with say)" ]]
+}
+
+# cbox-say as the container runs it: $1 the hook JSON's transcript.
+_cbox_say_setup() {
+  CS="$BATS_TMPDIR/cbox-say"
+  _cbox_say_py > "$CS"; chmod +x "$CS"
+  TR="$BATS_TMPDIR/transcript.jsonl"
+  # A fake warden: records what was posted.
+  SAY_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+  SAY_GOT="$BATS_TMPDIR/say-got"; rm -f "$SAY_GOT"
+  python3 -c '
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        open(sys.argv[2], "ab").write(self.path.encode() + b"\n" + body + b"\n--\n")
+        self.send_response(204); self.end_headers()
+    def log_message(self, *a): pass
+http.server.HTTPServer.server_bind = lambda self: http.server.socketserver.TCPServer.server_bind(self)
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()' "$SAY_PORT" "$SAY_GOT" </dev/null >/dev/null 2>&1 3>&- &
+  SAY_PID=$!
+  export WARDEN_URL="http://127.0.0.1:$SAY_PORT/w/tok" WARDEN_SAY=say
+  rm -f /tmp/cbox-say-off
+  # A cold python3 on macOS can take seconds to listen.
+  python3 -c '
+import socket, sys, time
+for _ in range(150):
+    try:
+        socket.create_connection(("127.0.0.1", int(sys.argv[1])), 0.2).close(); break
+    except OSError:
+        time.sleep(0.1)' "$SAY_PORT"
+}
+
+_cbox_say_teardown() {
+  kill "$SAY_PID" 2>/dev/null || true
+  SAY_PID=""
+  unset WARDEN_URL WARDEN_SAY WARDEN_SAY_SPEAK
+}
+
+# A transcript: a turn with text, a tool call, text between, a tool call, the closing message.
+_transcript() {
+  python3 -c '
+import json, sys
+def a(*blocks): return {"type": "assistant", "message": {"content": list(blocks)}}
+def t(x): return {"type": "text", "text": x}
+tool = {"type": "tool_use", "id": "1", "name": "Bash", "input": {}}
+res = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "1", "content": "out"}]}}
+lines = [{"type": "user", "message": {"content": "old prompt"}}, a(t("Old answer.")),
+         {"type": "user", "message": {"content": [{"type": "text", "text": "new prompt"}]}},
+         a(t("Looking first.")), a(tool), res, a({"type": "thinking", "thinking": "secret"}), a(t("Between.")),
+         a(tool), res] + [a(t(x)) for x in sys.argv[1:]]
+for l in lines: print(json.dumps(l))' "$@" > "$TR"
+}
+
+_hook() { printf '{"transcript_path":"%s","hook_event_name":"Stop"}' "$TR" | "$CS" "$@"; }
+
+@test "cbox-say: closing reads only the closing message, first its first paragraph, all the whole turn" {
+  _cbox_say_setup
+  _transcript $'Done: **tests pass**.\n\nNext: push.' 'Want me to push?'
+  _hook; got1=$(cat "$SAY_GOT"); rm -f "$SAY_GOT"
+  WARDEN_SAY_SPEAK=first _hook; got2=$(cat "$SAY_GOT"); rm -f "$SAY_GOT"
+  WARDEN_SAY_SPEAK=all _hook; got3=$(cat "$SAY_GOT"); rm -f "$SAY_GOT"
+  # A turn without tool calls: the whole reply.
+  printf '%s\n' '{"type":"user","message":{"content":"hi"}}' \
+    '{"type":"assistant","message":{"content":[{"type":"text","text":"Hello."}]}}' > "$TR"
+  _hook; got4=$(cat "$SAY_GOT")
+  _cbox_say_teardown
+  [ "$got1" = $'/w/tok/say\nDone: tests pass.\nNext: push.\nWant me to push?\n--' ]
+  [ "$got2" = $'/w/tok/say\nDone: tests pass.\n--' ]
+  [ "$got3" = $'/w/tok/say\nLooking first.\nBetween.\nDone: tests pass.\nNext: push.\nWant me to push?\n--' ]
+  [ "$got4" = $'/w/tok/say\nHello.\n--' ]
+}
+
+@test "cbox-say: Markdown turns into sentences; code is skipped" {
+  _cbox_say_setup
+  _transcript $'## Result\n\n1. Open `src/a.ts`\n- Pushed: `abc` ✔ (commit `d`)\n\n| File | Change |\n|---|---|\n| `a.sh` | fixed → [faster](http://x) |\n\n```sh\nrm -rf /\n```\nSee https://example.com now'
+  _hook; got=$(cat "$SAY_GOT"); rm -f "$SAY_GOT"
+  _transcript $'```\ncode only\n```'
+  _hook
+  _cbox_say_teardown
+  [ "$got" = $'/w/tok/say\nResult.\n1. Open.\nPushed: (commit).\nFile, Change.\nfixed to faster.\nSee now.\n--' ]
+  [ ! -e "$SAY_GOT" ]
+}
+
+@test "cbox-say: your own program picks the text; errors, timeouts and empty output speak nothing" {
+  _cbox_say_setup
+  _transcript 'Ignored.'
+  P="$BATS_TMPDIR/pick"
+  printf '#!/bin/sh\ngrep -q transcript_path && echo "Picked **this**."\n' > "$P"; chmod +x "$P"
+  WARDEN_SAY_SPEAK="$P" _hook; got=$(cat "$SAY_GOT"); rm -f "$SAY_GOT"
+  printf '#!/bin/sh\necho no; exit 3\n' > "$P"
+  WARDEN_SAY_SPEAK="$P" _hook
+  printf '#!/bin/sh\ncat >/dev/null\n' > "$P"
+  WARDEN_SAY_SPEAK="$P" _hook
+  WARDEN_SAY_SPEAK="$BATS_TMPDIR/missing" _hook
+  _cbox_say_teardown
+  [ "$got" = $'/w/tok/say\nPicked this.\n--' ]
+  [ ! -e "$SAY_GOT" ]
+  grep -q "missing is missing or not executable" /tmp/cbox-say.log
+}
+
+@test "cbox-say: silent while muted, and quick and quiet without warden" {
+  _cbox_say_setup
+  _transcript 'Hello.'
+  touch /tmp/cbox-say-off
+  _hook
+  rm -f /tmp/cbox-say-off
+  [ ! -e "$SAY_GOT" ]
+  kill "$SAY_PID"; sleep 0.2
+  start=$(date +%s)
+  run _hook
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ $(( $(date +%s) - start )) -le 4 ]
+  WARDEN_URL="" run _hook
+  [ "$status" -eq 0 ]
+  run "$CS" note
+  [[ "$output" == *"touch /tmp/cbox-say-off && $CS stop"* ]]
+  _cbox_say_teardown
+}
+
+@test "Claude start: spoken replies add cbox-say's hooks, with mail's in one file; safe sessions never get them" {
+  run _claude_start_run normal "" "" say
+  [[ "${lines[0]}" == *"; claude --settings $_CBOX_HOOKS" ]]
+  run python3 -c 'import json, sys
+h = json.loads(sys.argv[1])["hooks"]
+print(sorted(h), [c["command"].split("/")[-1] for c in h["Stop"][0]["hooks"]], h["Stop"][0]["hooks"][0].get("async"))' "${lines[1]}"
+  [ "$output" = "['SessionStart', 'Stop'] ['cbox-say'] True" ]
+  run _claude_start_run normal team "" say
+  run python3 -c 'import json, sys
+h = json.loads(sys.argv[1])["hooks"]
+print([c["command"].split("/")[-1] for ev in ("SessionStart", "Stop", "UserPromptSubmit") for c in h[ev][0]["hooks"]])' "${lines[1]}"
+  [ "$output" = "['cbox-mail-watch arm', 'cbox-say note', 'cbox-mail-watch arm', 'cbox-say', 'cbox-mail-watch disarm']" ]
+  run _claude_start_run safe "" "" say
+  [[ "${lines[1]}" != *cbox-say* ]]
 }

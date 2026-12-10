@@ -59,7 +59,7 @@ cbox copies these docs into every container (`/usr/share/doc/claudebox`) and tel
 | [Normal and safe mode](docs/modes.md) | sandbox, outbound traffic, hidden files, folder check, git safety |
 | [Configuration](docs/configuration.md) | `cbox.env` settings, per-project `.cbox` |
 | [Your library](docs/configuration.md#your-library-instructions-for-every-agent) | instructions for every agent and project, kept once |
-| [Credentials (warden)](docs/warden.md) | APIs, storage, SSH, MCP servers, WhatsApp chats, agent mail |
+| [Credentials (warden)](docs/warden.md) | APIs, storage, SSH, MCP servers, WhatsApp chats, agent mail, spoken replies |
 | [Host MCP servers](docs/mcp.md) | Mac apps (Calendar, Reminders, …) in the container |
 | [Several Claude accounts](docs/accounts.md) | switch subscriptions, pin one per project |
 | [Codex as Claude's helper](docs/codex.md) | a second opinion from OpenAI's Codex, read-only |

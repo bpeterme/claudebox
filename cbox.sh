@@ -8218,7 +8218,7 @@ _cbox_warden_cmd() {
       ;;
     *)
       echo "Unknown warden command: $1"
-      echo "Usage: cbox warden [list|edit|secret set <resource>|approve|test <resource>|tools <resource>|whatsapp pick <resource>|mail|log]"
+      echo "Usage: cbox warden [list|edit|secret set <resource>|approve|test <resource>|tools <resource>|whatsapp pick <resource>|mail|log|help]"
       return 1
       ;;
   esac
@@ -9258,7 +9258,7 @@ _cbox_account_cmd() {
     remove)  _cbox_account_remove "${2:-}" ;;
     *)
       echo "Unknown account command: $1"
-      echo "Usage: cbox account [list|add <name>|use <name>|remove <name>]"
+      echo "Usage: cbox account [list|add <name>|use <name>|remove <name>|help]"
       return 1
       ;;
   esac
@@ -11573,6 +11573,12 @@ cbox() {
       _cbox_require_runtime || return 1 ;;
   esac
 
+  # cbox warden help (and -h, --help) = cbox help warden; same for account, mcp.
+  case "$subcommand:${2:-}" in
+    warden:help|warden:-h|warden:--help|account:help|account:-h|account:--help|mcp:help|mcp:-h|mcp:--help)
+      _cbox_help "$subcommand"; return ;;
+  esac
+
   case "$subcommand" in
 
     stop)
@@ -11632,7 +11638,7 @@ cbox() {
         import)  python3 -c "$(_cbox_mcp_py)" import "$CBOX_MCP_CONFIG" ;;
         *)
           echo "Unknown mcp command: $2"
-          echo "Usage: cbox mcp [list|import]"
+          echo "Usage: cbox mcp [list|import|help]"
           return 1
           ;;
       esac
@@ -11818,10 +11824,10 @@ _cbox_complete() {
       ;;
     help)                           printf '%s\n' warden account mcp ;;
     stop|reset)                     _cbox_system_down || _cbox_list_names ;;
-    mcp)                            printf '%s\n' list import ;;
-    account)                        printf '%s\n' list add use remove ;;
+    mcp)                            printf '%s\n' list import help ;;
+    account)                        printf '%s\n' list add use remove help ;;
     "account use"|"account remove") _cbox_account_names ;;
-    warden)                         printf '%s\n' list edit secret approve test tools whatsapp mail log ;;
+    warden)                         printf '%s\n' list edit secret approve test tools whatsapp mail log help ;;
     "warden secret")                echo set ;;
     "warden secret set"|"warden test") _cbox_warden_python names "$CBOX_WARDEN_DIR" 2>/dev/null ;;
     "warden whatsapp")              echo pick ;;

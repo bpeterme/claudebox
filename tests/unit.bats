@@ -7076,6 +7076,19 @@ PY
   [ "$output" = "✘ Unknown command: nonsense  (see cbox help)" ]
 }
 
+@test "help: cbox warden|account|mcp help, -h, --help show the topic's help" {
+  local topic word
+  for topic in warden account mcp; do
+    for word in help -h --help; do
+      run cbox "$topic" "$word"
+      [ "$status" -eq 0 ]
+      [ "$output" = "$(_cbox_help "$topic")" ]
+    done
+  done
+  run cbox warden nonsense
+  [[ "$output" == *"|log|help]"* ]]
+}
+
 # cbox() with the runtime faked: prints what a start would do.
 _start_fakes() {
   cd "$BATS_TMPDIR"
@@ -7355,8 +7368,8 @@ _system_down_stubs() {
 }
 
 @test "_cbox_complete: subcommands, ignoring -v and oc in front" {
-  [ "$(_cbox_complete mcp | tr '\n' ' ')" = "list import " ]
-  [ "$(_cbox_complete -v oc warden | tr '\n' ' ')" = "list edit secret approve test tools whatsapp mail log " ]
+  [ "$(_cbox_complete mcp | tr '\n' ' ')" = "list import help " ]
+  [ "$(_cbox_complete -v oc warden | tr '\n' ' ')" = "list edit secret approve test tools whatsapp mail log help " ]
   [ "$(_cbox_complete warden secret)" = "set" ]
   [ "$(_cbox_complete warden whatsapp)" = "pick" ]
   [ "$(_cbox_complete warden whatsapp pick chats)" = "--all" ]
@@ -7856,7 +7869,8 @@ _cbox_bin() {
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "list" ]
   [ "${lines[8]}" = "log" ]
-  [ "${lines[9]}" = "SEP" ]
+  [ "${lines[9]}" = "help" ]
+  [ "${lines[10]}" = "SEP" ]
   [[ "$output" == *$'\n--keep\n'* ]]
 }
 
@@ -7867,7 +7881,7 @@ _cbox_bin() {
     source "$1" >/dev/null 2>&1
     words=(cbox mcp ""); CURRENT=3; _cbox_zsh_complete' _ "$CBOX_SH"
   [ "$status" -eq 0 ]
-  [ "$output" = $'list\nimport' ]
+  [ "$output" = $'list\nimport\nhelp' ]
 }
 
 @test "bash completion (sourced cbox.sh): several words, inherited newline IFS" {
@@ -8994,7 +9008,7 @@ _pin_setup() {
   command rm -f .cbox
   [[ "$(_cbox_complete)" == *--account* ]]
   [ "$(_cbox_complete --account work account use | tr '\n' ' ')" = "personal work " ]
-  [ "$(_cbox_complete -v --account work oc mcp | tr '\n' ' ')" = "list import " ]
+  [ "$(_cbox_complete -v --account work oc mcp | tr '\n' ' ')" = "list import help " ]
 }
 
 # A session start in pinproj, whose recorded pin is $1 (empty: none),

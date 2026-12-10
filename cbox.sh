@@ -4740,9 +4740,9 @@ _cbox_hooks_json() {
   for ev in SessionStart Stop UserPromptSubmit; do
     local -a hooks=()
     case "$ev" in
-      SessionStart) hooks=("${start[@]}") ;;
-      Stop) hooks=("${stop[@]}") ;;
-      UserPromptSubmit) hooks=("${prompt[@]}") ;;
+      SessionStart) hooks=(${start[@]+"${start[@]}"}) ;;
+      Stop) hooks=(${stop[@]+"${stop[@]}"}) ;;
+      UserPromptSubmit) hooks=(${prompt[@]+"${prompt[@]}"}) ;;
     esac
     (( ${#hooks[@]} )) || continue
     out+="${out:+,}\"$ev\":[{\"hooks\":[$(IFS=,; printf '%s' "${hooks[*]}")]}]"

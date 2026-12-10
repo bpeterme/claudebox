@@ -7654,6 +7654,14 @@ for ev in ("SessionStart", "Stop", "UserPromptSubmit"):
   [ "$output" = $'SessionStart cbox-mail-watch arm True 86400 cbox: new agent mail\nStop cbox-mail-watch arm True 86400 cbox: new agent mail\nUserPromptSubmit cbox-mail-watch disarm False 10 -' ]
 }
 
+@test "_cbox_hooks_json: spoken replies without mail leave UserPromptSubmit out, bash-3.2-safe" {
+  run python3 -c 'import json, sys; print(sorted(json.load(sys.stdin)["hooks"]))' <<<"$(set -u; _cbox_hooks_json "" on)"
+  [ "$output" = "['SessionStart', 'Stop']" ]
+  # macOS /bin/bash 3.2 treats "${arr[@]}" on an empty array as unbound under
+  # `set -u`; newer bash (and this test runner) does not, so check statically.
+  ! grep -nE '(^|[^+])"\$\{(start|stop|prompt)\[@\]\}"' "$CBOX_SH"
+}
+
 @test "warden mail: a granted group gets a relayed server for this container, which joins the group" {
   _warden_setup
   printf '[team]\ntype = mail\navailability = project\n' >> "$CBOX_WARDEN_DIR/resources"

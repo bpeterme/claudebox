@@ -2,7 +2,7 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
-## Unreleased
+## 2026-12-10
 
 - **opencode sessions no longer run claudedot:** claudedot now syncs Claude Code only. It used to overwrite the opencode config on your Mac, which containers don't read. To keep opencode's or Codex's config the same on every Mac, link it to your dotfiles (see [Configuration](docs/configuration.md)).
 

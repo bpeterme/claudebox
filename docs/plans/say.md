@@ -23,7 +23,19 @@ availability = global     # or project: only projects with [warden "say"] in .cb
 voice        = Ava (Premium)   # optional; default: the Mac's system voice
 rate         = 200        # optional; words per minute
 max          = 4000       # optional; characters per message (default 4000, about 3 minutes)
+speak        = closing    # optional; what is read aloud (see below)
 ```
+
+`speak` picks what is read aloud:
+
+| `speak =` | Read aloud |
+|---|---|
+| `closing` (default) | the turn's closing message, in full: the text after the last tool call |
+| `first` | the first paragraph of the closing message |
+| `all` | every message of the turn, including the ones between tool calls |
+| a path, e.g. `~/.claude/say-pick` | the text your own program returns (see 3.) |
+
+A project can choose its own in its tracked `.cbox` (`[warden "say"]` with `speak = first`), like `prefix` for storage; a change there needs the usual approval at the next session start.
 
 - No secret: `cbox warden secret` is not needed.
 - `cbox warden test say` speaks a short test line and reports a voice that `say -v '?'` doesn't list, with the closest names. Siri voices don't work with `say`; the test says so.
@@ -43,7 +55,9 @@ max          = 4000       # optional; characters per message (default 4000, abou
 ### 3. The container's side
 
 - **A Stop hook, only when the resource is there.** cbox adds it the way it adds the mail hooks: a settings file passed with `claude --settings`, written at session start (`_cbox_say_hooks_json`, next to `_cbox_mail_hooks_json`). Without the resource, the session has no hook.
-- **`cbox-say`**, a small script cbox installs with the other helpers (`cbox-mail-watch` pattern): reads the hook's JSON (`transcript_path`) and takes the turn's closing message: the assistant text after the last tool call (the whole reply when the turn had none). It turns the Markdown into plain sentences and posts the whole message. Async with a short timeout: a slow or absent warden never delays Claude.
+- **`cbox-say`**, a small script cbox installs with the other helpers (`cbox-mail-watch` pattern): reads the hook's JSON (`transcript_path`) and picks the text as `speak` says; by default the turn's closing message: the assistant text after the last tool call (the whole reply when the turn had none). It turns the Markdown into plain sentences and posts the result. Async with a short timeout: a slow or absent warden never delays Claude.
+- **Where `speak` comes from:** cbox writes the resource's value (with the project's `.cbox` override) into the hook's settings at session start, next to the command. The container never reads the resources file.
+- **Your own program (`speak = <path>`):** a path inside the container. `cbox-say` runs it with the hook's JSON on stdin; what it prints to stdout is read aloud, after the same Markdown-to-speech step and `max` cut. Empty output, a non-zero exit, or more than 5 seconds: nothing is spoken, and a missing or non-executable program gets one line in the session log, not on screen. It runs in the container, so it can only choose text: warden still decides how that text is spoken.
 - **Markdown to speech:**
 
   | In the message | Spoken |
@@ -76,13 +90,15 @@ max          = 4000       # optional; characters per message (default 4000, abou
 ## Tests
 
 - warden (unit, fake `say`): argv exactly as configured; stdin only; embedded commands, control characters and length cut; newest stops the running one; `429` past the rate; `DELETE` stops; safe containers get no route.
-- `cbox-say` (unit): only the closing message of a turn with several tool calls is taken, the whole reply of a turn without any; each row of the Markdown table above; an empty reply, a reply that is only code (nothing spoken); the cut at `max` with its closing sentence; the mute file; warden absent (silent, exit 0, fast).
+- `cbox-say` (unit): `speak = closing` takes only the closing message of a turn with several tool calls, the whole reply of a turn without any; `first` its first paragraph; `all` every message of the turn; a program's output is spoken, its empty output, error exit or timeout is not; a project's `.cbox` value wins over the resource's; each row of the Markdown table above; an empty reply, a reply that is only code (nothing spoken); the cut at `max` with its closing sentence; the mute file; warden absent (silent, exit 0, fast).
 - Settings: the Stop hook is there only with the resource, and never in safe mode.
 - Mac check: a closing message with a list and a table is spoken in full and sounds natural; the messages between tool calls are not; a second reply cuts off the first; "stop reading aloud" mutes; the Premium voice works; a session without the resource stays silent.
 
 ## Decided
 
-- What is spoken: the turn's whole closing message (user, 2026-12-10), not its first sentences.
+- What is spoken: by default the turn's whole closing message (user, 2026-12-10), not its first sentences.
+- Not hard-coded: `speak =` with `closing`, `first`, `all`, or the user's own program (user, 2026-12-10).
+- Build starts in a new session.
 
 ## Open questions
 

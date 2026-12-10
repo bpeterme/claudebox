@@ -227,8 +227,9 @@ _CBOX_SAFE_MEMORY="/home/claude/.cbox-memory"
 # servers and warden routes, merged over the user's own opencode.json.
 _CBOX_OPENCODE_CONFIG="/home/claude/.cache/cbox/opencode.json"
 # Claude Code settings cbox writes in the container for sessions in a mail
-# group (claude --settings): the hooks of cbox-mail-watch.
-_CBOX_MAIL_HOOKS="/home/claude/.cache/cbox/mail-hooks.json"
+# group or with spoken replies (claude --settings): the hooks of cbox-mail-watch
+# and cbox-say (_cbox_hooks_json).
+_CBOX_HOOKS="/home/claude/.cache/cbox/hooks.json"
 # The cbox account the container's sessions run on (its name, not the token),
 # written at each session start, removed when there is none. The claude wrapper
 # reads it: with an account, a claude that finds no token never falls back to
@@ -2498,7 +2499,7 @@ _cbox_mcp_relay_start() {
       ! _cbox_whatsapp_cli_py | _cbox_put "$name" "${_CBOX_MCP_RELAY%/*}/cbox-whatsapp"; then
     echo "⚠  Could not install cbox-whatsapp in '$name' — WhatsApp export unavailable this session"
   fi
-  # Mail groups granted: the hooks' helper that wakes an idle agent (_cbox_mail_hooks_json).
+  # Mail groups granted: the hooks' helper that wakes an idle agent (_cbox_hooks_json).
   if [[ -s "$extra" ]] && grep -q 'mail/server.py' "$extra" &&
       ! _cbox_mail_watch_py | _cbox_put "$name" "${_CBOX_MCP_RELAY%/*}/cbox-mail-watch"; then
     echo "⚠  Could not install cbox-mail-watch in '$name' — mail does not wake the agent this session"
@@ -4509,7 +4510,7 @@ _cbox_mail_server_py() {
 }
 
 # The container's side of waking an idle agent: Claude Code hooks (see
-# _cbox_mail_hooks_json) run it; it asks the host's mail servers through the
+# _cbox_hooks_json) run it; it asks the host's mail servers through the
 # MCP relay. Holds no secret and knows nothing the agent could not ask itself.
 _cbox_mail_watch_py() {
   cat <<'PYEOF'
@@ -4720,14 +4721,33 @@ if __name__ == "__main__":
 PYEOF
 }
 
-# Claude Code settings (claude --settings) for a session in a mail group: the
-# hooks that wake the idle agent when mail comes (see cbox-mail-watch).
-_cbox_mail_hooks_json() {
-  local cmd="${_CBOX_MCP_RELAY%/*}/cbox-mail-watch"
-  local arm="{\"type\":\"command\",\"command\":\"$cmd arm\",\"asyncRewake\":true,\"timeout\":86400,"
-  arm+="\"rewakeSummary\":\"cbox: new agent mail\",\"rewakeMessage\":\"Agent mail (cbox):\"}"
-  printf '{"hooks":{"SessionStart":[{"hooks":[%s]}],"Stop":[{"hooks":[%s]}],' "$arm" "$arm"
-  printf '"UserPromptSubmit":[{"hooks":[{"type":"command","command":"%s disarm","timeout":10}]}]}}\n' "$cmd"
+# Claude Code settings (claude --settings) with cbox's hooks for a session:
+# $1 non-empty: in a mail group, wake the idle agent when mail comes (see
+# cbox-mail-watch); $2 non-empty: spoken replies (see cbox-say).
+_cbox_hooks_json() {
+  local dir="${_CBOX_MCP_RELAY%/*}" start=() stop=() prompt=() arm
+  if [[ -n "$1" ]]; then
+    arm="{\"type\":\"command\",\"command\":\"$dir/cbox-mail-watch arm\",\"asyncRewake\":true,\"timeout\":86400,"
+    arm+="\"rewakeSummary\":\"cbox: new agent mail\",\"rewakeMessage\":\"Agent mail (cbox):\"}"
+    start+=("$arm"); stop+=("$arm")
+    prompt+=("{\"type\":\"command\",\"command\":\"$dir/cbox-mail-watch disarm\",\"timeout\":10}")
+  fi
+  if [[ -n "$2" ]]; then
+    start+=("{\"type\":\"command\",\"command\":\"$dir/cbox-say note\",\"timeout\":10}")
+    stop+=("{\"type\":\"command\",\"command\":\"$dir/cbox-say\",\"async\":true,\"timeout\":30}")
+  fi
+  local out="" ev
+  for ev in SessionStart Stop UserPromptSubmit; do
+    local -a hooks=()
+    case "$ev" in
+      SessionStart) hooks=("${start[@]}") ;;
+      Stop) hooks=("${stop[@]}") ;;
+      UserPromptSubmit) hooks=("${prompt[@]}") ;;
+    esac
+    (( ${#hooks[@]} )) || continue
+    out+="${out:+,}\"$ev\":[{\"hooks\":[$(IFS=,; printf '%s' "${hooks[*]}")]}]"
+  done
+  printf '{"hooks":{%s}}\n' "$out"
 }
 
 # Claude Code settings (claude --settings) for a safe session.
@@ -4784,6 +4804,232 @@ _cbox_team_start() {
 }
 
 # ---------------------------------------------------------
+# say: spoken replies (a warden resource type)
+# ---------------------------------------------------------
+#
+#   claude ─Stop hook─▶ cbox-say ─POST text─▶ $WARDEN_URL/<resource> ─▶ host: say
+#
+# warden decides who gets it (type = say) and how it sounds; the container
+# only picks the text: by default the turn's closing message, Markdown turned
+# into sentences. Normal mode only, Claude Code only.
+
+# The container's side: Claude Code hooks (see _cbox_hooks_json) run it.
+_cbox_say_py() {
+  cat <<'PYEOF'
+#!/usr/bin/env python3
+# cbox-say — installed by cbox at session start; local edits are overwritten.
+# Claude Code hooks cbox adds when warden grants a say resource:
+#   cbox-say        Stop (async): reads the turn's reply aloud on the Mac.
+#   cbox-say note   SessionStart: tells Claude how to mute it.
+#   cbox-say stop   ends the speech running now.
+# WARDEN_SAY: the resource; WARDEN_SAY_SPEAK: closing | first | all | <program>.
+import json, os, re, subprocess, sys, time, unicodedata, urllib.request
+
+MUTE = "/tmp/cbox-say-off"
+LOG = "/tmp/cbox-say.log"
+PROGRAM_SECONDS = 5
+
+
+def log(text):
+    try:
+        with open(LOG, "a") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
+    except OSError:
+        pass
+
+
+def blocks(entry):
+    """(kind, text) of a transcript entry: kind is text, tool, result or prompt."""
+    msg = entry.get("message") or {}
+    content = msg.get("content")
+    if entry.get("type") == "user":
+        if entry.get("isMeta") or entry.get("isSidechain"):
+            return []
+        if isinstance(content, str):
+            return [("prompt", content)]
+        kinds = [b.get("type") for b in content or [] if isinstance(b, dict)]
+        return [("result", "")] if "tool_result" in kinds else [("prompt", "")] if kinds else []
+    if entry.get("type") != "assistant" or entry.get("isSidechain"):
+        return []
+    out = []
+    for b in content if isinstance(content, list) else []:
+        if isinstance(b, dict) and b.get("type") == "text" and b.get("text", "").strip():
+            out.append(("text", b["text"]))
+        elif isinstance(b, dict) and b.get("type") in ("tool_use", "server_tool_use"):
+            out.append(("tool", ""))
+    return out
+
+
+def turn(path):
+    """The last turn's blocks: everything after the last prompt."""
+    items = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                for kind, text in blocks(entry):
+                    if kind == "prompt":
+                        items = []
+                    elif kind != "result":
+                        items.append((kind, text))
+    except OSError:
+        return []
+    return items
+
+
+def finished(items):
+    return bool(items) and items[-1][0] == "text"
+
+
+def pick(items, speak):
+    texts = [t for k, t in items if k == "text"]
+    if speak == "all":
+        return "\n\n".join(texts)
+    last_tool = max((i for i, (k, _) in enumerate(items) if k == "tool"), default=-1)
+    closing = "\n\n".join(t for k, t in items[last_tool + 1:] if k == "text")
+    if speak == "first":
+        for para in re.split(r"\n\s*\n", closing):
+            if speech(para):
+                return para
+        return ""
+    return closing
+
+
+# --- Markdown to sentences ------------------------------------------------------
+
+def sentence(s):
+    s = s.strip()
+    return s if not s or s[-1] in ".!?:;" else s + "."
+
+
+def inline(s):
+    s = re.sub(r"`[^`]*`", "", s)                                   # inline code: dropped
+    s = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", s)                # links: their text
+    s = re.sub(r"<https?://[^>]*>|https?://\S+", "", s)             # bare URLs
+    s = re.sub(r"(\*\*|__|~~)(.+?)\1", r"\2", s)
+    s = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"\1", s)
+    s = re.sub(r"(?<![\w_])_(?!\s)(.+?)(?<!\s)_(?![\w_])", r"\1", s)
+    s = s.replace("→", " to ").replace("←", " from ")
+    s = "".join(c for c in s if unicodedata.category(c) not in ("So", "Sk", "Cs", "Co", "Cf")
+                and not 0xFE00 <= ord(c) <= 0xFE0F)
+    s = re.sub(r"\(\s*[,;]?\s*\)|\[\s*\]", "", s)                   # brackets emptied by code
+    s = re.sub(r"\(\s+", "(", re.sub(r"\s+\)", ")", s))
+    s = re.sub(r"\s+([,.;:!?])", r"\1", s)
+    s = re.sub(r"[:,;]\s*([.!?]|$)", r"\1", s)                      # a colon left with nothing after it
+    s = re.sub(r"([.!?])[.!?]+", r"\1", s)
+    return " ".join(s.split())
+
+
+def speech(md):
+    out, fence = [], None
+    for raw in md.splitlines():
+        line = raw.strip()
+        m = re.match(r"^(`{3,}|~{3,})", line)
+        if fence:
+            if m and line.startswith(fence):
+                fence = None
+            continue
+        if m:
+            fence = m.group(1)
+            continue
+        if not line or re.fullmatch(r"([-*_])(\s*\1){2,}", line):
+            continue
+        if line.startswith("|"):
+            cells = [c.strip() for c in line.strip("|").split("|")]
+            if all(re.fullmatch(r":?-{2,}:?", c) or not c for c in cells):
+                continue
+            row = ", ".join(c for c in (inline(c) for c in cells) if c)
+            if row:
+                out.append(sentence(row))
+            continue
+        line = re.sub(r"^(>\s*)+", "", line)
+        line = re.sub(r"^#{1,6}\s+", "", line)
+        num = re.match(r"^(\d+)[.)]\s+", line)
+        line = re.sub(r"^([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?", "", line)
+        text = inline(line)
+        if text:
+            out.append(sentence(f"{num.group(1)}. {text}" if num else text))
+    return "\n".join(out)
+
+
+# --- the hooks --------------------------------------------------------------------
+
+def post(text, method="POST"):
+    url, name = os.environ.get("WARDEN_URL", ""), os.environ.get("WARDEN_SAY", "")
+    if not url or not name:
+        return
+    req = urllib.request.Request(f"{url}/{name}", data=text.encode() if text else None, method=method,
+                                 headers={"Content-Type": "text/plain; charset=utf-8"})
+    try:
+        urllib.request.urlopen(req, timeout=3).close()
+    except (OSError, ValueError) as e:
+        log(f"warden did not take the text: {e}")
+
+
+def program(path, raw):
+    path = os.path.expanduser(path)
+    if not os.access(path, os.X_OK):
+        log(f"{path} is missing or not executable — nothing spoken")
+        return ""
+    try:
+        p = subprocess.run([path], input=raw, capture_output=True, timeout=PROGRAM_SECONDS)
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"{path} failed: {e} — nothing spoken")
+        return ""
+    if p.returncode:
+        log(f"{path} exited with {p.returncode} — nothing spoken")
+        return ""
+    return p.stdout.decode("utf-8", "replace")
+
+
+def reply(raw):
+    if os.path.exists(MUTE):
+        return 0
+    speak = os.environ.get("WARDEN_SAY_SPEAK", "closing")
+    if speak not in ("closing", "first", "all"):
+        text = program(speak, raw)
+    else:
+        try:
+            path = json.loads(raw or b"{}").get("transcript_path", "")
+        except ValueError:
+            return 0
+        # The Stop hook can come a moment before the last message is written.
+        items = turn(path)
+        for _ in range(20):
+            if finished(items):
+                break
+            time.sleep(0.1)
+            items = turn(path)
+        text = pick(items, speak)
+    text = speech(text)
+    if text:
+        post(text)
+    return 0
+
+
+NOTE = ("cbox reads your closing message of each turn aloud on the user's Mac. "
+        f"If the user asks you to stop reading aloud, run: touch {MUTE} && {os.path.abspath(__file__)} stop. "
+        f"To read aloud again: rm -f {MUTE}. Write replies that sound fine when spoken.")
+
+if __name__ == "__main__":
+    action = sys.argv[1] if len(sys.argv) > 1 else ""
+    if action == "note":
+        print(NOTE)
+        sys.exit(0)
+    if action == "stop":
+        post("", "DELETE")
+        sys.exit(0)
+    if action:
+        sys.stderr.write("usage: cbox-say [note|stop] (Claude Code hook; reads the hook's JSON on stdin)\n")
+        sys.exit(1)
+    sys.exit(reply(sys.stdin.buffer.read()))
+PYEOF
+}
+
+# ---------------------------------------------------------
 # warden
 # ---------------------------------------------------------
 #
@@ -4827,6 +5073,7 @@ CHUNK = 1 << 16
 PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 PREFIX_RE = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$")
 PROJECT_KEYS = {"prefix"}  # settings a project's .cbox may add to a resource; approval covers them
+SAY_PROJECT_KEYS = {"speak"}  # the same for type = say
 AWS_CONFIG = "/home/claude/.aws/warden-config"  # container path; written by cbox at session start
 TUNNEL_DIR = os.environ.get("CBOX_TUNNEL_DIR", "/tmp/cbox-tunnel")  # container path; = _CBOX_TUNNEL_DIR
 EGRESS_PORT = int(os.environ.get("CBOX_EGRESS_PORT", "3128"))  # on the container's 127.0.0.1; = _CBOX_EGRESS_PORT
@@ -4891,6 +5138,14 @@ TEMPLATE = """\
 # [team]
 # type         = mail                    # the agents of the projects that list it can message each other
 # availability = project                 # a project joins with [warden "team"] in its .cbox (you approve that)
+#
+# [say]
+# type         = say                     # this Mac reads Claude's replies aloud (macOS say)
+# availability = global                  # project: only projects with [warden "say"] in .cbox
+# voice        = Ava (Premium)           # optional; default: the Mac's system voice (list: say -v '?')
+# rate         = 200                     # optional; words per minute
+# max          = 4000                    # optional; characters per reply (about 3 minutes)
+# speak        = closing                 # optional; closing | first | all | <your program in the container>
 """
 
 
@@ -5007,8 +5262,10 @@ def validate(name, r):
     if kind in ("whatsapp", "mail"):
         extra = set(r) - {"type", "availability"}
         return f"{', '.join(sorted(extra))} is not used by type = {kind} (it takes availability)" if extra else None
+    if kind == "say":
+        return validate_say(r)
     if kind != "http":
-        return f"type '{kind}' is unknown (known: http, ssh, mcp, whatsapp, mail)"
+        return f"type '{kind}' is unknown (known: http, ssh, mcp, whatsapp, mail, say)"
     up = urlsplit(r.get("upstream", ""))
     if up.scheme not in ("http", "https") or not up.netloc:
         return "upstream must be an http(s) URL"
@@ -5340,11 +5597,20 @@ def project_request(project):
 
 def with_project(name, r, settings):
     """Resource r narrowed by the project's settings, or (None, problem). A project
-    may only add PROJECT_KEYS; a prefix must stay inside the resource's own prefix."""
-    extra = set(settings) - PROJECT_KEYS
+    may only add PROJECT_KEYS (SAY_PROJECT_KEYS for type = say); a prefix must
+    stay inside the resource's own prefix."""
+    keys = SAY_PROJECT_KEYS if r.get("type") == "say" else PROJECT_KEYS
+    extra = set(settings) - keys
     if extra:
-        return None, f".cbox sets {', '.join(sorted(extra))} for '{name}' — only {', '.join(sorted(PROJECT_KEYS))} is allowed"
+        return None, f".cbox sets {', '.join(sorted(extra))} for '{name}' — only {', '.join(sorted(keys))} is allowed"
     out = dict(r)
+    if r.get("type") == "say":
+        if settings.get("speak") is not None:
+            problem = say_speak_problem(settings["speak"])
+            if problem:
+                return None, f".cbox speak for '{name}': {problem}"
+            out["speak"] = settings["speak"]
+        return out, None
     want = settings.get("prefix", "").strip("/")
     if want:
         base = r.get("prefix", "").strip("/")
@@ -5370,6 +5636,9 @@ def describe(r):
         return f"WhatsApp, {len(wa_list(r['list'])['chats'])} chosen chats, read-only ({r.get('availability', 'global')})"
     if r.get("type") == "mail":
         return f"mail between the agents of the projects that list it ({r.get('availability', 'global')})"
+    if r.get("type") == "say":
+        return (f"spoken replies on this Mac, voice {r.get('voice') or 'of the system'}, "
+                f"speak = {r.get('speak', 'closing')} ({r.get('availability', 'global')})")
     scope = f", bucket {r['bucket']}" if r.get("bucket") else ""
     scope += f", prefix {r['prefix']}" if r.get("prefix") else ""
     return f"{r['upstream']} ({r.get('availability', 'global')}{scope})"
@@ -5687,6 +5956,17 @@ def cmd_session(d, box, project, base_url, interactive):
         print("WARDEN_WHATSAPP=" + ",".join(wa))  # names only, for cbox-whatsapp in the container
     if mail:
         print("WARDEN_MAIL=" + ",".join(mail))  # names only, for cbox-mail-watch in the container
+    # Spoken replies: the resource's name and what to read aloud, for cbox-say.
+    say = [n for n in sorted(granted) if resources[n].get("type") == "say"]
+    if say:
+        if len(say) > 1:
+            err(f"ℹ  more than one say resource for this project: {say[0]} is used")
+        if not say_here():
+            err(f"ℹ  {say[0]}: spoken replies need macOS's say — off on this host")
+        else:
+            r, _ = with_project(say[0], resources[say[0]], granted[say[0]])
+            print(f"WARDEN_SAY={say[0]}")
+            print(f"WARDEN_SAY_SPEAK={r.get('speak', 'closing')}")
     if mcp:
         # Not container env: cbox adds these to the agent's MCP servers.
         print("WARDEN_MCP=" + base64.b64encode(json.dumps(mcp).encode()).decode())
@@ -5855,6 +6135,153 @@ def dvc_allowed(r, method, path, query):
     return re.fullmatch(rf"/{bucket}/{prefix}/files/md5/[0-9a-f]{{2}}/[0-9a-f]{{30}}(\.dir)?", path) is not None
 
 
+# --- say: spoken replies ----------------------------------------------------------
+#
+# A container posts text to $WARDEN_URL/<resource>; this Mac speaks it with
+# its own `say`, a fixed argv from the resources file, text on stdin only. The
+# newest text stops the one still speaking (across containers); DELETE stops it.
+
+SAY_BIN = os.environ.get("CBOX_SAY_CMD") or "/usr/bin/say"  # tests: a fake say
+SAY_SPEAK = ("closing", "first", "all")
+SAY_PROGRAM_RE = re.compile(r"^~?/[A-Za-z0-9_./-]+$")
+SAY_VOICE_RE = re.compile(r"^[A-Za-z0-9 ()._'-]{1,64}$")
+SAY_MAX = 4000
+SAY_BODY_MAX = 64 * 1024
+SAY_REST = "The rest is on screen."
+
+
+def say_speak_problem(v):
+    if v in SAY_SPEAK or (SAY_PROGRAM_RE.match(v) and ".." not in v.split("/")):
+        return None
+    return "must be closing, first, all or the path of a program in the container (e.g. ~/.claude/say-pick)"
+
+
+def validate_say(r):
+    extra = set(r) - {"type", "availability", "voice", "rate", "max", "speak"}
+    if extra:
+        return f"{', '.join(sorted(extra))} is not used by type = say (it takes voice, rate, max, speak, availability)"
+    if r.get("voice") and not SAY_VOICE_RE.match(r["voice"]):
+        return "voice must be a name from: say -v '?' (letters, digits, spaces, brackets)"
+    for key, low, high in (("rate", 50, 600), ("max", 100, 50000)):
+        if key in r and not (r[key].isdigit() and low <= int(r[key]) <= high):
+            return f"{key} must be a number from {low} to {high}"
+    problem = say_speak_problem(r.get("speak", "closing"))
+    return f"speak {problem}" if problem else None
+
+
+def say_argv(r):
+    """The only command warden ever runs for speech: voice and rate come from
+    the resources file, the text from stdin; never -o, -a or a network target."""
+    argv = [SAY_BIN]
+    if r.get("voice"):
+        argv += ["-v", r["voice"]]
+    if r.get("rate"):
+        argv += ["-r", r["rate"]]
+    return argv + ["-f", "-"]
+
+
+def say_clean(text, limit=SAY_MAX):
+    """Text say may speak: no control characters, no embedded commands ([[ … ]],
+    which could change voice, volume or add long silences), at most `limit`
+    characters, cut at the last sentence end, then SAY_REST."""
+    import unicodedata
+    text = re.sub(r"\[\[.*?\]\]", " ", text, flags=re.S).replace("[[", "[").replace("]]", "]")
+    text = "".join(c if c == "\n" else " " if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") else c
+                   for c in text)
+    text = "\n".join(" ".join(l.split()) for l in text.split("\n"))
+    text = re.sub(r"\n{2,}", "\n", text).strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", cut)]
+    if ends:
+        cut = cut[:ends[-1]]
+    else:
+        cut = cut.rsplit(None, 1)[0] if " " in cut.strip() else cut
+    return cut.rstrip() + " " + SAY_REST
+
+
+def say_voices():
+    """{name: line} of the voices say knows, or None without say."""
+    try:
+        out = subprocess.run([SAY_BIN, "-v", "?"], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    voices = {}
+    for line in out.splitlines():
+        m = re.match(r"^(.+?)\s{2,}[a-z]{2,3}[_-][A-Za-z0-9]+\s", line + " ")
+        if m:
+            voices[m.group(1).strip()] = line
+    return voices
+
+
+def say_here():
+    """True when this host can speak (macOS's say, or a test's fake)."""
+    return bool(os.environ.get("CBOX_SAY_CMD")) or (sys.platform == "darwin" and os.access(SAY_BIN, os.X_OK))
+
+
+def say_check(name, r):
+    """(ok, line) about a say resource on this host: say present, the voice known."""
+    if not say_here():
+        return False, f"{name}: spoken replies need macOS's say — off on this host"
+    voices = say_voices()
+    if voices is None:
+        return False, f"{name}: {SAY_BIN} not found — spoken replies are off"
+    v = r.get("voice")
+    if v and v not in voices:
+        import difflib
+        close = [n for n in voices if v.lower() in n.lower()]
+        close = (close + [n for n in difflib.get_close_matches(v, list(voices), n=3, cutoff=0.5) if n not in close])[:3]
+        hint = f" — closest: {', '.join(close)}" if close else ""
+        return False, (f"{name}: voice '{v}' is not installed{hint} (list: say -v '?'; "
+                       "Siri voices don't work with say)")
+    return True, f"{name}: say found, voice {v or 'of the system'}"
+
+
+class Speaker:
+    """One voice on this Mac at a time: the newest text wins."""
+    lock = threading.Lock()
+    proc = None
+    last = {}  # container -> time of its last text
+
+    @classmethod
+    def stop(cls):
+        with cls.lock:
+            cls._stop()
+
+    @classmethod
+    def _stop(cls):
+        if cls.proc and cls.proc.poll() is None:
+            try:
+                os.killpg(cls.proc.pid, signal.SIGTERM)
+            except OSError:
+                pass
+        cls.proc = None
+
+    @classmethod
+    def speak(cls, box, r, text):
+        """Starts speaking; False when the container sent text less than a second ago."""
+        with cls.lock:
+            now = time.monotonic()
+            if now - cls.last.get(box, -10) < 1:
+                return False
+            cls.last[box] = now
+            cls._stop()
+            text = say_clean(text, int(r.get("max", SAY_MAX)))
+            if not text:
+                return True
+            proc = subprocess.Popen(say_argv(r), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+            try:
+                proc.stdin.write(text.encode())
+                proc.stdin.close()
+            except OSError:
+                pass
+            cls.proc = proc
+            threading.Thread(target=proc.wait, daemon=True).start()
+            return True
+
+
 class Broker(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "warden"
@@ -5920,6 +6347,8 @@ class Broker(http.server.BaseHTTPRequestHandler):
         resources = load_resources(self.d)
         if name not in sess.get("resources", []) or name not in resources:
             return self.fail(403, f"resource '{name}' is not available to this container", who)
+        if resources[name].get("type") == "say":
+            return self.say(who, name, resources[name], rest)
         if resources[name].get("type", "http") not in ("http", "mcp"):
             return self.fail(404, f"'{name}' is not an http resource", who)
         if resources[name].get("type") == "mcp" and not resources[name].get("upstream"):
@@ -6013,6 +6442,29 @@ class Broker(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
         finally:
             conn.close()
+
+    def say(self, who, name, r, rest):
+        """POST text: speak it (newest wins); DELETE: be quiet now."""
+        if rest != "/":
+            return self.fail(404, f"'{name}' takes POST or DELETE on $WARDEN_URL/{name}", who)
+        if self.command == "DELETE":
+            Speaker.stop()
+            return self.send_bytes(204, b"", "text/plain")
+        if self.command != "POST":
+            return self.fail(405, f"'{name}' takes POST (text to speak) or DELETE (stop)", who)
+        if int(self.headers.get("Content-Length") or 0) > SAY_BODY_MAX:
+            return self.fail(413, f"text too long (at most {SAY_BODY_MAX} bytes)", who)
+        body = b"".join(self.body_iter())
+        if len(body) > SAY_BODY_MAX:
+            return self.fail(413, f"text too long (at most {SAY_BODY_MAX} bytes)", who)
+        try:
+            started = Speaker.speak(who, r, body.decode("utf-8", "replace"))
+        except OSError as e:
+            return self.fail(502, f"say could not start: {error_text(e)}", who)
+        if not started:
+            return self.fail(429, "one text per second", who)
+        log_line(self.d, f"{who} say {name}: {len(body)} bytes")
+        return self.send_bytes(204, b"", "text/plain")
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = handle_any
 
@@ -6789,6 +7241,12 @@ def cmd_list(d, project):
             print(f"{'✔' if here else '·'} {n:<16} mail between agents"
                   f"{' — ' + ', '.join(members) if members else ''}  [{note}]")
             continue
+        if r.get("type") == "say":
+            print(f"{'✔' if here else '·'} {n:<16} spoken replies, voice {r.get('voice') or 'of the system'}, "
+                  f"speak = {r.get('speak', 'closing')}  [{note}]")
+            if not say_here():
+                print("  ℹ needs macOS's say — off on this host")
+            continue
         scope = "".join(f", {k} {r[k]}" for k in ("bucket", "prefix") if r.get(k))
         print(f"{'✔' if here else '·'} {n:<16} {r['upstream']}  [{r['auth'].split(':')[0]}{scope}; {note}]")
     if names is None:
@@ -6882,6 +7340,14 @@ def cmd_test(d, name):
             sys.exit(1)
         chosen = wa_list(r["list"])["chats"]
         print(f"✔ {name}: WhatsApp readable — {len(set(chosen) & known)} of {len(chosen)} chosen chats found")
+        return
+    if r.get("type") == "say":
+        ok, line = say_check(name, r)
+        if not ok:
+            err(f"✖ {line}")
+            sys.exit(1)
+        Speaker.speak("test", r, f"This is how Claude's replies sound with {r.get('voice') or 'the system voice'}.")
+        print(f"✔ {line} — you should hear a test line now")
         return
     if r.get("type") == "mail":
         members = mail_members(d, name)
@@ -7175,6 +7641,14 @@ def cmd_exposed(d, path):
     sys.exit(1)
 
 
+def cmd_say_check(d):
+    """One line per say resource, for cbox doctor."""
+    for name, r in sorted(load_resources(d).items()):
+        if r.get("type") == "say":
+            ok, line = say_check(name, r)
+            print(f"{'✔' if ok else '✘'} spoken replies: {line}")
+
+
 def cmd_names(d, kind=""):
     """Resource names, one per line (for tab completion); only of type KIND if given."""
     for name, r in sorted(load_resources(d).items()):
@@ -7200,6 +7674,7 @@ COMMANDS = {
     "whatsapp-pick": lambda a: cmd_whatsapp_pick(*a),
     "mail": lambda a: cmd_mail(*a),
     "names": lambda a: cmd_names(*a),
+    "say-check": lambda a: cmd_say_check(*a),
 }
 
 if __name__ == "__main__":
@@ -7861,12 +8336,17 @@ _cbox_agent_claude_start() {
   # Claude Code takes one --settings: cbox's settings for this session go into
   # one file. Safe sessions: WebFetch without Claude Code's question; a host
   # not on the allow list is asked about on the host instead. Mail (normal
-  # only) wakes the idle agent: hooks next to (not in) the user's settings.json.
+  # only) wakes the idle agent, spoken replies read the closing message aloud:
+  # hooks next to (not in) the user's settings.json.
   local _json="" _file=""
   if [[ "$mode" == "safe" ]]; then
     _json=$(_cbox_safe_settings_json); _file=$_CBOX_SAFE_SETTINGS
-  elif [[ -n "$_warden_mail" ]]; then
-    _json=$(_cbox_mail_hooks_json); _file=$_CBOX_MAIL_HOOKS
+  elif [[ -n "$_warden_mail$_warden_say" ]]; then
+    _json=$(_cbox_hooks_json "$_warden_mail" "$_warden_say"); _file=$_CBOX_HOOKS
+    # Spoken replies: the hook's helper (cbox-say), next to the MCP relay.
+    if [[ -n "$_warden_say" ]] && ! _cbox_say_py | _cbox_put "$name" "${_CBOX_MCP_RELAY%/*}/cbox-say"; then
+      echo "⚠  Could not install cbox-say in '$name' — replies are not read aloud this session"
+    fi
   fi
   # A worktree of its own (_cbox_worktree_ask) starts from what the project
   # has checked out, not from origin's default branch (Claude Code's default).
@@ -10339,7 +10819,7 @@ _cbox_enter() {
   _exec_args+=(-e "CBOX_SESSION_TERM=$(_cbox_session_term)")
   # The agent's own start command (agents/<name>/agent.conf), e.g. Codex's
   # with its sandbox off: the container is the sandbox.
-  local _run="$command" _g _tunnel=$_audio _warden_mcp="" _warden_oc="" _warden_mail=""
+  local _run="$command" _g _tunnel=$_audio _warden_mcp="" _warden_oc="" _warden_mail="" _warden_say=""
   [[ "$command" == "$agent_bin" ]] && _run=$(_cbox_agent_conf "$agent_bin" start || echo "$command")
   if (( _audio )); then
     # Through the tunnel, PulseAudio sees a local client and would offer shared
@@ -10424,6 +10904,8 @@ _cbox_enter() {
         WARDEN_OPENCODE=*) _warden_oc=$(printf '%s' "${_w_env#*=}" | base64 -d 2>/dev/null) || _warden_oc="" ;;
         # Mail groups: container env for cbox-mail-watch, and the hooks below.
         WARDEN_MAIL=*) _warden_mail="${_w_env#*=}"; _exec_args+=(-e "$_w_env") ;;
+        # Spoken replies: container env for cbox-say, and its hooks.
+        WARDEN_SAY=*) _warden_say="${_w_env#*=}"; _exec_args+=(-e "$_w_env") ;;
         ?*) _exec_args+=(-e "$_w_env") ;;
       esac
     done < <(_cbox_warden_start "$name")
@@ -10699,6 +11181,9 @@ _cbox_doctor_inline() {
   else
     echo "ℹ voice mode disabled (set CBOX_AUDIO=1 in cbox.env to enable)"
   fi
+  # Spoken replies (warden type = say): say and its voice on this host.
+  _cbox_warden_has_type say && _cbox_warden_python say-check "$CBOX_WARDEN_DIR"
+  return 0
 }
 
 _cbox_doctor() {

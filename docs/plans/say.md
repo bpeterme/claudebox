@@ -1,6 +1,6 @@
 # Plan: Claude reads its replies aloud (macOS `say`)
 
-Status: plan, 2026-12-10. Not built.
+Status: built 2026-12-10 on dev; Mac check pending. User docs: [Spoken replies](../warden.md#spoken-replies).
 
 ## Goals
 
@@ -43,20 +43,20 @@ A project can choose its own in its tracked `.cbox` (`[warden "say"]` with `spea
 
 ### 2. warden's side
 
-`POST $WARDEN_URL/say` with the text as the body (`text/plain`, UTF-8).
+`POST $WARDEN_URL/<resource>` (e.g. `$WARDEN_URL/say`) with the text as the body (`text/plain`, UTF-8).
 
 - **Runs a fixed argv, never a shell:** `/usr/bin/say -v <voice> -r <rate> -f -`, the text on stdin. Voice and rate come only from the resources file, never from the request. Never `-o` (no files written), never `-a`/`--network-send`.
 - **Cleans the text first:** control characters out, `say`'s embedded commands (`[[ … ]]`) out, cut to `max` characters at the last sentence end. A cut message ends with "The rest is on screen."
 - **One voice at a time:** a new request stops the speech still running (newest wins, also across containers). No queue: an old answer is not worth hearing after a new one.
 - **A slow-down:** at most one request per second per container; extra ones get `429`.
-- `DELETE $WARDEN_URL/say` stops the current speech ("be quiet" now).
+- `DELETE $WARDEN_URL/<resource>` stops the current speech ("be quiet" now).
 - Answers `204` at once; speaking runs in the background, so nothing in the container waits for it.
 
 ### 3. The container's side
 
 - **A Stop hook, only when the resource is there.** cbox adds it the way it adds the mail hooks: a settings file passed with `claude --settings`, written at session start (`_cbox_say_hooks_json`, next to `_cbox_mail_hooks_json`). Without the resource, the session has no hook.
 - **`cbox-say`**, a small script cbox installs with the other helpers (`cbox-mail-watch` pattern): reads the hook's JSON (`transcript_path`) and picks the text as `speak` says; by default the turn's closing message: the assistant text after the last tool call (the whole reply when the turn had none). It turns the Markdown into plain sentences and posts the result. Async with a short timeout: a slow or absent warden never delays Claude.
-- **Where `speak` comes from:** cbox writes the resource's value (with the project's `.cbox` override) into the hook's settings at session start, next to the command. The container never reads the resources file.
+- **Where `speak` comes from:** warden's session hands out `WARDEN_SAY=<resource>` and `WARDEN_SAY_SPEAK=<value>` (with the project's `.cbox` override) as container env, like `WARDEN_MAIL`. The container never reads the resources file.
 - **Your own program (`speak = <path>`):** a path inside the container. `cbox-say` runs it with the hook's JSON on stdin; what it prints to stdout is read aloud, after the same Markdown-to-speech step and `max` cut. Empty output, a non-zero exit, or more than 5 seconds: nothing is spoken, and a missing or non-executable program gets one line in the session log, not on screen. It runs in the container, so it can only choose text: warden still decides how that text is spoken.
 - **Markdown to speech:**
 
@@ -72,7 +72,7 @@ A project can choose its own in its tracked `.cbox` (`[warden "say"]` with `spea
   | The yes/no question at the end | spoken like any sentence |
 
 - **Long messages:** a new turn's message cuts off the one still speaking, and "stop reading aloud" (`DELETE`) ends it at once, so a long message is never in the way.
-- **Muting in a session:** while `/tmp/cbox-say-off` exists, `cbox-say` stays silent. The `note` hook tells Claude so; "stop reading aloud" makes Claude create the file, "read aloud again" removes it. It lasts until the container stops.
+- **Muting in a session:** while `/tmp/cbox-say-off` exists, `cbox-say` stays silent. A SessionStart hook (`cbox-say note`) tells Claude so; "stop reading aloud" makes Claude create the file, "read aloud again" removes it. It lasts until the container stops.
 - **The hook never speaks tool output, thinking, or the messages between tool calls**: only the turn's closing message. What the terminal shows (e.g. Claude Code's `/focus` view) doesn't change it: the hook reads the transcript.
 
 ### 4. Where it shows

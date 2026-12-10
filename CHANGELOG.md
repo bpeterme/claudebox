@@ -4,6 +4,7 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-10
 
+- **Your Mac reads Claude's replies aloud:** add a warden resource with `type = say` (`cbox warden edit`), and after each turn your Mac speaks Claude's closing message with its built-in `say`, in the voice you choose. Read aloud just the first paragraph, every message, or what your own program picks, for all projects or some. Say "stop reading aloud" to mute it. Normal mode only; see [Spoken replies](docs/warden.md#spoken-replies).
 - **opencode sessions no longer run claudedot:** claudedot now syncs Claude Code only. It used to overwrite the opencode config on your Mac, which containers don't read. To keep opencode's or Codex's config the same on every Mac, link it to your dotfiles (see [Configuration](docs/configuration.md)).
 
 ## 2026-12-09

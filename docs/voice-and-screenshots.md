@@ -3,6 +3,9 @@
 ## macOS: Screenshot Script
 [`macos/screenshot.sh`](../macos/screenshot.sh) captures an interactive screenshot (drag to select a region, same as ⇧⌘4) and saves it directly to the container's `~/share/` folder. It reads `~/.config/claudebox/cbox.env` automatically so no path configuration is needed. See [`macos/README.md`](../macos/README.md) for how to assign a keyboard shortcut via Automator, Hammerspoon, or Raycast.
 
+## Spoken replies
+Your Mac can read Claude's replies aloud with its built-in `say`: see [Spoken replies](warden.md#spoken-replies).
+
 ## Voice Mode
 > [!NOTE]
 > Voice mode is Claude Code only. It has no equivalent in opencode and is not activated for `cbox oc` sessions.

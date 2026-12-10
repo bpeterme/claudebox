@@ -490,3 +490,71 @@ meanwhile.
 - Deleted with all other mail when the last `cbox` session closes. Stored on
   the host in `$CBOX_DATA_DIR/warden/mail/team/`, never in a container.
 - Not available in safe mode.
+
+## Spoken replies
+
+Your Mac reads Claude's replies aloud with its built-in `say`: offline, with
+the voices you already have (Premium and Enhanced ones too). After each turn
+it speaks the closing message, the text after Claude's last tool call; what
+Claude wrote between tool calls is not read.
+
+**Set up (once):** `cbox warden edit` and add:
+
+```ini
+[say]
+type         = say
+availability = global          # or project: only projects with [warden "say"] in .cbox
+voice        = Ava (Premium)   # optional; default: the Mac's system voice
+rate         = 200             # optional; words per minute
+max          = 4000            # optional; characters per reply (about 3 minutes)
+speak        = closing         # optional; see below
+```
+
+Then `cbox warden test say`: you hear a test line, or it names the voice it
+could not find, with the closest ones. Siri voices don't work with `say`;
+`say -v '?'` lists the ones that do. New sessions read aloud.
+
+**What is read aloud (`speak =`):**
+
+| `speak =` | Read aloud |
+|---|---|
+| `closing` (default) | the turn's closing message, in full |
+| `first` | the first paragraph of the closing message |
+| `all` | every message of the turn, including the ones between tool calls |
+| a path, e.g. `~/.claude/say-pick` | what your own program prints |
+
+A project can pick its own in its `.cbox`, which you approve at the next start:
+
+```ini
+[warden "say"]
+speak = first
+```
+
+Your own program runs in the container with Claude Code's Stop hook JSON on
+stdin (it has `transcript_path`); what it prints is read aloud. No output, an
+error, or more than 5 seconds: nothing is read. Problems go to
+`/tmp/cbox-say.log` in the container.
+
+**How it sounds:** Markdown is turned into sentences. Headings, list items
+and table rows each become a sentence; code blocks and inline code (paths,
+hashes, commands) are skipped; links keep their text; emoji and ✔/✘ are
+dropped.
+
+**Quiet:**
+
+- A new reply cuts off the one still being read.
+- Tell Claude "stop reading aloud": it stops now and stays quiet until you say
+  "read aloud again" (or the container stops).
+
+**Good to know:**
+
+- The container only sends text. The voice, the speed and the program
+  (`/usr/bin/say`) come from your resources file; nothing is written to disk
+  and nothing goes over the network. `say`'s embedded commands (`[[ … ]]`)
+  are removed, so a reply can't change voice or volume.
+- At most `max` characters per reply, cut at a sentence end ("The rest is on
+  screen."), and one reply per second per container.
+- Text that a prompt injection put into a reply can be read aloud too. That is
+  why safe mode doesn't get it.
+- Claude Code only, macOS only. On Linux hosts the resource stays off, with
+  one line at the session start saying so.

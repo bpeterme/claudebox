@@ -1,6 +1,6 @@
 # Plan: Claude reads its replies aloud (macOS `say`)
 
-Status: built 2026-12-10 on dev; Mac check pending. User docs: [Spoken replies](../warden.md#spoken-replies).
+Status: built and Mac-verified 2026-12-10. User docs: [Spoken replies](../warden.md#spoken-replies).
 
 ## Goals
 

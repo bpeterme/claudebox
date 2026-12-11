@@ -5,6 +5,7 @@ What changed for you in each release. Newest first; releases are named by date.
 ## 2026-12-11
 
 - **Voice input without PulseAudio:** with `CBOX_AUDIO=1`, `/voice` now records with your Mac's own microphone support. Nothing to install: run `cbox doctor` once and allow the microphone for your terminal app. PulseAudio is no longer needed (`brew uninstall pulseaudio`); `CBOX_AUDIO=pulse` keeps the old way until 2027-01-31. See "Voice Mode" in the voice docs.
+- **Voice input on a cbox account:** `/voice` no longer stops with "Voice input is failing repeatedly" in sessions on a cbox account, and follows `/cbox:account` switches. The token still stays on your Mac. See "Switching during a session" in the accounts docs.
 
 ## 2026-12-11
 

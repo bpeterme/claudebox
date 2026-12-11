@@ -1,6 +1,6 @@
 # Plan: voice input on a cbox account through warden
 
-Status: planned 2026-12-12. Builds on [voice-via-warden.md](voice-via-warden.md) (phase 1) and the account route ([accounts.md](accounts.md)).
+Status: phase 1 built 2026-12-12 (dev); phase 2 (dev branch test on the Mac) open. Builds on [voice-via-warden.md](voice-via-warden.md) (phase 1) and the account route ([accounts.md](accounts.md)).
 
 ## Problem
 
@@ -52,3 +52,12 @@ claude ─HTTPS_PROXY─▶ cbox-tunnel proxy (container, 127.0.0.1)
 - Websocket: 101 and frames both ways after the swap.
 - Certificate: created once, `0600` key, name constraint present, reused.
 - Env: the SessionStart hook's line unsets the variables.
+
+## Phase 1 as built
+
+- Stand-in `warden-<key>` for every session on the route (not only with voice input): it costs nothing and keeps one code path.
+- The container proxy listens in every normal container's tunnel (`anthropic=proxy:127.0.0.1:3129`), never in safe mode. Only sessions with voice input set `HTTPS_PROXY`; the host refuses the channel while no Claude session of the container is on a cbox account.
+- `NO_PROXY` also names warden's host, so Claude's calls to `ANTHROPIC_BASE_URL` never take the proxy.
+- The host relays TLS in one thread per connection (select), not two: an SSL socket must not read and write in two threads at once. It ends with `close_notify`, so clients see a clean end.
+- Certificates: EC P-256, CA 10 years, leaf 1 year, both renewed 30 days before their end (checked at every session start). Works with macOS's LibreSSL and OpenSSL 3.
+- Session start waits for the container's proxy listener (as safe mode does for its egress proxy), so the first connection cannot fail.

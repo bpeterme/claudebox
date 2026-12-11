@@ -209,6 +209,11 @@ _CBOX_TUNNEL_DIR="/tmp/cbox-tunnel"
 # Safe mode's proxy port on the container's 127.0.0.1, served through the
 # tunnel; the warden python has the same port as EGRESS_PORT.
 _CBOX_EGRESS_PORT=3128
+# Voice input on a cbox account: the claude process's https proxy (the tunnel's,
+# = ANTHROPIC_PORT in the warden python) and warden's CA it trusts for
+# api.anthropic.com (see "anthropic" in the warden python).
+_CBOX_ANTHROPIC_PORT=3129
+_CBOX_ANTHROPIC_CA="/home/claude/.cache/cbox/anthropic-ca.pem"
 # Where a safe container sees the shared CBOX_CLAUDE_DIR (read-only); its own
 # ~/.claude links into it (see _cbox_safe_claude_dir).
 _CBOX_SAFE_SHARED="/home/claude/.cbox-claude"
@@ -3009,10 +3014,15 @@ _cbox_tunnel_py() {
   # shellcheck disable=SC2016  # literal backticks in the generated script's comment
   echo '#   serve NAME=SOCKET ...  run by the host over `container exec -i`: clients of'
   echo '#                          SOCKET reach the host service NAME through this exec'
-  echo '#                          (SOCKET is a unix socket path, or tcp:ADDR:PORT)'
+  echo '#                          (SOCKET is a unix socket path, or tcp:ADDR:PORT;'
+  echo '#                          proxy:ADDR:PORT is an https proxy that sends'
+  echo '#                          api.anthropic.com to NAME, anything else straight out)'
   _cbox_tunnel_mux_py
   cat <<'PYEOF'
 import sys, time
+
+PROXY_HOST = "api.anthropic.com:443"  # = ANTHROPIC_HOST in the warden python
+PROXY_HEAD_MAX = 64 * 1024
 
 
 def accept_loop(mux, srv, name):
@@ -3022,6 +3032,73 @@ def accept_loop(mux, srv, name):
         except OSError:
             return
         mux.add(conn, channel=name)
+
+
+def splice(a, b):
+    """Copies both ways until both sides are done."""
+    def pump(src, dst):
+        try:
+            while (data := src.recv(65536)):
+                dst.sendall(data)
+            dst.shutdown(socket.SHUT_WR)
+        except OSError:
+            for s in (a, b):
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+    t = threading.Thread(target=pump, args=(b, a), daemon=True)
+    t.start()
+    pump(a, b)
+    t.join()
+    a.close()
+    b.close()
+
+
+def proxy_one(mux, conn, name):
+    """One proxy client: CONNECT api.anthropic.com:443 goes to the host
+    service `name`, any other CONNECT straight out from the container."""
+    try:
+        conn.settimeout(30)
+        head = b""
+        while b"\r\n\r\n" not in head:
+            data = conn.recv(4096)
+            if not data or len(head) > PROXY_HEAD_MAX:
+                conn.close()
+                return
+            head += data
+        words = head.split(b"\r\n", 1)[0].decode("latin-1").split(" ")
+        if len(words) != 3 or words[0] != "CONNECT" or not head.endswith(b"\r\n\r\n"):
+            conn.sendall(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            conn.close()
+            return
+        target = words[1].lower()
+        conn.settimeout(None)
+        if target == PROXY_HOST:
+            conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            mux.add(conn, channel=name)
+            return
+        host, _, port = target.rpartition(":")
+        try:
+            up = socket.create_connection((host.strip("[]"), int(port)), timeout=15)
+        except (OSError, ValueError):
+            conn.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            conn.close()
+            return
+        up.settimeout(None)
+        conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        splice(conn, up)
+    except OSError:
+        conn.close()
+
+
+def proxy_loop(mux, srv, name):
+    while True:
+        try:
+            conn, _ = srv.accept()
+        except OSError:
+            return
+        threading.Thread(target=proxy_one, args=(mux, conn, name), daemon=True).start()
 
 
 def listen_tcp(addr):
@@ -3047,9 +3124,17 @@ def serve(specs):
     bound = []
     for spec in specs:
         name, path = spec.split("=", 1)
-        if path.startswith("tcp:"):
-            srv = listen_tcp(path[4:])
-            threading.Thread(target=accept_loop, args=(mux, srv, name), daemon=True).start()
+        if path.startswith(("tcp:", "proxy:")):
+            kind, _, addr = path.partition(":")
+            try:
+                srv = listen_tcp(addr)
+            except OSError as e:
+                if kind != "proxy":
+                    raise
+                sys.stderr.write(f"cbox-tunnel: no proxy on {addr}: {e}\n")  # the other channels still work
+                continue
+            loop = proxy_loop if kind == "proxy" else accept_loop
+            threading.Thread(target=loop, args=(mux, srv, name), daemon=True).start()
             continue
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         try:
@@ -3143,18 +3228,20 @@ _cbox_tunnel_start() {
   fi
 }
 
-# True once the container's end of the egress proxy accepts connections (up
-# to ~10s). The host side starts first, the listener a moment later.
+# True once the container's end of a tunnel proxy accepts connections (up to
+# ~10s). The host side starts first, the listener a moment later. $2: the
+# port (default: safe mode's), $3: the proxy's name for the warning.
 _cbox_egress_ready() {
-  local name="$1" _i
+  local name="$1" port="${2:-$_CBOX_EGRESS_PORT}" what="${3:-}" _i
+  [[ -n "$what" ]] || what="safe mode's proxy"
   _cbox_tunnel_pid "$name" >/dev/null || return 1
   for ((_i = 0; _i < 20; _i++)); do
     $_CBOX_CMD exec "$name" python3 -c \
-      "import socket; socket.create_connection(('127.0.0.1', $_CBOX_EGRESS_PORT), 1).close()" \
+      "import socket; socket.create_connection(('127.0.0.1', $port), 1).close()" \
       >/dev/null 2>&1 && return 0
     sleep 0.5
   done
-  echo "⚠  safe mode's proxy did not come up — check $CBOX_DATA_DIR/.tunnel-$name.log" >&2
+  echo "⚠  $what did not come up — check $CBOX_DATA_DIR/.tunnel-$name.log" >&2
   return 1
 }
 
@@ -4935,7 +5022,8 @@ PYEOF
 # Claude Code settings (claude --settings) with cbox's hooks for a session:
 # $1 non-empty: in a mail group, wake the idle agent when mail comes (see
 # cbox-mail-watch); $2 non-empty: spoken replies (see cbox-say); $3 non-empty:
-# on a cbox account, /account (see cbox-account).
+# on a cbox account, /account (see cbox-account); $4 non-empty: voice input on
+# a cbox account, whose proxy is the claude process's only (_cbox_voice_route).
 _cbox_hooks_json() {
   local dir="${_CBOX_MCP_RELAY%/*}" start=() stop=() prompt=() arm
   if [[ -n "$1" ]]; then
@@ -4951,6 +5039,9 @@ _cbox_hooks_json() {
   fi
   # /account: the switch waits for the user's answer on the host.
   [[ -z "${3:-}" ]] || prompt+=("{\"type\":\"command\",\"command\":\"$dir/cbox-account\",\"timeout\":120}")
+  # Claude Code runs CLAUDE_ENV_FILE before each Bash command.
+  # shellcheck disable=SC2016  # expanded by the hook's shell
+  [[ -z "${4:-}" ]] || start+=('{"type":"command","command":"[ -z \"$CLAUDE_ENV_FILE\" ] || echo unset HTTPS_PROXY https_proxy NO_PROXY no_proxy NODE_EXTRA_CA_CERTS >> \"$CLAUDE_ENV_FILE\"","timeout":10}')
   local out="" ev
   for ev in SessionStart Stop UserPromptSubmit; do
     local -a hooks=()
@@ -5383,6 +5474,7 @@ SAY_PROJECT_KEYS = {"speak"}  # the same for type = say
 AWS_CONFIG = "/home/claude/.aws/warden-config"  # container path; written by cbox at session start
 TUNNEL_DIR = os.environ.get("CBOX_TUNNEL_DIR", "/tmp/cbox-tunnel")  # container path; = _CBOX_TUNNEL_DIR
 EGRESS_PORT = int(os.environ.get("CBOX_EGRESS_PORT", "3128"))  # on the container's 127.0.0.1; = _CBOX_EGRESS_PORT
+ANTHROPIC_PORT = int(os.environ.get("CBOX_ANTHROPIC_PORT", "3129"))  # on the container's 127.0.0.1; = _CBOX_ANTHROPIC_PORT
 HOST_RE = re.compile(r"^[A-Za-z0-9*?][A-Za-z0-9*?.-]{0,252}$")
 IPV6_RE = re.compile(r"^[0-9A-Fa-f:]+$")
 SSH_FAILURE, SSH_LIST, SSH_LIST_ANSWER, SSH_SIGN, SSH_EXTENSION = 5, 11, 12, 13, 27
@@ -7894,10 +7986,265 @@ def mic_open(d, box, grant):
     return ours
 
 
+# --- anthropic: Claude Code's own api.anthropic.com calls, on a cbox account ---
+#
+#   claude ─HTTPS_PROXY─▶ cbox-tunnel (container, 127.0.0.1:3129)
+#             ├─ CONNECT api.anthropic.com:443 ─▶ tunnel ─▶ host: TLS with warden's
+#             │      certificate, the stand-in token swapped for the account's ─▶ Anthropic
+#             └─ CONNECT anything else ─▶ straight out from the container
+#
+# Voice input does not use ANTHROPIC_BASE_URL: Claude Code opens its speech
+# websocket to api.anthropic.com itself, with its OAuth token. On a cbox
+# account that token is a stand-in, warden-<key> (the session's route key), so
+# the container never holds the real one. Only sessions with voice input get
+# the proxy, and only the claude process: Bash commands never see it.
+#
+# Warden's own CA signs the certificate for api.anthropic.com. It is
+# name-constrained to that host, its key stays in the warden folder, and the
+# container trusts it for the claude process only (NODE_EXTRA_CA_CERTS).
+# Requests without the session's stand-in pass unchanged.
+
+ANTHROPIC_HOST = "api.anthropic.com"
+ANTHROPIC_CA_DAYS = 3650
+ANTHROPIC_LEAF_DAYS = 365
+ANTHROPIC_RENEW_SECONDS = 30 * 86400  # a certificate this close to its end is made anew
+ANTHROPIC_HEAD_MAX = 64 * 1024
+STAND_IN_RE = re.compile(r"^Bearer warden-([A-Za-z0-9_-]{16,64})$")
+ANTHROPIC_OPENSSL_CNF = f"""[req]
+distinguished_name = dn
+[dn]
+[ca]
+basicConstraints = critical, CA:TRUE, pathlen:0
+keyUsage = critical, keyCertSign, cRLSign
+nameConstraints = critical, permitted;DNS:{ANTHROPIC_HOST}
+subjectKeyIdentifier = hash
+[leaf]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:{ANTHROPIC_HOST}
+authorityKeyIdentifier = keyid
+"""
+
+
+def anthropic_ca_dir(d):
+    return os.path.join(d, "anthropic-ca")
+
+
+def anthropic_cert_fresh(path):
+    """True when the certificate exists and does not end within ANTHROPIC_RENEW_SECONDS."""
+    if not os.path.exists(path):
+        return False
+    r = subprocess.run(["openssl", "x509", "-checkend", str(ANTHROPIC_RENEW_SECONDS), "-noout", "-in", path],
+                       stdin=subprocess.DEVNULL, capture_output=True)
+    return r.returncode == 0
+
+
+def anthropic_cert(d):
+    """Warden's CA and its certificate for api.anthropic.com, made with openssl
+    on first use and anew near their end: (ca.crt, leaf.crt, leaf.key) paths."""
+    ca = anthropic_ca_dir(d)
+    os.makedirs(ca, mode=0o700, exist_ok=True)
+    p = {n: os.path.join(ca, n) for n in ("ca.key", "ca.crt", "leaf.key", "leaf.crt", "openssl.cnf")}
+    lock = os.open(os.path.join(ca, "lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # two sessions starting at once
+        ca_new = not (anthropic_cert_fresh(p["ca.crt"]) and os.path.exists(p["ca.key"]))
+        if ca_new or not (anthropic_cert_fresh(p["leaf.crt"]) and os.path.exists(p["leaf.key"])):
+            old = os.umask(0o077)
+            try:
+                with open(p["openssl.cnf"], "w") as f:
+                    f.write(ANTHROPIC_OPENSSL_CNF)
+
+                def run(*argv):
+                    r = subprocess.run(["openssl", *argv], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                    if r.returncode != 0:
+                        raise OSError(f"openssl {argv[0]}: {' '.join(r.stderr.split())[:300]}")
+
+                if ca_new:
+                    run("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", p["ca.key"] + ".tmp")
+                    run("req", "-new", "-x509", "-sha256", "-key", p["ca.key"] + ".tmp", "-days", str(ANTHROPIC_CA_DAYS),
+                        "-subj", f"/CN=cbox warden ({ANTHROPIC_HOST} only)", "-config", p["openssl.cnf"],
+                        "-extensions", "ca", "-out", p["ca.crt"] + ".tmp")
+                    os.replace(p["ca.key"] + ".tmp", p["ca.key"])
+                    os.replace(p["ca.crt"] + ".tmp", p["ca.crt"])
+                csr = os.path.join(ca, "leaf.csr")
+                run("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", p["leaf.key"] + ".tmp")
+                run("req", "-new", "-sha256", "-key", p["leaf.key"] + ".tmp", "-subj", f"/CN={ANTHROPIC_HOST}",
+                    "-config", p["openssl.cnf"], "-out", csr)
+                run("x509", "-req", "-sha256", "-in", csr, "-CA", p["ca.crt"], "-CAkey", p["ca.key"],
+                    "-set_serial", "0x" + secrets.token_hex(16), "-days", str(ANTHROPIC_LEAF_DAYS),
+                    "-extfile", p["openssl.cnf"], "-extensions", "leaf", "-out", p["leaf.crt"] + ".tmp")
+                os.replace(p["leaf.key"] + ".tmp", p["leaf.key"])
+                os.replace(p["leaf.crt"] + ".tmp", p["leaf.crt"])
+                os.remove(csr)
+            finally:
+                os.umask(old)
+    finally:
+        os.close(lock)
+    return p["ca.crt"], p["leaf.crt"], p["leaf.key"]
+
+
+def cmd_anthropic_ca(d):
+    """Prints the CA's certificate (public), made if needed: the container's trust for it."""
+    try:
+        ca, _, _ = anthropic_cert(d)
+        with open(ca) as f:
+            sys.stdout.write(f.read())
+    except OSError as e:
+        print(f"warden: no certificate for {ANTHROPIC_HOST}: {error_text(e)}", file=sys.stderr)
+        sys.exit(1)
+
+
+def anthropic_live(d, box):
+    """True while a Claude session of the container is on a cbox account (has a key)."""
+    try:
+        return any(CLAUDE_KEY_RE.match(n) for n in os.listdir(claude_dir(d, box)))
+    except OSError:
+        return False
+
+
+def anthropic_upstream():
+    """A connected socket to Anthropic (TLS), or to the tests' plain-http stand-in."""
+    up = urlsplit(claude_upstream())
+    https = up.scheme == "https"
+    s = socket.create_connection((up.hostname, up.port or (443 if https else 80)), timeout=15)
+    if https:
+        ctx = ssl.create_default_context()
+        ctx.set_alpn_protocols(["http/1.1"])
+        try:
+            s = ctx.wrap_socket(s, server_hostname=up.hostname)
+        except OSError:
+            s.close()
+            raise
+    s.settimeout(None)
+    return s
+
+
+def anthropic_head(d, box, head):
+    """The request head to send on: the session's stand-in becomes its
+    account's token; one request per connection unless it upgrades
+    (websocket). Returns (head, what to log)."""
+    lines = head.decode("latin-1").split("\r\n")
+    upgrade = any(line.split(":", 1)[0].strip().lower() == "upgrade" for line in lines[1:])
+    out, alias = [lines[0]], None
+    for line in lines[1:]:
+        name, _, value = line.partition(":")
+        low = name.strip().lower()
+        if low == "authorization":
+            m = STAND_IN_RE.match(value.strip())
+            alias = claude_account(d, box, m.group(1)) if m else None
+            if alias:
+                try:
+                    line = f"{name}: Bearer {account_token(alias)}"
+                except LookupError:
+                    alias = f"{alias} (not saved here: stand-in passed)"
+        elif low in ("connection", "keep-alive", "proxy-connection") and not upgrade:
+            continue
+        out.append(line)
+    if not upgrade:
+        out.append("Connection: close")
+    method, target = (lines[0].split(" ") + ["", ""])[:2]
+    shown = f"{method} {target.split('?', 1)[0]}" + (" (websocket)" if upgrade else "")
+    return ("\r\n".join(out) + "\r\n\r\n").encode("latin-1"), f"{shown} as {alias or 'itself'}"
+
+
+def tls_relay(a, b):
+    """Copies both ways in one thread until either side ends: an SSL socket
+    must not read in one thread while another writes to it."""
+    peer = {a: b, b: a}
+    out = {a: b"", b: b""}  # bytes waiting to be sent to that socket
+    ended = False
+    for s in (a, b):
+        s.setblocking(False)
+    retry = (ssl.SSLWantReadError, ssl.SSLWantWriteError, BlockingIOError)
+    try:
+        while True:
+            readers = [] if ended else [s for s in (a, b) if not out[peer[s]]]
+            writers = [s for s in (a, b) if out[s]]
+            if ended and not writers:
+                return
+            buffered = [s for s in readers if isinstance(s, ssl.SSLSocket) and s.pending()]
+            r, w = (buffered, []) if buffered else select.select(readers, writers, [])[:2]
+            for s in w:
+                try:
+                    out[s] = out[s][s.send(out[s]):]
+                except retry:
+                    pass
+            for s in r:
+                try:
+                    data = s.recv(CHUNK)
+                except retry:
+                    continue
+                if not data:
+                    ended = True
+                    break
+                out[peer[s]] += data
+    except OSError:
+        pass
+
+
+def anthropic_serve(client, d, box):
+    """Serves one connection of the anthropic channel (TLS as api.anthropic.com)."""
+    up = None
+    try:
+        _, leaf, key = anthropic_cert(d)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(leaf, key)
+        ctx.set_alpn_protocols(["http/1.1"])
+        client.settimeout(30)
+        client = ctx.wrap_socket(client, server_side=True)
+        head = b""
+        while b"\r\n\r\n" not in head:
+            data = client.recv(CHUNK)
+            if not data or len(head) > ANTHROPIC_HEAD_MAX:
+                return
+            head += data
+        head, rest = head.split(b"\r\n\r\n", 1)
+        head, shown = anthropic_head(d, box, head)
+        try:
+            up = anthropic_upstream()
+        except OSError as e:
+            say(f"anthropic: '{box}' {shown}: cannot reach {ANTHROPIC_HOST}: {error_text(e)}")
+            client.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return
+        up.sendall(head + rest)
+        client.settimeout(None)
+        log_line(d, f"{box} anthropic: {shown}")
+        tls_relay(client, up)
+    except OSError as e:
+        say(f"anthropic: '{box}': {error_text(e)}")
+    finally:
+        for s in (client, up):
+            if isinstance(s, ssl.SSLSocket):
+                try:
+                    s.setblocking(False)
+                    s.unwrap()  # close_notify: a clean end for the TLS client
+                except (OSError, ValueError):
+                    pass
+            if s:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+
+def anthropic_open(d, box):
+    """The anthropic channel: while a Claude session of the container is on a
+    cbox account; never in safe mode (its tunnel has no such listener)."""
+    if not anthropic_live(d, box):
+        return None
+    ours, theirs = socket.socketpair()
+    threading.Thread(target=anthropic_serve, args=(theirs, d, box), daemon=True).start()
+    return ours
+
+
 def tunnel_opener(d, box, pulse, egress=None, mic=""):
     def opener(name):
         if name == "mic":
             return mic_open(d, box, mic)
+        if name == "anthropic" and egress is None:
+            return anthropic_open(d, box)
         if name == "egress" and egress is not None:
             ours, theirs = socket.socketpair()
             threading.Thread(target=egress_serve, args=(theirs, egress), daemon=True).start()
@@ -7951,6 +8298,8 @@ def cmd_tunnel(d, runtime, box, script, pidfile, pulse="", egress="", mic=""):
                        egress_dialog(), os.environ.get("CBOX_AGENT_EGRESS", ""),
                        egress_update_file(d, box))
         specs.append(f"egress=tcp:127.0.0.1:{EGRESS_PORT}")
+    else:
+        specs.append(f"anthropic=proxy:127.0.0.1:{ANTHROPIC_PORT}")  # see "anthropic"
     fails = 0
     while True:
         try:
@@ -8467,6 +8816,7 @@ COMMANDS = {
     "mail": lambda a: cmd_mail(*a),
     "names": lambda a: cmd_names(*a),
     "say-check": lambda a: cmd_say_check(*a),
+    "anthropic-ca": lambda a: cmd_anthropic_ca(*a),
 }
 
 if __name__ == "__main__":
@@ -9144,7 +9494,7 @@ _cbox_agent_claude_start() {
   if [[ "$mode" == "safe" ]]; then
     _json=$(_cbox_safe_settings_json); _file=$_CBOX_SAFE_SETTINGS
   elif [[ -n "$_warden_mail$_warden_say$_account" ]]; then
-    _json=$(_cbox_hooks_json "$_warden_mail" "$_warden_say" "$_account"); _file=$_CBOX_HOOKS
+    _json=$(_cbox_hooks_json "$_warden_mail" "$_warden_say" "$_account" "${_CBOX_VOICE_ROUTE:-}"); _file=$_CBOX_HOOKS
     # Spoken replies: the hook's helper (cbox-say), next to the MCP relay.
     if [[ -n "$_warden_say" ]] && ! _cbox_say_py | _cbox_put "$name" "${_CBOX_MCP_RELAY%/*}/cbox-say"; then
       echo "⚠  Could not install cbox-say in '$name' — replies are not read aloud this session"
@@ -9835,7 +10185,7 @@ _cbox_account_start() {
 # directly and the next one tries again.
 _cbox_account_live_prepare() {
   local name="$1" agent="$2" command="$3" marker
-  _claude_live="" _CBOX_ACCOUNT_DIRECT="" _CBOX_ACCOUNT_KEY=""
+  _claude_live="" _CBOX_ACCOUNT_DIRECT="" _CBOX_ACCOUNT_KEY="" _CBOX_VOICE_ROUTE=""
   [[ "$agent" == "claude" && "$command" == "claude" && -n "${_CBOX_ACCOUNT_ALIAS:-}" ]] || return 0
   [[ -n "${CBOX_WARDEN_DIR:-}" ]] || return 0
   marker="$CBOX_WARDEN_DIR/claude-direct/$name"
@@ -9865,16 +10215,18 @@ _cbox_account_live_check() {
   return "$ok"
 }
 
-# In the claude start hook, after warden: the route when it works (dummy
-# token, ANTHROPIC_BASE_URL), else the token as before. "check": the route
-# failed the check; "base": a warden resource runs Claude Code on another API.
+# In the claude start hook, after warden: the route when it works (stand-in
+# token warden-<key>, ANTHROPIC_BASE_URL), else the token as before. "check":
+# the route failed the check; "base": a warden resource runs Claude Code on
+# another API. With voice input, also the proxy for its speech connection.
 _cbox_account_live_start() {
   local name="$1" key
   if [[ -n "${_warden_claude:-}" ]]; then
     key="${_warden_claude##*/}"
     if [[ -z "${_warden_base:-}" ]] && _cbox_account_live_check "$_warden_claude"; then
-      _CBOX_ACCOUNT_TOKEN=warden _CBOX_ACCOUNT_KEY="$key"
+      _CBOX_ACCOUNT_TOKEN="warden-$key" _CBOX_ACCOUNT_KEY="$key"
       _exec_args+=(-e "ANTHROPIC_BASE_URL=$_warden_claude")
+      (( ${_mic:-0} )) && _cbox_voice_route "$name"
     else
       if [[ -n "${_warden_base:-}" ]]; then _CBOX_ACCOUNT_DIRECT=base; else _CBOX_ACCOUNT_DIRECT=check; fi
       rm -f "$CBOX_WARDEN_DIR/sessions/$name.claude/$key"
@@ -9882,6 +10234,26 @@ _cbox_account_live_start() {
   fi
   [[ -z "${_CBOX_ACCOUNT_DIRECT:-}" ]] || _exec_args+=(-e "CBOX_ACCOUNT_DIRECT=$_CBOX_ACCOUNT_DIRECT")
   return 0
+}
+
+# Voice input on the account route. Claude Code opens its speech connection
+# to api.anthropic.com itself, with its OAuth token (here the stand-in), not
+# through ANTHROPIC_BASE_URL. So the claude process gets the tunnel's proxy,
+# which sends that host to warden (see "anthropic" in the warden python), and
+# trusts warden's certificate for it. Its Bash commands get neither: a
+# SessionStart hook unsets them (_cbox_hooks_json).
+_cbox_voice_route() {
+  local name="$1" pem host
+  if ! pem=$(_cbox_warden_python anthropic-ca "$CBOX_WARDEN_DIR" 2>&1) || [[ "$pem" != -----BEGIN* ]] ||
+      ! printf '%s\n' "$pem" | _cbox_put "$name" "$_CBOX_ANTHROPIC_CA"; then
+    echo "⚠  Voice input fails this session on a cbox account: ${pem#warden: }"
+    return 0
+  fi
+  host="${_warden_claude#*://}" host="${host%%/*}" host="${host%:*}"
+  local p proxy="http://127.0.0.1:$_CBOX_ANTHROPIC_PORT" no="localhost,127.0.0.1,::1,$host"
+  for p in HTTPS_PROXY https_proxy; do _exec_args+=(-e "$p=$proxy"); done
+  _exec_args+=(-e "NO_PROXY=$no" -e "no_proxy=$no" -e "NODE_EXTRA_CA_CERTS=$_CBOX_ANTHROPIC_CA")
+  _CBOX_VOICE_ROUTE=1
 }
 
 # After the session: says when switching was off because warden's route
@@ -11933,6 +12305,8 @@ _cbox_enter() {
     _cbox_tunnel_start "$name" "$_egress"
     # The agent's first request must not beat the proxy's listener.
     [[ -n "$_egress" ]] && { _cbox_egress_ready "$name" || true; }
+    [[ -n "${_CBOX_VOICE_ROUTE:-}" ]] &&
+      { _cbox_egress_ready "$name" "$_CBOX_ANTHROPIC_PORT" "voice input's proxy" || true; }
   fi
 
   _cbox_flux_install "$name"

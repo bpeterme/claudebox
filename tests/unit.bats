@@ -4192,6 +4192,175 @@ import sys; sys.stdout.flush(); os._exit(0)
   [ "$output" = "hello" ]
 }
 
+# A fake Anthropic for the anthropic channel: plain http on 127.0.0.1. A
+# request gets its head back as JSON; an Upgrade gets 101, then an echo.
+_fake_anthropic_py() {
+  cat <<'EOF'
+import json, socket, threading
+def fake_upstream():
+    srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(16)
+    def one(c):
+        head = b""
+        while b"\r\n\r\n" not in head:
+            head += c.recv(4096)
+        head, rest = head.split(b"\r\n\r\n", 1)
+        lines = head.decode().split("\r\n")
+        h = {k.strip().lower(): v.strip() for k, _, v in (l.partition(":") for l in lines[1:])}
+        if "upgrade" in h:
+            c.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n" + rest)
+            while (b := c.recv(4096)):
+                c.sendall(b)
+        else:
+            body = json.dumps({"line": lines[0], "headers": h, "body": rest.decode()}).encode()
+            c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(body), body))
+        c.close()
+    threading.Thread(target=lambda: [threading.Thread(target=one, args=(srv.accept()[0],), daemon=True).start()
+                                     for _ in iter(int, 1)], daemon=True).start()
+    return srv.getsockname()[1]
+EOF
+}
+
+@test "anthropic: warden's CA is made once, private, and trusted for api.anthropic.com only" {
+  command -v openssl >/dev/null || skip "openssl missing"
+  T="$BATS_TMPDIR/anthropic-ca"; rm -rf "$T"; mkdir -p "$T"
+  run python3 -c '
+import os, stat, sys
+exec(open(sys.argv[1]).read())
+d = sys.argv[2]
+ca, leaf, key = anthropic_cert(d)
+first = open(ca).read()
+mode = lambda p: oct(stat.S_IMODE(os.stat(p).st_mode))
+print("keys", mode(os.path.join(anthropic_ca_dir(d), "ca.key")), mode(key))
+print("reused", anthropic_cert(d)[0] == ca and open(ca).read() == first)
+' "$(_warden_lib)" "$T"
+  [ "$output" = "keys 0o600 0o600
+reused True" ] || { echo "$output"; false; }
+  text=$(openssl x509 -in "$T/anthropic-ca/ca.crt" -noout -text)
+  [[ "$text" == *"Permitted:"*"DNS:api.anthropic.com"* ]]
+  openssl verify -CAfile "$T/anthropic-ca/ca.crt" "$T/anthropic-ca/leaf.crt"
+  # A certificate for another name, signed by the same CA, is refused.
+  openssl ecparam -name prime256v1 -genkey -noout -out "$T/other.key"
+  openssl req -new -key "$T/other.key" -subj /CN=example.com -config "$T/anthropic-ca/openssl.cnf" -out "$T/other.csr"
+  printf 'subjectAltName = DNS:example.com\n' > "$T/other.cnf"
+  openssl x509 -req -in "$T/other.csr" -CA "$T/anthropic-ca/ca.crt" -CAkey "$T/anthropic-ca/ca.key" \
+    -set_serial 7 -days 1 -extfile "$T/other.cnf" -out "$T/other.crt" 2>/dev/null
+  [ -s "$T/other.crt" ]
+  run openssl verify -CAfile "$T/anthropic-ca/ca.crt" "$T/other.crt"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"name constraint"* || "$output" == *"permitted subtree"* ]] || { echo "$output"; false; }
+  # cbox's side: the CA's public certificate only.
+  run _cbox_warden_python anthropic-ca "$T"
+  [[ "$output" == "-----BEGIN CERTIFICATE-----"* && "$output" != *PRIVATE* ]]
+  rm -rf "$T"
+}
+
+@test "anthropic: the session's stand-in becomes its account's token; anything else passes unchanged" {
+  command -v openssl >/dev/null || skip "openssl missing"
+  T="$BATS_TMPDIR/anthropic"; rm -rf "$T"; mkdir -p "$T/warden/sessions/wbox.claude" "$T/accounts/work"
+  echo work > "$T/warden/sessions/wbox.claude/KEYKEYKEYKEYKEYKEY"
+  echo sk-ant-test-REDACTED-work > "$T/accounts/work/token"
+  run env CBOX_ACCOUNTS_DIR="$T/accounts" timeout 60 python3 -c '
+import json, socket, ssl, sys
+exec(open(sys.argv[1]).read())
+exec(sys.argv[3])
+os.environ["CBOX_ACCOUNT_UPSTREAM"] = f"http://127.0.0.1:{fake_upstream()}"
+d = sys.argv[2]
+op = tunnel_opener(d, "wbox", "", None, "")
+ctx = ssl.create_default_context(cafile=anthropic_cert(d)[0])
+ctx.set_alpn_protocols(["h2", "http/1.1"])
+def tls():
+    s = op("anthropic")
+    return ctx.wrap_socket(s, server_hostname="api.anthropic.com")
+def ask(auth, extra=""):
+    c = tls()
+    c.sendall(("POST /v1/x?beta=true HTTP/1.1\r\nHost: api.anthropic.com\r\nConnection: keep-alive\r\n"
+               f"Authorization: {auth}\r\n{extra}Content-Length: 5\r\n\r\nhello").encode())
+    got = b""
+    while (b := c.recv(65536)):
+        got += b
+    d_ = json.loads(got.split(b"\r\n\r\n", 1)[1])
+    return d_["headers"].get("authorization"), d_["headers"].get("connection"), d_["body"], c.selected_alpn_protocol()
+print("stand-in", ask("Bearer warden-KEYKEYKEYKEYKEYKEY"))
+print("foreign", ask("Bearer sk-ant-own"))
+print("unknown", ask("Bearer warden-OTHEROTHEROTHEROTHER"))
+c = tls()
+c.sendall(b"GET /api/ws/speech_to_text/voice_stream?x=1 HTTP/1.1\r\nHost: api.anthropic.com\r\n"
+          b"Authorization: Bearer warden-KEYKEYKEYKEYKEYKEY\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+got = b""
+while b"\r\n\r\n" not in got:
+    got += c.recv(4096)
+print("upgrade", got.split(b"\r\n", 1)[0].decode())
+c.sendall(b"frame-1")
+echo = b""
+while len(echo) < 7:
+    echo += c.recv(4096)
+print("echo", echo.decode())
+c.close()
+os.remove(os.path.join(d, "sessions", "wbox.claude", "KEYKEYKEYKEYKEYKEY"))
+print("no session", op("anthropic") is None)
+print("safe mode", tunnel_opener(d, "wbox", "", object(), "")("anthropic") is None)
+' "$(_warden_lib)" "$T/warden" "$(_fake_anthropic_py)"
+  log=$(cat "$T/warden/broker.log" 2>/dev/null)
+  rm -rf "$T"
+  out=$(printf '%s\n' "$output" | grep -v '^20')
+  [ "$out" = "stand-in ('Bearer sk-ant-test-REDACTED-work', 'close', 'hello', 'http/1.1')
+foreign ('Bearer sk-ant-own', 'close', 'hello', 'http/1.1')
+unknown ('Bearer warden-OTHEROTHEROTHEROTHER', 'close', 'hello', 'http/1.1')
+upgrade HTTP/1.1 101 Switching Protocols
+echo frame-1
+no session True
+safe mode True" ] || { echo "$output"; false; }
+  [[ "$log" == *"wbox anthropic: POST /v1/x as work"* ]]
+  [[ "$log" == *"wbox anthropic: GET /api/ws/speech_to_text/voice_stream (websocket) as work"* ]]
+  [[ "$log" != *REDACTED* && "$log" != *"x=1"* ]]
+}
+
+@test "tunnel: the container's proxy sends api.anthropic.com to the host, other hosts straight out" {
+  T="$BATS_TMPDIR/aproxy"; rm -rf "$T"; mkdir -p "$T"
+  _cbox_tunnel_py > "$T/cbox-tunnel"
+  run timeout 30 python3 -c '
+import os, socket, sys, threading, time
+src = open(sys.argv[1]).read().split("if __name__")[0]
+exec(src)
+opened = []
+host_r, cont_w = os.pipe(); cont_r, host_w = os.pipe()
+def opener(name):
+    opened.append(name)
+    a, b = socket.socketpair()
+    threading.Thread(target=lambda: (b.sendall(b"from host:" + b.recv(100)), b.close()), daemon=True).start()
+    return a
+host = Mux(host_r, host_w, opener=opener)
+cont = Mux(cont_r, cont_w)
+threading.Thread(target=host.run, daemon=True).start()
+threading.Thread(target=cont.run, daemon=True).start()
+srv = listen_tcp("127.0.0.1:0")
+port = srv.getsockname()[1]
+threading.Thread(target=proxy_loop, args=(cont, srv, "anthropic"), daemon=True).start()
+other = socket.socket(); other.bind(("127.0.0.1", 0)); other.listen(1)
+threading.Thread(target=lambda: (lambda c: (c.sendall(b"direct:" + c.recv(100)), c.close()))(other.accept()[0]), daemon=True).start()
+def via(head, data):
+    c = socket.create_connection(("127.0.0.1", port)); c.settimeout(10)
+    c.sendall(head)
+    got = b""
+    while b"\r\n\r\n" not in got:
+        got += c.recv(4096)
+    status, got = got.split(b"\r\n\r\n", 1)
+    if b" 200 " not in status:
+        return status.split(b"\r\n")[0].decode()
+    c.sendall(data)
+    while (b := c.recv(4096)):
+        got += b
+    return got.decode()
+print(via(b"CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n", b"hi"), opened)
+print(via(b"CONNECT 127.0.0.1:%d HTTP/1.1\r\n\r\n" % other.getsockname()[1], b"yo"), opened)
+print(via(b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n", b""))
+' "$T/cbox-tunnel"
+  rm -rf "$T"
+  [ "$output" = "from host:hi ['anthropic']
+direct:yo ['anthropic']
+HTTP/1.1 405 Method Not Allowed" ] || { echo "$output"; false; }
+}
+
 @test "_cbox_create: with a warden ssh resource only public SSH files are mounted" {
   local capture="$BATS_TMPDIR/create-ssh-args"
   cd "$BATS_TMPDIR"
@@ -10099,8 +10268,10 @@ assert d["body"] == "{\"m\":1}"' "$output"
   _cbox_account_live_check() { return 0; }
   _CBOX_ACCOUNT_TOKEN=sk-real
   _cbox_account_live_start box
-  [ "$_CBOX_ACCOUNT_TOKEN" = warden ] && [ "$_CBOX_ACCOUNT_KEY" = KEYKEYKEYKEYKEYKEY ]
+  [ "$_CBOX_ACCOUNT_TOKEN" = warden-KEYKEYKEYKEYKEYKEY ]
+  [ "$_CBOX_ACCOUNT_KEY" = KEYKEYKEYKEYKEYKEY ]
   [ "${_exec_args[*]}" = "-e ANTHROPIC_BASE_URL=$_warden_claude" ]
+  [ -z "$_CBOX_VOICE_ROUTE" ]
   _cbox_account_live_check() { return 1; }
   _CBOX_ACCOUNT_TOKEN=sk-real _CBOX_ACCOUNT_KEY="" _exec_args=()
   _cbox_account_live_start box
@@ -10113,6 +10284,37 @@ assert d["body"] == "{\"m\":1}"' "$output"
   _CBOX_ACCOUNT_DIRECT="" _warden_base=1 _exec_args=()
   _cbox_account_live_start box
   [ "$_CBOX_ACCOUNT_DIRECT" = base ]
+}
+
+@test "account live: with voice input, the claude process gets the proxy and warden's CA; Bash commands lose them" {
+  CBOX_WARDEN_DIR="$BATS_TMPDIR/wd-voice"; rm -rf "$CBOX_WARDEN_DIR"
+  _CBOX_ACCOUNT_ALIAS=work _CBOX_ACCOUNT_DIRECT="" _CBOX_VOICE_ROUTE=""
+  _warden_claude="http://192.168.64.1:7000/w/t/claude/KEYKEYKEYKEYKEYKEY" _warden_base="" _exec_args=()
+  _cbox_account_live_check() { return 0; }
+  _cbox_warden_python() { printf -- '-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n'; }
+  _cbox_put() { cat > "$BATS_TMPDIR/voice-put"; echo "$2" >> "$BATS_TMPDIR/voice-put"; }
+  _mic=1
+  _cbox_account_live_start box
+  [ "$_CBOX_VOICE_ROUTE" = 1 ]
+  [ "$(tail -n 1 "$BATS_TMPDIR/voice-put")" = "$_CBOX_ANTHROPIC_CA" ]
+  [ "$(head -n 1 "$BATS_TMPDIR/voice-put")" = "-----BEGIN CERTIFICATE-----" ]
+  [ "${_exec_args[*]}" = "-e ANTHROPIC_BASE_URL=$_warden_claude -e HTTPS_PROXY=http://127.0.0.1:3129 -e https_proxy=http://127.0.0.1:3129 -e NO_PROXY=localhost,127.0.0.1,::1,192.168.64.1 -e no_proxy=localhost,127.0.0.1,::1,192.168.64.1 -e NODE_EXTRA_CA_CERTS=$_CBOX_ANTHROPIC_CA" ]
+  # No certificate: one line, no proxy.
+  _cbox_warden_python() { echo "warden: no certificate for api.anthropic.com: openssl missing" >&2; return 1; }
+  _CBOX_VOICE_ROUTE="" _exec_args=()
+  run _cbox_account_live_start box
+  [ "$output" = "⚠  Voice input fails this session on a cbox account: no certificate for api.anthropic.com: openssl missing" ]
+  _cbox_account_live_start box >/dev/null
+  [ -z "$_CBOX_VOICE_ROUTE" ]
+  [ "${#_exec_args[@]}" = 2 ]
+  # The SessionStart hook's line for CLAUDE_ENV_FILE unsets all of them.
+  cmd=$(_cbox_hooks_json "" "" 1 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["hooks"]["SessionStart"][0]["hooks"][0]["command"])')
+  run env -i CLAUDE_ENV_FILE="$BATS_TMPDIR/voice-env" sh -c "rm -f \"\$CLAUDE_ENV_FILE\"; $cmd"
+  run env -i HTTPS_PROXY=x https_proxy=x NO_PROXY=x no_proxy=x NODE_EXTRA_CA_CERTS=x \
+    sh -c ". '$BATS_TMPDIR/voice-env'; env | grep -ci 'proxy\|NODE_EXTRA' || true"
+  [ "$output" = 0 ]
+  [ "$(_cbox_hooks_json "" "" 1 "" | grep -c CLAUDE_ENV_FILE)" = 0 ]
+  rm -rf "$CBOX_WARDEN_DIR" "$BATS_TMPDIR/voice-put" "$BATS_TMPDIR/voice-env"
 }
 
 @test "account live: the session end reports a lost route and forgets the key" {

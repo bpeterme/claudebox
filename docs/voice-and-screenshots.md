@@ -31,6 +31,7 @@ That's it. In a new `cbox` session, run `/voice` to dictate. While you dictate, 
 - Claude.ai account (voice dictation is not available with a raw API key or third-party providers)
 - Not in `cbox safe` mode
 - One recording at a time: while one session dictates, another session's `/voice` gets no audio.
+- On a [cbox account](accounts.md), the token stays on your Mac for dictation too: see "Voice input" under [Switching during a session](accounts.md#switching-during-a-session).
 
 ### Troubleshooting
 

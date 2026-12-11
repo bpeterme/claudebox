@@ -6348,18 +6348,13 @@ def error_text(e):
 
 # Key exchange for the retry after a failed TLS handshake. Some network paths
 # cut OpenSSL 4's larger post-quantum handshake; the classic one gets through.
-CLASSIC_GROUPS = "X25519:P-256:P-384"
-
-
 def upstream_conn(up, timeout, note=None):
     """A connected upstream connection. A failed connect (TCP or TLS handshake)
     is tried once more on a fresh connection: nothing of the request has been
-    sent yet, so this is safe for every method. After a failed TLS handshake
-    the retry offers only classic key exchange; note() says so."""
+    sent yet, so this is safe for every method. note() says why."""
     https = up.scheme == "https"
-    ctx = None
     for attempt in (1, 2):
-        conn = (http.client.HTTPSConnection(up.netloc, timeout=timeout, context=ctx) if https
+        conn = (http.client.HTTPSConnection(up.netloc, timeout=timeout) if https
                 else http.client.HTTPConnection(up.netloc, timeout=timeout))
         try:
             conn.connect()
@@ -6368,10 +6363,7 @@ def upstream_conn(up, timeout, note=None):
             conn.close()
             if attempt == 2:
                 raise
-            if https and isinstance(e, ssl.SSLError) and hasattr(ssl.SSLContext, "set_groups"):
-                ctx = ssl.create_default_context()
-                ctx.set_groups(CLASSIC_GROUPS)
-                note and note(f"{up.netloc}: TLS handshake failed ({error_text(e)}), retrying with classic key exchange")
+            note and note(f"{up.netloc}: connecting failed ({error_text(e)}), trying once more")
 
 
 def find_session(d, token):

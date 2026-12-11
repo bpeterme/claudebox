@@ -77,5 +77,5 @@ Today warden watches PulseAudio with `pactl` for a new recording. After this pla
 
 ## Open questions
 
-- **Upstream forwarding.** The Claude Code binary already contains unused code for forwarded audio (a port and token under `~/.cache/coder-audio`). If Anthropic finishes it, `cbox-rec` could be replaced by a bridge to that port. Check before phase 3.
+- **Unused forwarded-audio fields.** Claude Code 2.1.337 declares a port and token file under `~/.cache/coder-audio` and two empty fields for a forwarded audio socket; nothing in that build uses them. Purpose unknown (maybe Coder). Check again before phase 3: if a documented way to feed audio in appears, `cbox-rec` could become a bridge to it.
 - **Permission when detached.** Which app macOS names in the mic prompt when warden runs without a terminal (phase 1 check).

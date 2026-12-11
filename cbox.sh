@@ -1190,6 +1190,11 @@ def loud(window):
 
 
 def main(args):
+    # Claude Code's check before /voice: `sox --version` and `rec --version`
+    # must both exit 0, or it says "SoX couldn't open" a microphone.
+    if args == ["--version"]:
+        print("rec: cbox-rec, SoX's rec for claudebox (the Mac's microphone)")
+        return 0
     # A session on PulseAudio (CBOX_AUDIO=pulse): SoX's own rec.
     if os.environ.get("PULSE_SERVER") and os.access("/usr/bin/rec", os.X_OK):
         os.execv("/usr/bin/rec", ["rec", *args])

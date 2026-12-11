@@ -72,6 +72,7 @@ Today warden watches PulseAudio with `pactl` for a new recording. After this pla
 
 - **Grant:** one file per session, `$CBOX_DATA_DIR/.tunnel-<name>.mic-<cbox pid>`; the tunnel serves `mic` while one of them belongs to a live cbox process, so a crashed session grants nothing.
 - **One recording per Mac:** the tunnel holds a lock (`<warden dir>/mic.lock`) while it records. warden's speech checks that lock every 0.2 s while it reads: a held lock stops the reading, also one that was held before the reading started (it would end up in the recording).
+- **Claude Code's check before `/voice`:** it runs `sox --version` and `rec --version` and needs exit 0 from both (else "SoX couldn't open" a microphone). `cbox-rec` answers `--version`. Phase 3 removes SoX from the image: a `sox` that answers `--version` has to stay.
 - **`rec` stays in the container** (`~/.local/bin/rec` → `cbox-rec`) after the session. A session on PulseAudio (`PULSE_SERVER` set) runs SoX's `/usr/bin/rec` through it; one without a grant gets no audio and a line in `/tmp/cbox-rec.log` (Claude Code ignores `rec`'s stderr).
 - **Clones:** without Homebrew's `libexec/cbox-mic`, cbox builds it once into `$CBOX_DATA_DIR` with `swiftc`. CI builds it on the macOS runner.
 

@@ -1542,6 +1542,14 @@ _REC_ARGS=(-q --buffer 1024 -t raw -r 16000 -e signed -b 16 -c 1 -)
   [[ "$output" == "Voice input: Claude Code records differently since its last update; update claudebox."* ]]
 }
 
+@test "cbox-rec: answers --version, as Claude Code checks before /voice" {
+  T="$BATS_TMPDIR/rec"; mkdir -p "$T"
+  _CBOX_TUNNEL_DIR="$T" _cbox_rec_py > "$T/cbox-rec"; chmod +x "$T/cbox-rec"
+  run env -u PULSE_SERVER "$T/cbox-rec" --version
+  [ "$status" -eq 0 ]
+  [[ "$output" == "rec: cbox-rec"* ]]
+}
+
 @test "cbox-rec: without silence, passes the Mac's audio through as it comes" {
   T="$BATS_TMPDIR/rec"; mkdir -p "$T"; rm -f "$T/in"
   _rec_audio 500 0.3 "$T/in"

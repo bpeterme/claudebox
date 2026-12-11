@@ -133,6 +133,7 @@ account — several Claude subscriptions
   cbox account use <name>             make <name> the default for all projects
   cbox account remove <name>          delete a saved account
   cbox --account <name>               use <name> for one start
+  /cbox:account [<name>]              in a Claude session: show the account, or switch now
 
 Docs: https://github.com/bpeterme/claudebox/blob/main/docs/accounts.md
 EOF
@@ -4726,7 +4727,8 @@ PYEOF
 
 # Claude Code settings (claude --settings) with cbox's hooks for a session:
 # $1 non-empty: in a mail group, wake the idle agent when mail comes (see
-# cbox-mail-watch); $2 non-empty: spoken replies (see cbox-say).
+# cbox-mail-watch); $2 non-empty: spoken replies (see cbox-say); $3 non-empty:
+# on a cbox account, /account (see cbox-account).
 _cbox_hooks_json() {
   local dir="${_CBOX_MCP_RELAY%/*}" start=() stop=() prompt=() arm
   if [[ -n "$1" ]]; then
@@ -4740,6 +4742,8 @@ _cbox_hooks_json() {
     stop+=("{\"type\":\"command\",\"command\":\"$dir/cbox-say\",\"async\":true,\"timeout\":30}")
     prompt+=("{\"type\":\"command\",\"command\":\"$dir/cbox-say quiet\",\"timeout\":10}")
   fi
+  # /account: the switch waits for the user's answer on the host.
+  [[ -z "${3:-}" ]] || prompt+=("{\"type\":\"command\",\"command\":\"$dir/cbox-account\",\"timeout\":120}")
   local out="" ev
   for ev in SessionStart Stop UserPromptSubmit; do
     local -a hooks=()
@@ -4755,22 +4759,28 @@ _cbox_hooks_json() {
 }
 
 # Shell lines (the session's zsh) that write cbox's Claude Code plugin to
-# _CBOX_PLUGIN: /cbox:quiet, /cbox:mute and /cbox:unmute, so they autocomplete
-# and a key can run them ("command:cbox:quiet"). Their text never reaches
-# Claude: cbox-say quiet blocks it.
+# _CBOX_PLUGIN, so its commands autocomplete and a key can run them
+# ("command:cbox:quiet"). $1 non-empty: /cbox:quiet, /cbox:mute and
+# /cbox:unmute (spoken replies); $2 non-empty: /cbox:account. Their text never
+# reaches Claude: cbox-say quiet and cbox-account block it.
 _cbox_plugin_run() {
-  local manifest name text body
+  local manifest name text hint body
   manifest=$(printf '{"name":"cbox","description":"cbox session commands"}\n' | base64 | tr -d '\n')
   printf '%s' "rm -rf $_CBOX_PLUGIN && mkdir -p $_CBOX_PLUGIN/.claude-plugin $_CBOX_PLUGIN/commands" \
     " && print -rn -- '$manifest' | base64 -d >| $_CBOX_PLUGIN/.claude-plugin/plugin.json"
-  while IFS='|' read -r name text; do
-    body=$(printf -- '---\ndescription: %s (cbox)\n---\n%s\n' "$text" \
+  while IFS='|' read -r name text hint; do
+    case "$name" in
+      account) [[ -n "${2:-}" ]] || continue ;;
+      *) [[ -n "${1:-}" ]] || continue ;;
+    esac
+    body=$(printf -- '---\ndescription: %s (cbox)\n%b---\n%s\n' "$text" "${hint:+argument-hint: $hint\n}" \
       "Handled by cbox before it reaches Claude." | base64 | tr -d '\n')
     printf '%s' " && print -rn -- '$body' | base64 -d >| $_CBOX_PLUGIN/commands/$name.md"
   done <<'CMDS'
-quiet|Stop reading the current reply aloud
-mute|Stop reading aloud for the rest of this session
-unmute|Read replies aloud again in this session
+quiet|Stop reading the current reply aloud|
+mute|Stop reading aloud for the rest of this session|
+unmute|Read replies aloud again in this session|
+account|Show the Claude account, or switch to another|[name]
 CMDS
 }
 
@@ -5341,6 +5351,8 @@ def load_resources(d, warn=None, extra=()):
 def validate(name, r):
     if not NAME_RE.match(name):
         return "name may only contain a-z, 0-9, '.', '_' and '-' (and starts with a letter or digit)"
+    if name == CLAUDE_ROUTE:
+        return f"the name {CLAUDE_ROUTE} is cbox's own (Claude's calls on a cbox account): choose another"
     if r.get("availability", "global") not in ("global", "project"):
         return "availability must be global or project"
     kind = r.get("type", "http")
@@ -5983,7 +5995,7 @@ def approve(d, project, interactive):
     return True
 
 
-def cmd_session(d, box, project, base_url, interactive):
+def cmd_session(d, box, project, base_url, interactive, claude=""):
     p = paths(d)
     hit = exposure(d, extra=[project])
     if hit:
@@ -6010,6 +6022,12 @@ def cmd_session(d, box, project, base_url, interactive):
                                          "resources": sorted(granted), "settings": granted}, indent=2) + "\n")
     url = f"{base_url}/w/{token}"
     print(f"WARDEN_URL={url}")
+    # A Claude session on a cbox account: its own key, which names the account
+    # (cbox checks the route before Claude uses it).
+    if claude and ACCOUNT_NAME_RE.match(claude):
+        key = secrets.token_urlsafe(18)
+        write_private(os.path.join(claude_dir(d, box), key), claude + "\n")
+        print(f"WARDEN_CLAUDE={url}/{CLAUDE_ROUTE}/{key}")
     # The server's own path and query, behind the container's warden route.
     # A server = resource: under the mcp.json server's name, as {"url": …}
     # (warden's on purpose, no note); one on this Mac: the relay applies its
@@ -6102,6 +6120,7 @@ def cmd_end(d, box):
             os.remove(os.path.join(s, f))
         except FileNotFoundError:
             pass
+    shutil.rmtree(claude_dir(d, box), ignore_errors=True)
     left = [f for f in os.listdir(s)] if os.path.isdir(s) else []
     sys.exit(0 if not any(f.endswith(".json") for f in left) else 1)
 
@@ -6510,6 +6529,136 @@ def say_session(headers):
     return sid, term
 
 
+# --- claude: Claude Code's own API calls, on a cbox account -------------------
+#
+#   claude ─ANTHROPIC_BASE_URL─▶ $WARDEN_URL/claude/<key>/v1/… ─▶ host: + account token ─▶ Anthropic
+#
+# A Claude session on a cbox account (cbox account) gets a key of its own and
+# a dummy token; its key file (sessions/<box>.claude/<key>) names the account.
+# Warden adds that account's token to each call, so /account switches it
+# between two calls, without a restart, and the token never enters the
+# container. A switch asks on the Mac first: code in the container can call
+# the switch too. When the upstream cannot be reached, the Mac shows one
+# notification per session, and the container's next start connects directly.
+
+CLAUDE_ROUTE = "claude"
+CLAUDE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+ACCOUNT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")  # = _cbox_account_valid_name
+ACCOUNT_PATH = "/.cbox/account"
+ACCOUNT_ASK_SECONDS = 60
+ACCOUNT_LOST_NOTE = ("Claude in {project} cannot reach Anthropic through warden. "
+                     "Quit, then run cbox resume: the next start connects directly.")
+ACCOUNT_DIALOG_SCRIPT = """on run argv
+activate
+set r to display dialog ("Project:  " & item 1 of argv & return & "From:  " & item 2 of argv & return & "To:  " & item 3 of argv) with title "cbox: switch the Claude account?" buttons {"Cancel", "Switch"} default button "Cancel" cancel button "Cancel" giving up after (item 4 of argv as integer)
+if gave up of r then return "Cancel"
+return button returned of r
+end run"""
+NOTIFY_SCRIPT = """on run argv
+display notification (item 2 of argv) with title (item 1 of argv)
+end run"""
+_account_one_dialog = threading.Lock()
+_claude_lost_lock = threading.Lock()
+
+
+def claude_upstream():
+    return os.environ.get("CBOX_ACCOUNT_UPSTREAM") or "https://api.anthropic.com"  # tests: a local server
+
+
+def account_names():
+    d = os.environ.get("CBOX_ACCOUNTS_DIR", "")
+    try:
+        return sorted(n for n in os.listdir(d) if ACCOUNT_NAME_RE.match(n) and os.path.isfile(os.path.join(d, n, "token")))
+    except OSError:
+        return []
+
+
+def account_token(alias):
+    d = os.environ.get("CBOX_ACCOUNTS_DIR", "")
+    token = ""
+    if d and ACCOUNT_NAME_RE.match(alias or ""):
+        try:
+            with open(os.path.join(d, alias, "token")) as f:
+                token = f.read().strip()
+        except OSError:
+            pass
+    if not token:
+        raise LookupError(f"the Claude account '{alias}' is not saved on this host (cbox account add {alias})")
+    return token
+
+
+def claude_dir(d, box):
+    return os.path.join(paths(d)["sessions"], f"{box}.claude")
+
+
+def claude_key_path(d, box, key):
+    return os.path.join(claude_dir(d, box), key) if CLAUDE_KEY_RE.match(key or "") else None
+
+
+def claude_account(d, box, key):
+    """The account of a Claude session's key, or None."""
+    path = claude_key_path(d, box, key)
+    try:
+        with open(path) as f:
+            return f.read().strip() or None
+    except (OSError, TypeError):
+        return None
+
+
+def claude_direct_path(d, box):
+    """Marker: the container's next Claude session connects directly."""
+    return os.path.join(d, "claude-direct", box)
+
+
+def notify(title, text):
+    """A notification on this host: macOS's, else notify-send's, else none."""
+    custom = os.environ.get("CBOX_ACCOUNT_NOTIFY", "")  # tests: a command that records it
+    if custom:
+        argv = [custom, title, text]
+    elif sys.platform == "darwin":
+        argv = ["osascript", "-e", NOTIFY_SCRIPT, title, text]
+    elif shutil.which("notify-send"):
+        argv = ["notify-send", title, text]
+    else:
+        return
+    try:
+        subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def claude_lost(d, box, key, project):
+    """The upstream failed on a session's route: the session's end says so,
+    the container's next start connects directly, and the host shows one
+    notification per session."""
+    path = claude_key_path(d, box, key)
+    with _claude_lost_lock:
+        if not path or not os.path.exists(path) or os.path.exists(path + ".lost"):
+            return
+        write_private(path + ".lost", datetime.datetime.now().isoformat(timespec="seconds") + "\n")
+        write_private(claude_direct_path(d, box), "")
+    log_line(d, f"{box} claude: upstream lost; the next start connects directly")
+    notify("cbox", ACCOUNT_LOST_NOTE.format(project=os.path.basename(project.rstrip("/")) or box))
+
+
+def account_ask(project, old, new):
+    """True only when the user confirms the switch on this host."""
+    custom = os.environ.get("CBOX_ACCOUNT_DIALOG", "")  # tests: a command that prints the answer
+    if custom:
+        cmd = [custom, project, old, new]
+    elif sys.platform == "darwin":
+        cmd = ["osascript", "-e", ACCOUNT_DIALOG_SCRIPT, project, old, new, str(ACCOUNT_ASK_SECONDS)]
+    else:
+        return None
+    with _account_one_dialog:
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=ACCOUNT_ASK_SECONDS + 30)
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return r.returncode == 0 and r.stdout.strip().lower() == "switch"
+
+
 class Broker(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "warden"
@@ -6521,6 +6670,7 @@ class Broker(http.server.BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Warden-Error", "1")  # warden's own answer, not the upstream's
         self.send_header("Connection", "close")
         self.end_headers()
         if self.command != "HEAD":
@@ -6572,6 +6722,8 @@ class Broker(http.server.BaseHTTPRequestHandler):
             return self.fail(503, exposure_message(hit), sess.get("box", "?"))
         who, name = sess.get("box", "?"), parts[3]
         rest = "/" + (parts[4] if len(parts) > 4 else "")
+        if name == CLAUDE_ROUTE:
+            return self.claude(sess, who, rest, split)
         resources = load_resources(self.d)
         if name not in sess.get("resources", []) or name not in resources:
             return self.fail(403, f"resource '{name}' is not available to this container", who)
@@ -6606,6 +6758,12 @@ class Broker(http.server.BaseHTTPRequestHandler):
             key_id = read_secret(r, "key-id") if r.get("auth") == "sigv4" else None
         except (LookupError, OSError, subprocess.SubprocessError) as e:
             return self.fail(502, str(e), who)
+        return self.forward(who, name, r, rest, split, secret, key_id, body, filter_list)
+
+    def forward(self, who, name, r, rest, split, secret, key_id=None, body=None, filter_list=False, lost=None):
+        """Sends the request on to r's upstream with its auth applied, and
+        streams the answer back. lost(): called when the upstream could not be
+        reached or the request broke off on the way."""
         up = urlsplit(r["upstream"])
         scheme = r.get("auth", "")
         drop = {"authorization", "x-api-key", "api-key"}
@@ -6626,6 +6784,7 @@ class Broker(http.server.BaseHTTPRequestHandler):
         try:
             conn = upstream_conn(up, 600, lambda t: log_line(self.d, f"{who} {t}"))
         except OSError as e:
+            lost and lost()
             return self.fail(502, f"upstream {up.netloc} unreachable: connecting failed twice: {error_text(e)}", who)
         try:
             # Bodies are streamed; without Content-Length, http.client sends them chunked.
@@ -6637,6 +6796,7 @@ class Broker(http.server.BaseHTTPRequestHandler):
             resp = conn.getresponse()
         except (OSError, http.client.HTTPException) as e:
             conn.close()
+            lost and lost()
             return self.fail(502, f"upstream {up.netloc} unreachable: connected, then the request failed: {error_text(e)}", who)
         log_line(self.d, f"{who} {self.command} {name}{rest[:120]} -> {resp.status}")
         if filter_list and resp.status == 200:
@@ -6670,6 +6830,59 @@ class Broker(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
         finally:
             conn.close()
+
+    def claude(self, sess, who, rest, split):
+        """$WARDEN_URL/claude/<key>/…: Claude Code's API calls, with the token
+        of the account the key names; …/.cbox/account shows or switches it."""
+        key, _, tail = rest[1:].partition("/")
+        tail = "/" + tail
+        box = sess.get("box", "?")
+        alias = claude_account(self.d, box, key)
+        if not alias:
+            return self.fail(403, "this Claude session has no cbox account here", who)
+        if {".", ".."} & set(unquote(unquote(tail)).split("/")):
+            return self.fail(403, "dot segments are not allowed", who)
+        if tail == ACCOUNT_PATH:
+            return self.account(sess, who, key, alias)
+        try:
+            token = account_token(alias)
+        except LookupError as e:
+            return self.fail(502, str(e), who)
+        r = {"upstream": claude_upstream(), "auth": "bearer"}
+        return self.forward(who, f"{CLAUDE_ROUTE}:{alias}", r, tail, split, token,
+                            lost=lambda: claude_lost(self.d, box, key, sess.get("project", "")))
+
+    def account(self, sess, who, key, alias):
+        """GET: the session's account and the saved ones. POST {"account": name}:
+        switch to it once the user confirms on this host."""
+        if self.command == "GET":
+            return self.send_json(200, {"account": alias, "accounts": account_names()})
+        if self.command != "POST":
+            return self.fail(405, "use GET (show) or POST {\"account\": name} (switch)", who)
+        if int(self.headers.get("Content-Length") or 0) > 4096:
+            return self.fail(413, "request too large", who)
+        try:
+            want = json.loads(b"".join(self.body_iter()) or b"{}").get("account", "")
+        except (ValueError, AttributeError):
+            want = ""
+        names = account_names()
+        if not isinstance(want, str) or want not in names:
+            return self.fail(404, f"no saved account '{want}'; saved: {', '.join(names) or 'none'}", who)
+        if want == alias:
+            return self.send_json(200, {"account": alias, "changed": False})
+        project = os.path.basename(sess.get("project", "").rstrip("/")) or who
+        answer = account_ask(project, alias, want)
+        if answer is None:
+            return self.fail(501, "switching asks on the host, and this host has no dialog for it", who)
+        if not answer:
+            log_line(self.d, f"{who} claude: switch {alias} -> {want} not confirmed")
+            return self.fail(403, "not confirmed on the host", who)
+        path = claude_key_path(self.d, who, key)
+        if not os.path.exists(path):
+            return self.fail(403, "this Claude session has ended", who)
+        write_private(path, want + "\n")
+        log_line(self.d, f"{who} claude: switched {alias} -> {want}")
+        return self.send_json(200, {"account": want, "changed": True})
 
     def say(self, who, name, r, rest):
         """POST text: speak it (newest wins); DELETE: be quiet now."""
@@ -7926,6 +8139,7 @@ _cbox_warden_env() {
     "CBOX_AGENT_HOMES=$(_cbox_agent_home_dirs)"
     "CBOX_VERBOSE=${CBOX_VERBOSE:-0}" "CBOX_MCP_CONFIG=$CBOX_MCP_CONFIG"
     "CBOX_PULSE_SOCKET=$(_cbox_audio_socket)" "CBOX_SESSION_ENV=$CBOX_SESSION_ENV"
+    "CBOX_ACCOUNTS_DIR=$(_cbox_accounts_dir)"
     "CBOX_SHARED_CONFIG_PATHS=$(_cbox_shared_config_names | sed "s|^|${XDG_CONFIG_HOME:-$HOME/.config}/|")"
   )
 }
@@ -8050,16 +8264,18 @@ _cbox_warden_broker_stop() {
 
 # Prints the container's environment (KEY=VALUE lines) for this session and
 # makes sure the broker runs. Approval questions go to stderr / the terminal.
+# $2: the cbox account of a Claude session, whose calls can then go through
+# warden (WARDEN_CLAUDE), with or without warden resources.
 _cbox_warden_start() {
-  local name="$1" f box interactive=0
-  _cbox_warden_enabled || return 0
+  local name="$1" claude="${2:-}" f box interactive=0
+  _cbox_warden_enabled || [[ -n "$claude" ]] || return 0
   mkdir -p "$CBOX_WARDEN_DIR/sessions"
   chmod 700 "$CBOX_WARDEN_DIR" "$CBOX_WARDEN_DIR/sessions"
   # Forget tokens of containers whose sessions ended without cleanup.
   while IFS= read -r f; do
     box=$(basename "$f" .json)
     [[ "$box" == "$name" ]] && continue
-    [[ -n "$(_cbox_session_markers "$box")" ]] || rm -f "$f" "${f%.json}.mcp"
+    [[ -n "$(_cbox_session_markers "$box")" ]] || { rm -f "$f" "${f%.json}.mcp"; rm -rf "${f%.json}.claude"; }
   done < <(find "$CBOX_WARDEN_DIR/sessions" -maxdepth 1 -name '*.json' 2>/dev/null)
   # The WhatsApp server the relay runs: rewritten each time, so it matches this cbox.
   if _cbox_warden_has_type whatsapp; then
@@ -8075,7 +8291,7 @@ _cbox_warden_start() {
   # container), nothing is printed and no broker is started.
   local env_lines
   env_lines=$(_cbox_warden_python session "$CBOX_WARDEN_DIR" "$name" "$PWD" \
-    "http://$(_cbox_warden_host_ip):$CBOX_WARDEN_PORT" "$interactive") || return 0
+    "http://$(_cbox_warden_host_ip):$CBOX_WARDEN_PORT" "$interactive" "$claude") || return 0
   [[ -n "$env_lines" ]] || return 0
   _cbox_warden_broker_start || return 0
   printf '%s\n' "$env_lines"
@@ -8546,7 +8762,9 @@ _cbox_agent_claude_prepare() {
 
 _cbox_agent_claude_start() {
   local name="$1" mode="$2" command="$3"
-  # The account's token (cbox account). Docker takes the value from its
+  # Switching during the session: Claude's calls through warden, when it can.
+  _cbox_account_live_start "$name"
+  # The account's token (cbox account), or warden's dummy. Docker takes the value from its
   # environment, not from its arguments, which other users can read on
   # Linux; macOS shows a process's arguments only to its own user.
   if [[ -n "${_CBOX_ACCOUNT_TOKEN:-}" ]]; then
@@ -8570,14 +8788,20 @@ _cbox_agent_claude_start() {
   # not on the allow list is asked about on the host instead. Mail (normal
   # only) wakes the idle agent, spoken replies read the closing message aloud:
   # hooks next to (not in) the user's settings.json.
-  local _json="" _file=""
+  local _json="" _file="" _account=""
+  # /account: in every normal session on a cbox account (it also says how to
+  # switch when this session connects directly).
+  [[ "$mode" != "safe" && -n "${_CBOX_ACCOUNT_ALIAS:-}" ]] && _account=1
   if [[ "$mode" == "safe" ]]; then
     _json=$(_cbox_safe_settings_json); _file=$_CBOX_SAFE_SETTINGS
-  elif [[ -n "$_warden_mail$_warden_say" ]]; then
-    _json=$(_cbox_hooks_json "$_warden_mail" "$_warden_say"); _file=$_CBOX_HOOKS
+  elif [[ -n "$_warden_mail$_warden_say$_account" ]]; then
+    _json=$(_cbox_hooks_json "$_warden_mail" "$_warden_say" "$_account"); _file=$_CBOX_HOOKS
     # Spoken replies: the hook's helper (cbox-say), next to the MCP relay.
     if [[ -n "$_warden_say" ]] && ! _cbox_say_py | _cbox_put "$name" "${_CBOX_MCP_RELAY%/*}/cbox-say"; then
       echo "⚠  Could not install cbox-say in '$name' — replies are not read aloud this session"
+    fi
+    if [[ -n "$_account" ]] && ! _cbox_account_hook_py | _cbox_put "$name" "${_CBOX_MCP_RELAY%/*}/cbox-account"; then
+      echo "⚠  Could not install cbox-account in '$name' — /cbox:account is off this session"
     fi
   fi
   # A worktree of its own (_cbox_worktree_ask) starts from what the project
@@ -8593,7 +8817,8 @@ _cbox_agent_claude_start() {
     _json=$(printf '%s\n' "$_json" | base64 | tr -d '\n')
     _run="mkdir -p ${_file%/*} && print -rn -- '$_json' | base64 -d >| $_file; $_run --settings $_file"
   fi
-  [[ -n "$_warden_say" && "$mode" != "safe" ]] && _run="$(_cbox_plugin_run); $_run --plugin-dir $_CBOX_PLUGIN"
+  [[ -n "$_warden_say$_account" && "$mode" != "safe" ]] &&
+    _run="$(_cbox_plugin_run "$_warden_say" "$_account"); $_run --plugin-dir $_CBOX_PLUGIN"
   [[ -z "${_worktree:-}" ]] || _run+=" --worktree"
   return 0
 }
@@ -9247,6 +9472,192 @@ _cbox_account_start() {
   _CBOX_ACCOUNT_ALIAS="$alias"
   echo "ℹ  Claude account: $alias ($how)"
   return 0
+}
+
+# Switching during a session (/account): a Claude session on a cbox account
+# sends its calls through warden, which adds the account's token to each one
+# (see "claude" in the warden python), so a switch needs no restart and the
+# token stays on the host. Where that route does not work, the session gets
+# the token directly, as before, and /account says how to switch instead.
+#
+# Before warden starts: sets _claude_live to the account warden should serve,
+# or leaves it empty and notes why in _CBOX_ACCOUNT_DIRECT. "last": warden's
+# route failed in this container's last session, so this start connects
+# directly and the next one tries again.
+_cbox_account_live_prepare() {
+  local name="$1" agent="$2" command="$3" marker
+  _claude_live="" _CBOX_ACCOUNT_DIRECT="" _CBOX_ACCOUNT_KEY=""
+  [[ "$agent" == "claude" && "$command" == "claude" && -n "${_CBOX_ACCOUNT_ALIAS:-}" ]] || return 0
+  [[ -n "${CBOX_WARDEN_DIR:-}" ]] || return 0
+  marker="$CBOX_WARDEN_DIR/claude-direct/$name"
+  if [[ -e "$marker" ]]; then
+    rm -f "$marker"
+    _CBOX_ACCOUNT_DIRECT=last
+    return 0
+  fi
+  _claude_live="$_CBOX_ACCOUNT_ALIAS"
+}
+
+# True when Claude's calls get through warden ($1, the session's route) to
+# Anthropic: one upload the size of a Claude call (about 60 KB), deliberately
+# invalid so nothing is billed, gets an answer from Anthropic, not an error
+# from warden.
+_cbox_account_live_check() {
+  local url="$1" body head code ok=1
+  body=$(mktemp) && head=$(mktemp) || return 1
+  { printf '{"model":"cbox-check","max_tokens":1,"messages":[],"cbox_check":"'
+    head -c 45000 /dev/urandom | base64 | tr -d '\n'
+    printf '"}'; } > "$body"
+  code=$(curl -s -o /dev/null -D "$head" -w '%{http_code}' --max-time 20 -X POST \
+    -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
+    -H 'anthropic-beta: oauth-2025-04-20' --data-binary @"$body" "$url/v1/messages" 2>/dev/null) || code=000
+  [[ "$code" != 000 ]] && ! grep -qi '^x-warden-error:' "$head" && ok=0
+  rm -f "$body" "$head"
+  return "$ok"
+}
+
+# In the claude start hook, after warden: the route when it works (dummy
+# token, ANTHROPIC_BASE_URL), else the token as before. "check": the route
+# failed the check; "base": a warden resource runs Claude Code on another API.
+_cbox_account_live_start() {
+  local name="$1" key
+  if [[ -n "${_warden_claude:-}" ]]; then
+    key="${_warden_claude##*/}"
+    if [[ -z "${_warden_base:-}" ]] && _cbox_account_live_check "$_warden_claude"; then
+      _CBOX_ACCOUNT_TOKEN=warden _CBOX_ACCOUNT_KEY="$key"
+      _exec_args+=(-e "ANTHROPIC_BASE_URL=$_warden_claude")
+    else
+      if [[ -n "${_warden_base:-}" ]]; then _CBOX_ACCOUNT_DIRECT=base; else _CBOX_ACCOUNT_DIRECT=check; fi
+      rm -f "$CBOX_WARDEN_DIR/sessions/$name.claude/$key"
+    fi
+  fi
+  [[ -z "${_CBOX_ACCOUNT_DIRECT:-}" ]] || _exec_args+=(-e "CBOX_ACCOUNT_DIRECT=$_CBOX_ACCOUNT_DIRECT")
+  return 0
+}
+
+# After the session: says when switching was off because warden's route
+# failed (at the start, or on the way), and forgets the session's key.
+_cbox_account_live_end() {
+  local name="$1" f
+  if [[ "${_CBOX_ACCOUNT_DIRECT:-}" == "check" ]]; then
+    echo "ℹ  /cbox:account could not switch in this session: Claude could not reach Anthropic through warden at the start."
+  fi
+  [[ -n "${_CBOX_ACCOUNT_KEY:-}" ]] || return 0
+  f="$CBOX_WARDEN_DIR/sessions/$name.claude/$_CBOX_ACCOUNT_KEY"
+  if [[ -e "$f.lost" ]]; then
+    echo "⚠  Claude lost its connection through warden in this session. The next start connects directly"
+    echo "   (/cbox:account then needs a restart: cbox --account <name>); the start after that tries warden again."
+  fi
+  rm -f "$f" "$f.lost"
+}
+
+# The container's side of /account: a Claude Code hook (UserPromptSubmit).
+_cbox_account_hook_py() {
+  cat <<'PYEOF'
+#!/usr/bin/env python3
+# cbox-account — installed by cbox at session start; local edits are overwritten.
+# Claude Code hook (UserPromptSubmit): /account shows this session's Claude
+# account, /account <name> switches to it (also as /cbox:account). Warden asks
+# on the host first. The prompt never reaches Claude.
+import json, os, re, sys, urllib.error, urllib.request
+
+ROUTE_RE = re.compile(r"^https?://[^/]+/w/[^/]+/claude/[A-Za-z0-9_-]+$")
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
+SESSION_FILE = os.path.expanduser("~/.cache/cbox/account.{}")  # for a statusline: the account after a switch
+RESTART = "To switch: quit, then run cbox --account <name> and cbox resume."
+WHY = {
+    "last": "Claude lost its connection through warden last time, so this session connects directly; "
+            "the next start tries warden again.",
+    "check": "Claude could not reach Anthropic through warden at the start, so this session connects directly.",
+    "base": "A warden resource runs Claude Code on another API in this project.",
+}
+
+
+def env(name):
+    """The variable from this process, else from the nearest process above it
+    (Claude Code may keep some out of its hooks' environment)."""
+    if os.environ.get(name):
+        return os.environ[name]
+    pid = os.getppid()
+    while pid > 1:
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                for item in f.read().split(b"\0"):
+                    k, _, v = item.decode("utf-8", "replace").partition("=")
+                    if k == name and v:
+                        return v
+            with open(f"/proc/{pid}/status") as f:
+                pid = int(next(l.split()[1] for l in f if l.startswith("PPid:")))
+        except (OSError, ValueError, StopIteration):
+            return ""
+    return ""
+
+
+def call(url, data=None):
+    req = urllib.request.Request(url + "/.cbox/account", data=json.dumps(data).encode() if data else None,
+                                 method="POST" if data else "GET", headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=100) as r:
+            return json.load(r), None
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.load(e).get("error", {}).get("message", "")
+        except (ValueError, AttributeError):
+            msg = ""
+        return None, re.sub(r"^warden: ", "", msg) or f"warden answered {e.code}"
+    except (OSError, ValueError) as e:
+        return None, f"warden did not answer ({e})"
+
+
+def answer(prompt, session):
+    word, _, name = prompt.strip().partition(" ")
+    name = name.strip()
+    url = env("ANTHROPIC_BASE_URL")
+    if not ROUTE_RE.match(url):
+        now = env("CBOX_ACCOUNT") or "?"
+        why = WHY.get(env("CBOX_ACCOUNT_DIRECT"), "")
+        return f"Claude account: {now}. Switching needs a restart in this session. {why} {RESTART}".replace("  ", " ")
+    if not name:
+        got, problem = call(url)
+        if problem:
+            return f"Could not read the account: {problem}"
+        others = [a for a in got.get("accounts", []) if a != got.get("account")]
+        tail = f" Switch: /cbox:account <name> ({', '.join(others)})." if others else " No other account is saved (cbox account add <name>)."
+        return f"Claude account: {got.get('account')}.{tail}"
+    if not NAME_RE.match(name):
+        return f"'{name}' is not an account name."
+    got, problem = call(url, {"account": name})
+    if problem:
+        return f"Not switched: {problem}"
+    if not got.get("changed"):
+        return f"Already on {got.get('account')}."
+    if SESSION_RE.match(session or ""):
+        path = SESSION_FILE.format(session)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(got["account"] + "\n")
+        except OSError:
+            pass
+    return f"Switched to {got['account']}: Claude's next call uses it."
+
+
+def main(raw):
+    try:
+        data = json.loads(raw or b"{}")
+        prompt, session = data.get("prompt", ""), data.get("session_id", "")
+    except (ValueError, AttributeError):
+        return 0
+    if not isinstance(prompt, str) or prompt.strip().split(" ")[0] not in ("/account", "/cbox:account"):
+        return 0
+    print(json.dumps({"decision": "block", "reason": answer(prompt, session)}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.stdin.buffer.read()))
+PYEOF
 }
 
 _cbox_account_cmd() {
@@ -10332,11 +10743,19 @@ if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
     if [ -n "$t" ]; then
       CLAUDE_CODE_OAUTH_TOKEN=$t
       export CLAUDE_CODE_OAUTH_TOKEN
+      # On warden's route (/account), the token is a dummy: its address goes with it.
+      if [ -z "${ANTHROPIC_BASE_URL:-}" ]; then
+        b=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^ANTHROPIC_BASE_URL=//p' | head -n 1)
+        if [ -n "$b" ]; then
+          ANTHROPIC_BASE_URL=$b
+          export ANTHROPIC_BASE_URL
+        fi
+      fi
       break
     fi
     pid=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null)
   done
-  unset t pid
+  unset t b pid
   if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ -s "@ACCOUNT_MARK@" ]; then
     a=$(head -n 1 "@ACCOUNT_MARK@")
     echo "claude: not started. This project uses the Claude account '$a' (cbox account), but this" >&2
@@ -11053,6 +11472,7 @@ _cbox_enter() {
   # The agent's own start command (agents/<name>/agent.conf), e.g. Codex's
   # with its sandbox off: the container is the sandbox.
   local _run="$command" _g _tunnel=$_audio _warden_mcp="" _warden_oc="" _warden_mail="" _warden_say=""
+  local _warden_claude="" _warden_base="" _claude_live=""
   [[ "$command" == "$agent_bin" ]] && _run=$(_cbox_agent_conf "$agent_bin" start || echo "$command")
   if (( _audio )); then
     # Through the tunnel, PulseAudio sees a local client and would offer shared
@@ -11120,6 +11540,7 @@ _cbox_enter() {
       echo "ℹ  This container was created by an older cbox: its sessions cannot find each other"
       echo "   (Claude Code's agent list, messages between sessions). Recreate it when convenient: cbox reset"
     fi
+    _cbox_account_live_prepare "$name" "$agent_bin" "$command"
     local _w_env
     while IFS= read -r _w_env; do
       case "$_w_env" in
@@ -11139,9 +11560,13 @@ _cbox_enter() {
         WARDEN_MAIL=*) _warden_mail="${_w_env#*=}"; _exec_args+=(-e "$_w_env") ;;
         # Spoken replies: container env for cbox-say, and its hooks.
         WARDEN_SAY=*) _warden_say="${_w_env#*=}"; _exec_args+=(-e "$_w_env") ;;
+        # Claude's calls on its cbox account: the start hook checks the route first.
+        WARDEN_CLAUDE=*) _warden_claude="${_w_env#*=}" ;;
+        # A resource that runs Claude Code on another API keeps that one.
+        ANTHROPIC_BASE_URL=*) _warden_base=1; _exec_args+=(-e "$_w_env") ;;
         ?*) _exec_args+=(-e "$_w_env") ;;
       esac
-    done < <(_cbox_warden_start "$name")
+    done < <(_cbox_warden_start "$name" "$_claude_live")
     _warden_mcp=$(_cbox_team_start "$name" "$_warden_mcp")
   fi
 
@@ -11190,6 +11615,7 @@ _cbox_enter() {
   # including stopping the container.
   CLAUDE_CODE_OAUTH_TOKEN="${_CBOX_ACCOUNT_TOKEN:-}" $_CBOX_CMD exec "${_exec_args[@]}" "$name" zsh -ic "$_run" || true
   [[ -z "${_CBOX_ACCOUNT_ALIAS:-}" ]] || _cbox_account_age_check "$_CBOX_ACCOUNT_ALIAS"
+  _cbox_account_live_end "$name"
   # After the session: what each agent in the image would tell you.
   for _a in $(_cbox_agent_names); do _cbox_agent_hook "$_a" after "$name" "$mode"; done
   _cbox_readonly_note "$name"

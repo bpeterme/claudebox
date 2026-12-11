@@ -12,5 +12,5 @@
 - `cbox --keep` leaves the container running for 10 minutes (useful for follow-up `exec` calls)
 - Log in once inside a container (`/login`); the login is kept in `~/.config/claudebox/.claude` and shared by all containers
 - If [claudedot](https://github.com/bpeterme/claudedot) is installed, Claude config and history sync runs automatically at session start and exit (Claude sessions only)
-- Host services the container needs as sockets — warden's ssh agent, PulseAudio and safe mode's proxy — reach it through one long-lived `exec` per container (a tunnel; log: `$CBOX_DATA_DIR/.tunnel-<name>.log`). Neither side opens a network port for them
+- Host services the container needs as sockets — warden's ssh agent, the Mac's microphone (voice input) and safe mode's proxy — reach it through one long-lived `exec` per container (a tunnel; log: `$CBOX_DATA_DIR/.tunnel-<name>.log`). Neither side opens a network port for them
 - If [flux](https://github.com/bpeterme/flux) is installed, the container runs the host's flux version, and flux projects reach their storage through warden: `dvc pull` and a plain `git push` (flux's pre-push hook uploads the data first) work inside the container

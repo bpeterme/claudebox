@@ -1054,6 +1054,206 @@ _cbox_audio_stop() {
 }
 
 # ---------------------------------------------------------
+# mic (voice input through warden)
+# ---------------------------------------------------------
+#
+#   claude ─▶ rec = cbox-rec ─▶ tunnel channel `mic` ─▶ host: cbox-mic (the Mac's microphone)
+#
+# Claude Code records with SoX's `rec` when it finds no sound card; cbox-rec
+# takes its place and gets the audio from the Mac, only while it records.
+# Nothing to install: cbox-mic is a small Swift program that Homebrew builds
+# with claudebox. CBOX_AUDIO=pulse keeps the PulseAudio way above until
+# 2027-01-31.
+
+# Which voice input CBOX_AUDIO asks for: mic, pulse or nothing.
+_cbox_audio_mode() {
+  case "${CBOX_AUDIO:-}" in
+    "") ;;
+    pulse) echo pulse ;;
+    *) echo mic ;;
+  esac
+}
+
+# The Mac's recorder: CBOX_MIC_CMD (tests), Homebrew's, or the one cbox built
+# from a clone (_cbox_mic_build).
+_cbox_mic_helper() {
+  local f
+  for f in "${CBOX_MIC_CMD:-}" "$_CBOX_SELF_DIR/../libexec/cbox-mic" "$CBOX_DATA_DIR/cbox-mic"; do
+    [[ -n "$f" && -x "$f" ]] && { echo "$f"; return 0; }
+  done
+  return 1
+}
+
+# Running from a clone: builds cbox-mic from its source with Xcode's swiftc,
+# once and again after the source changes.
+_cbox_mic_build() {
+  local src="$_CBOX_SELF_DIR/macos/cbox-mic.swift" out="$CBOX_DATA_DIR/cbox-mic"
+  [[ -z "${CBOX_MIC_CMD:-}" && ! -x "$_CBOX_SELF_DIR/../libexec/cbox-mic" && -f "$src" ]] || return 0
+  [[ -x "$out" && ! "$src" -nt "$out" ]] && return 0
+  command -v swiftc >/dev/null 2>&1 || return 0
+  _cbox_busy_begin "building the microphone helper (once)..."
+  mkdir -p "$CBOX_DATA_DIR"
+  if swiftc -O -swift-version 5 -o "$out.tmp" "$src" >"$CBOX_DATA_DIR/cbox-mic-build.log" 2>&1; then
+    mv "$out.tmp" "$out"
+  else
+    rm -f "$out.tmp"
+    echo "⚠  Could not build cbox-mic — see $CBOX_DATA_DIR/cbox-mic-build.log"
+  fi
+}
+
+# The tunnel serves the mic channel to a container while a session with voice
+# input runs: one file per session, named after its cbox process (a crashed
+# session's file grants nothing).
+_cbox_mic_grant() {
+  echo "$CBOX_DATA_DIR/.tunnel-$1.mic-${2-$$}"
+}
+
+# Voice input for this session: the grant, and cbox-rec as the container's
+# `rec`. Returns 1 (after one line) when it cannot work here.
+_cbox_mic_start() {
+  local name="$1"
+  # Apple Container: a Mac. Linux and WSL follow (docs/plans/voice-via-warden.md).
+  if [[ "$_CBOX_RUNTIME" != "apple" ]]; then
+    echo "ℹ  Voice input is Mac-only for now (CBOX_AUDIO)"
+    return 1
+  fi
+  _cbox_mic_build
+  if ! _cbox_mic_helper >/dev/null; then
+    echo "⚠  Voice input: the microphone helper (cbox-mic) is missing — reinstall: brew reinstall claudebox"
+    return 1
+  fi
+  # shellcheck disable=SC2016  # expanded by the container's sh
+  if ! _cbox_rec_py | $_CBOX_CMD exec -i "$name" sh -c \
+      'mkdir -p "${1%/*}" && cat > "$1.tmp" && chmod 755 "$1.tmp" && mv "$1.tmp" "$1" && ln -sfn cbox-rec "${1%/*}/rec"' \
+      sh "${_CBOX_MCP_RELAY%/*}/cbox-rec" >/dev/null 2>&1; then
+    echo "⚠  Could not install cbox-rec in '$name' — voice input is off this session"
+    return 1
+  fi
+  mkdir -p "$CBOX_DATA_DIR"
+  : > "$(_cbox_mic_grant "$name")"
+}
+
+# cbox doctor: the recorder is there and hears something (0.2 s, nothing kept).
+# The first run asks for microphone access for the terminal app.
+_cbox_mic_doctor() {
+  if [[ "$_CBOX_RUNTIME" != "apple" ]]; then
+    echo "ℹ voice input (CBOX_AUDIO) is Mac-only for now"
+    return 0
+  fi
+  _cbox_mic_build
+  local helper out
+  if ! helper=$(_cbox_mic_helper); then
+    echo "✘ voice input: the microphone helper (cbox-mic) is missing — reinstall: brew reinstall claudebox"
+    return 0
+  fi
+  if out=$("$helper" --check 2>&1); then
+    echo "✔ voice input: microphone works ($out)"
+  else
+    echo "✘ voice input: ${out:-cbox-mic failed}"
+  fi
+}
+
+# Container side: Claude Code runs it as SoX's `rec`. Installed at session start.
+_cbox_rec_py() {
+  echo '#!/usr/bin/env python3'
+  # shellcheck disable=SC2016  # literal backticks in the generated script's comment
+  echo '# cbox-rec — installed by cbox at session start as `rec`; local edits are overwritten.'
+  echo "# Records from the Mac's microphone through the tunnel, for Claude Code's /voice."
+  echo "SOCK = \"$_CBOX_TUNNEL_DIR/mic.sock\""
+  cat <<'PYEOF'
+import array, os, signal, socket, sys
+
+LOG = "/tmp/cbox-rec.log"
+# What Claude Code passes to SoX's rec (checked 2026-12-11); anything else is
+# refused, never guessed at.
+ARGS = ["-q", "--buffer", "1024", "-t", "raw", "-r", "16000", "-e", "signed", "-b", "16", "-c", "1", "-"]
+SILENCE = ["silence", "1", "0.1", "3%", "1", "2.0", "3%"]
+RATE = 16000
+WINDOW = RATE // 100                  # level measured every 10 ms
+LOUD = int(0.03 * 32768)              # 3%
+START, END = 10, 200                  # 0.1 s loud starts, 2.0 s quiet ends
+
+
+def note(text):
+    sys.stderr.write(text + "\n")
+    try:
+        with open(LOG, "a") as f:
+            f.write(text + "\n")
+    except OSError:
+        pass
+
+
+def loud(window):
+    if not window:
+        return False
+    return (sum(x * x for x in window) / len(window)) ** 0.5 > LOUD
+
+
+def main(args):
+    # A session on PulseAudio (CBOX_AUDIO=pulse): SoX's own rec.
+    if os.environ.get("PULSE_SERVER") and os.access("/usr/bin/rec", os.X_OK):
+        os.execv("/usr/bin/rec", ["rec", *args])
+    if args not in (ARGS, ARGS + SILENCE):
+        note("Voice input: Claude Code records differently since its last update; update claudebox. "
+             f"(rec {' '.join(args)})")
+        return 2
+    silence = len(args) > len(ARGS)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(SOCK)
+    except OSError:
+        note("Voice input: no tunnel to the Mac — start a new cbox session.")
+        return 1
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    out = sys.stdout.buffer
+    got, rest, started, run, held = 0, b"", not silence, 0, []
+    try:
+        while True:
+            data = s.recv(4096)
+            if not data:
+                break
+            got += len(data)
+            if not silence:
+                out.write(data)
+                out.flush()
+                continue
+            data, rest = rest + data, b""
+            whole = len(data) - len(data) % (2 * WINDOW)
+            data, rest = data[:whole], data[whole:]
+            for i in range(0, len(data), 2 * WINDOW):
+                chunk = data[i:i + 2 * WINDOW]
+                is_loud = loud(array.array("h", chunk))
+                if not started:
+                    # Keeps the loud stretch that starts the recording.
+                    held = held + [chunk] if is_loud else []
+                    if len(held) >= START:
+                        started, run = True, 0
+                        out.write(b"".join(held))
+                        held = []
+                    continue
+                out.write(chunk)
+                run = 0 if is_loud else run + 1
+                if run >= END:
+                    out.flush()
+                    return 0
+            out.flush()
+    except (BrokenPipeError, ConnectionError):
+        return 0
+    finally:
+        s.close()
+    if not got:
+        note("Voice input: no audio from the Mac. It needs CBOX_AUDIO=1 in cbox.env (then a new "
+             "cbox session); if that is set, run cbox doctor on the Mac (microphone permission).")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+PYEOF
+}
+
+# ---------------------------------------------------------
 # awake (CBOX_AWAKE)
 # ---------------------------------------------------------
 
@@ -2590,14 +2790,16 @@ _cbox_mcp_status() {
 # ---------------------------------------------------------
 #
 # Unix sockets in the container whose clients are served on the host — the
-# warden ssh agent and PulseAudio — with no network listener on either side:
+# warden ssh agent, the Mac's microphone and PulseAudio — with no network
+# listener on either side:
 #
-#   ssh / paplay ─▶ /tmp/cbox-tunnel/<channel>.sock ─▶ cbox-tunnel serve
+#   ssh / rec ─▶ /tmp/cbox-tunnel/<channel>.sock ─▶ cbox-tunnel serve
 #                   (in container)                      │ one `container exec -i`,
 #                                                       │ every connection multiplexed
 #   host: tunnel (warden python) ◀──────────────────────┘
 #         ├─ ssh:    filter ─▶ warden's own ssh-agent (list + sign granted keys only)
-#         ├─ pulse:  PulseAudio's private unix socket
+#         ├─ mic:    cbox-mic's audio, sessions with voice input only (see "mic")
+#         ├─ pulse:  PulseAudio's private unix socket (CBOX_AUDIO=pulse)
 #         └─ egress: safe mode's http(s) proxy ─▶ allowed hosts only
 #                    (in the container: 127.0.0.1:3128, its only way out)
 #
@@ -2887,10 +3089,10 @@ _cbox_tunnel_pid() {
 
 # Identifies the code at both ends: a tunnel started by another cbox version is
 # replaced, so host and container always speak the same frames. A changed
-# egress allow list, prompt setting, agent or agent hosts replace it too.
+# egress allow list, prompt setting, agent, agent hosts or mic helper replace it too.
 _cbox_tunnel_id() {
   { _cbox_warden_py; _cbox_tunnel_py
-    echo "$1:${CBOX_EGRESS_ALLOW:-}:${CBOX_EGRESS_PROMPT:-on}:${CBOX_AGENT:-claude}:$(_cbox_agent_egress)"; } | cksum | cut -d' ' -f1
+    echo "$1:${CBOX_EGRESS_ALLOW:-}:${CBOX_EGRESS_PROMPT:-on}:${CBOX_AGENT:-claude}:$(_cbox_agent_egress):$(_cbox_mic_helper)"; } | cksum | cut -d' ' -f1
 }
 
 # Installs the container side and starts the host side for the container,
@@ -2923,7 +3125,7 @@ _cbox_tunnel_start() {
   # Subshell: no job-control noise; the tunnel detaches into its own session.
   ( env "${_CBOX_WARDEN_ENV[@]}" python3 /dev/fd/3 tunnel \
       "$CBOX_WARDEN_DIR" "$_CBOX_CMD" "$name" "$_CBOX_TUNNEL" "$pidfile" "$(_cbox_audio_socket)" \
-      "$egress" </dev/null >"$logfile" 2>&1 3<<<"$(_cbox_warden_py)" & )
+      "$egress" "$(_cbox_mic_grant "$name" "")" </dev/null >"$logfile" 2>&1 3<<<"$(_cbox_warden_py)" & )
   for ((_i = 0; _i < 50; _i++)); do
     [[ -f "$pidfile" ]] && break
     sleep 0.2
@@ -5159,7 +5361,7 @@ _cbox_warden_py() {
   _cbox_whatsapp_py
   _cbox_mail_py
   cat <<'PYEOF'
-import base64, configparser, datetime, hashlib, hmac, http.client, http.server, ipaddress, json, os, re, secrets, select, shlex, shutil, signal, socket, socketserver, ssl, struct, subprocess, sys, threading, time
+import base64, configparser, datetime, fcntl, hashlib, hmac, http.client, http.server, ipaddress, json, os, re, secrets, select, shlex, shutil, signal, socket, socketserver, ssl, struct, subprocess, sys, threading, time
 from fnmatch import fnmatchcase
 from urllib.parse import urlsplit, unquote, parse_qsl, quote, urlencode
 
@@ -6250,9 +6452,9 @@ def dvc_allowed(r, method, path, query):
 # newest text stops the one still speaking (across containers); DELETE stops it.
 
 SAY_BIN = os.environ.get("CBOX_SAY_CMD") or "/usr/bin/say"  # tests: a fake say
-# Voice input: while a reply is read, a new recording on cbox's PulseAudio
-# (/voice in a container) stops it. -s names the socket, so pactl never
-# starts a PulseAudio of its own.
+# Voice input on PulseAudio (CBOX_AUDIO=pulse): while a reply is read, a new
+# recording on cbox's PulseAudio stops it. -s names the socket, so pactl never
+# starts a PulseAudio of its own. Warden's own mic: see mic_busy.
 PACTL_BIN = os.environ.get("CBOX_PACTL_CMD") or shutil.which("pactl") or ""  # tests: a fake pactl
 SAY_SPEAK = ("closing", "first", "all")
 SAY_PROGRAM_RE = re.compile(r"^~?/[A-Za-z0-9_./-]+$")
@@ -6430,17 +6632,28 @@ class Speaker:
 
     @classmethod
     def _mic_watch(cls, proc):
-        """Waits for say to end; meanwhile, a recording that starts stops it."""
+        """Waits for say to end; meanwhile, voice input stops it: a container
+        recording through warden (the mic lock is held), or on PulseAudio
+        (CBOX_AUDIO=pulse) a recording that starts."""
         sock = os.environ.get("CBOX_PULSE_SOCKET", "")
-        if not (PACTL_BIN and sock and os.path.exists(sock)):
-            proc.wait()
-            return
+        if PACTL_BIN and sock and os.path.exists(sock):
+            threading.Thread(target=cls._pulse_watch, args=(proc, sock), daemon=True).start()
+        while proc.poll() is None:
+            if Broker.d and mic_busy(Broker.d):
+                with cls.lock:
+                    if cls.proc is proc:
+                        cls._stop()
+                break
+            time.sleep(0.2)
+        proc.wait()
+
+    @classmethod
+    def _pulse_watch(cls, proc, sock):
         try:
             watch = subprocess.Popen([PACTL_BIN, "-s", f"unix:{sock}", "subscribe"], stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                                      errors="replace", start_new_session=True)
         except OSError:
-            proc.wait()
             return
         threading.Thread(target=lambda: (proc.wait(), watch.terminate()), daemon=True).start()
         for line in watch.stdout:
@@ -7548,8 +7761,146 @@ def egress_serve(client, egress):
                 s.close()
 
 
-def tunnel_opener(d, box, pulse, egress=None):
+# --- mic: voice input -----------------------------------------------------------
+#
+#   claude ─▶ rec (cbox-rec) ─▶ /tmp/cbox-tunnel/mic.sock ─▶ tunnel ─▶ host: cbox-mic
+#
+# The container gets mic audio and nothing else: 16 kHz, mono, signed 16-bit
+# raw, while it records. The host runs its recorder with a fixed argv (no
+# shell, nothing from the container) for sessions granted voice input (cbox
+# writes the grant file at session start), one recording per Mac at a time.
+
+MIC_HELPER = os.environ.get("CBOX_MIC_CMD") or os.environ.get("CBOX_MIC_HELPER", "")  # tests: a fake recorder
+MIC_CHUNK = 3200  # 0.1 s of audio
+
+
+def mic_lock_path(d):
+    return os.path.join(d, "mic.lock")
+
+
+def mic_busy(d):
+    """True while a container records: a tunnel holds the lock. The probe holds
+    it for microseconds; mic_open retries around that."""
+    try:
+        fd = os.open(mic_lock_path(d), os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def mic_pump(proc, sock, lock, box):
+    """Copies the recorder's audio to the container until either side ends."""
+    sent = 0
+
+    def watch():
+        try:
+            while sock.recv(4096):
+                pass  # cbox-rec sends nothing; an end or an error closes the mic
+        except OSError:
+            pass
+        mic_stop(proc)
+
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        while True:
+            data = os.read(proc.stdout.fileno(), MIC_CHUNK)
+            if not data:
+                break
+            sock.sendall(data)
+            sent += len(data)
+    except OSError:
+        pass
+    finally:
+        mic_stop(proc)
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        sock.close()
+        os.close(lock)  # releases the mic for the next recording
+        failed = not sent and proc.returncode not in (0, -signal.SIGTERM)
+        say(f"mic: '{box}' recorded {sent / 32000:.1f} s" + (f" (recorder exit {proc.returncode})" if failed else ""))
+
+
+def mic_stop(proc):
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.wait()
+
+
+def mic_granted(prefix):
+    """True while a session with voice input runs: a grant file <prefix><pid>
+    whose cbox process is alive (_cbox_mic_grant)."""
+    if not prefix:
+        return False
+    folder, start = os.path.split(prefix)
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return False
+    for n in names:
+        pid = n[len(start):]
+        if n.startswith(start) and pid.isdigit():
+            try:
+                os.kill(int(pid), 0)
+                return True
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                return True
+    return False
+
+
+def mic_open(d, box, grant):
+    """The mic channel: a socket carrying the host recorder's audio, or None."""
+    if not mic_granted(grant):
+        return None
+    if not (MIC_HELPER and os.access(MIC_HELPER, os.X_OK)):
+        say("mic: the recorder (cbox-mic) is missing — run cbox doctor")
+        return None
+    lock = os.open(mic_lock_path(d), os.O_RDWR | os.O_CREAT, 0o600)
+    for _ in range(10):
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            time.sleep(0.02)  # mic_busy's probe, or another recording
+    else:
+        os.close(lock)
+        say(f"mic: refused for '{box}' — another container is recording")
+        return None
+    try:
+        proc = subprocess.Popen([MIC_HELPER], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                start_new_session=True)
+    except OSError as e:
+        os.close(lock)
+        say(f"mic: cannot run {MIC_HELPER}: {e}")
+        return None
+    ours, theirs = socket.socketpair()
+    threading.Thread(target=mic_pump, args=(proc, theirs, lock, box), daemon=True).start()
+    return ours
+
+
+def tunnel_opener(d, box, pulse, egress=None, mic=""):
     def opener(name):
+        if name == "mic":
+            return mic_open(d, box, mic)
         if name == "egress" and egress is not None:
             ours, theirs = socket.socketpair()
             threading.Thread(target=egress_serve, args=(theirs, egress), daemon=True).start()
@@ -7576,7 +7927,7 @@ def tunnel_opener(d, box, pulse, egress=None):
     return opener
 
 
-def cmd_tunnel(d, runtime, box, script, pidfile, pulse="", egress=""):
+def cmd_tunnel(d, runtime, box, script, pidfile, pulse="", egress="", mic=""):
     try:
         os.setsid()  # own process group, so stop can kill every child at once
     except OSError:
@@ -7596,7 +7947,7 @@ def cmd_tunnel(d, runtime, box, script, pidfile, pulse="", egress=""):
     with open(pidfile, "w") as f:
         f.write(me)
     say(f"tunnel for '{box}' started (pid {os.getpid()})")
-    specs = [f"ssh={TUNNEL_DIR}/ssh-agent.sock", f"pulse={TUNNEL_DIR}/pulse.sock"]
+    specs = [f"ssh={TUNNEL_DIR}/ssh-agent.sock", f"pulse={TUNNEL_DIR}/pulse.sock", f"mic={TUNNEL_DIR}/mic.sock"]
     rules = None
     if egress == "on":
         rules = Egress(box, os.environ.get("CBOX_EGRESS_ALLOW", ""), egress_allow_file(d, box),
@@ -7612,7 +7963,7 @@ def cmd_tunnel(d, runtime, box, script, pidfile, pulse="", egress=""):
             say(f"cannot run {runtime}: {e}")
             time.sleep(30)
             continue
-        mux = Mux(ex.stdout.fileno(), ex.stdin.fileno(), opener=tunnel_opener(d, box, pulse, rules))
+        mux = Mux(ex.stdout.fileno(), ex.stdin.fileno(), opener=tunnel_opener(d, box, pulse, rules, mic))
         mux.run()
         for f in (ex.stdin, ex.stdout):
             try:
@@ -8139,6 +8490,7 @@ _cbox_warden_env() {
     "CBOX_AGENT_HOMES=$(_cbox_agent_home_dirs)"
     "CBOX_VERBOSE=${CBOX_VERBOSE:-0}" "CBOX_MCP_CONFIG=$CBOX_MCP_CONFIG"
     "CBOX_PULSE_SOCKET=$(_cbox_audio_socket)" "CBOX_SESSION_ENV=$CBOX_SESSION_ENV"
+    "CBOX_MIC_HELPER=$(_cbox_mic_helper)"
     "CBOX_ACCOUNTS_DIR=$(_cbox_accounts_dir)"
     "CBOX_SHARED_CONFIG_PATHS=$(_cbox_shared_config_names | sed "s|^|${XDG_CONFIG_HOME:-$HOME/.config}/|")"
   )
@@ -11459,9 +11811,13 @@ _cbox_enter() {
   fi
 
   _cbox_busy_begin "preparing session..."
-  local _audio=0
+  local _audio=0 _mic=0
   if [[ -n "${CBOX_AUDIO:-}" ]] && [[ "$mode" != "safe" ]] && _cbox_agent_can "$agent_bin" voice; then
-    _cbox_audio_start && _audio=1
+    if [[ "$(_cbox_audio_mode)" == "pulse" ]]; then
+      _cbox_audio_start && _audio=1
+    else
+      _cbox_mic_start "$name" && _mic=1
+    fi
   fi
 
   # CBOX_CONTAINER tells tools such as flux they run in a claudebox container
@@ -11471,7 +11827,7 @@ _cbox_enter() {
   _exec_args+=(-e "CBOX_SESSION_TERM=$(_cbox_session_term)")
   # The agent's own start command (agents/<name>/agent.conf), e.g. Codex's
   # with its sandbox off: the container is the sandbox.
-  local _run="$command" _g _tunnel=$_audio _warden_mcp="" _warden_oc="" _warden_mail="" _warden_say=""
+  local _run="$command" _g _tunnel=$((_audio || _mic)) _warden_mcp="" _warden_oc="" _warden_mail="" _warden_say=""
   local _warden_claude="" _warden_base="" _claude_live=""
   [[ "$command" == "$agent_bin" ]] && _run=$(_cbox_agent_conf "$agent_bin" start || echo "$command")
   if (( _audio )); then
@@ -11632,6 +11988,7 @@ _cbox_enter() {
   fi
 
   local _last_session=1
+  rm -f "$(_cbox_mic_grant "$name")"
   _cbox_session_end "$name" && _last_session=0
 
   # Markers claim another session — verify with the container before keeping it alive.
@@ -11827,7 +12184,9 @@ _cbox_doctor_inline() {
     echo "ℹ no custom zshrc configured (CBOX_ZSHRC unset)"
   fi
 
-  if [[ -n "${CBOX_AUDIO:-}" ]]; then
+  if [[ "$(_cbox_audio_mode)" == "mic" ]]; then
+    _cbox_mic_doctor
+  elif [[ -n "${CBOX_AUDIO:-}" ]]; then
     command -v pulseaudio >/dev/null 2>&1 \
       && echo "✔ PulseAudio installed" \
       || echo "✘ PulseAudio not found (CBOX_AUDIO set) — install: brew install pulseaudio"

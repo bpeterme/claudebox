@@ -1,6 +1,6 @@
 # Plan: voice input without PulseAudio
 
-Status: planned 2026-12-11. User docs today: [Voice Mode](../voice-and-screenshots.md#voice-mode).
+Status: planned 2026-12-11; phase 1 (Mac) built 2026-12-11 on dev, not Mac-verified. User docs today: [Voice Mode](../voice-and-screenshots.md#voice-mode).
 
 ## Goals
 
@@ -67,6 +67,13 @@ Today warden watches PulseAudio with `pactl` for a new recording. After this pla
 1. **Mac** (about 1 day): `cbox-mic`, channel `mic`, `cbox-rec`, speech stop, doctor, formula. PulseAudio stays as a fallback with `CBOX_AUDIO=pulse` for one release. Dev branch test on the Mac: dictation, hold-to-talk and silence stop, mic permission prompt, speech stops when dictating.
 2. **Linux and WSL** (about half a day): `pw-record` / `parec` in warden. Tested on CI (fake recorder), the Ubuntu VM and WSL2.
 3. **Remove PulseAudio** (after 2027-01-31, like the other compat code): `pulse` channel, `CBOX_AUDIO=pulse`, PulseAudio start/stop, `default.pa` cleanup, `pactl`, SoX in the image. Docs: [Voice Mode](../voice-and-screenshots.md#voice-mode) loses its setup steps.
+
+## Phase 1 as built
+
+- **Grant:** one file per session, `$CBOX_DATA_DIR/.tunnel-<name>.mic-<cbox pid>`; the tunnel serves `mic` while one of them belongs to a live cbox process, so a crashed session grants nothing.
+- **One recording per Mac:** the tunnel holds a lock (`<warden dir>/mic.lock`) while it records. warden's speech checks that lock every 0.2 s while it reads: a held lock stops the reading, also one that was held before the reading started (it would end up in the recording).
+- **`rec` stays in the container** (`~/.local/bin/rec` → `cbox-rec`) after the session. A session on PulseAudio (`PULSE_SERVER` set) runs SoX's `/usr/bin/rec` through it; one without a grant gets no audio and a line in `/tmp/cbox-rec.log` (Claude Code ignores `rec`'s stderr).
+- **Clones:** without Homebrew's `libexec/cbox-mic`, cbox builds it once into `$CBOX_DATA_DIR` with `swiftc`. CI builds it on the macOS runner.
 
 ## Tests
 

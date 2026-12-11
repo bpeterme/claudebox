@@ -66,7 +66,7 @@ Capabilities are what cbox asks instead of the agent's name:
 |---|---|
 | `mcp` | uses the host's MCP servers (relay, warden) |
 | `mail` | reports through warden mail |
-| `voice` | voice mode (PulseAudio through the tunnel) |
+| `voice` | voice input (the Mac's microphone through the tunnel) |
 | `account` | saved accounts (`cbox account`, `--account`) |
 | `helper` | works inside other agents' sessions (Codex for Claude): its `egress` hosts count in every session of a container whose image has it |
 

@@ -1475,6 +1475,97 @@ auth = sigv4"
   [[ "$output" == *"Stopping PulseAudio"* ]]
 }
 
+# --- mic: voice input through warden ---
+
+@test "_cbox_audio_mode: CBOX_AUDIO=pulse keeps PulseAudio, any other value records through warden" {
+  CBOX_AUDIO="" run _cbox_audio_mode;      [ "$output" = "" ]
+  CBOX_AUDIO=1 run _cbox_audio_mode;       [ "$output" = mic ]
+  CBOX_AUDIO=pulse run _cbox_audio_mode;   [ "$output" = pulse ]
+}
+
+@test "_cbox_mic_start: Mac-only for now, one line elsewhere; a missing recorder says how to fix it" {
+  _CBOX_RUNTIME=docker run _cbox_mic_start box
+  [ "$status" -eq 1 ]
+  [ "$output" = "ℹ  Voice input is Mac-only for now (CBOX_AUDIO)" ]
+  _CBOX_SELF_DIR="$BATS_TMPDIR/nowhere" CBOX_MIC_CMD="" _CBOX_RUNTIME=apple run _cbox_mic_start box
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cbox-mic) is missing — reinstall: brew reinstall claudebox"* ]]
+  [ ! -e "$(_cbox_mic_grant box)" ]
+}
+
+@test "_cbox_mic_start: installs cbox-rec as rec in the container and writes this session's grant" {
+  printf '#!/bin/sh\n' > "$BATS_TMPDIR/fake-mic"; chmod +x "$BATS_TMPDIR/fake-mic"
+  # Fake runtime: `exec -i box sh -c SCRIPT sh PATH` runs SCRIPT here, in a fake home.
+  _CBOX_CMD="$BATS_TMPDIR/rt"
+  printf '#!/bin/sh\nshift 3\nexec "$@"\n' > "$_CBOX_CMD"; chmod +x "$_CBOX_CMD"
+  _CBOX_MCP_RELAY="$BATS_TMPDIR/rec-home/bin/cbox-mcp-relay"
+  CBOX_MIC_CMD="$BATS_TMPDIR/fake-mic" _CBOX_RUNTIME=apple run _cbox_mic_start box
+  [ "$status" -eq 0 ]
+  [ -x "$BATS_TMPDIR/rec-home/bin/cbox-rec" ]
+  [ "$(readlink "$BATS_TMPDIR/rec-home/bin/rec")" = cbox-rec ]
+  [ -e "$(_cbox_mic_grant box)" ]
+  rm -f "$(_cbox_mic_grant box)"
+}
+
+# cbox-rec against a fake mic socket that sends the file $1, then closes.
+_rec_run() {
+  local T="$BATS_TMPDIR/rec"
+  mkdir -p "$T"
+  _CBOX_TUNNEL_DIR="$T" _cbox_rec_py > "$T/cbox-rec"
+  chmod +x "$T/cbox-rec"
+  rm -f "$T/mic.sock"
+  python3 -c '
+import socket, sys
+srv = socket.socket(socket.AF_UNIX); srv.bind(sys.argv[1]); srv.listen(1)
+c, _ = srv.accept(); c.sendall(open(sys.argv[2], "rb").read()); c.close()' "$T/mic.sock" "$1" &
+  for _ in $(seq 50); do [ -S "$T/mic.sock" ] && break; sleep 0.05; done
+  shift
+  env -u PULSE_SERVER "$T/cbox-rec" "$@" > "$T/out" 2> "$T/err"
+}
+
+# 16 kHz 16-bit audio: $2 seconds of level $1 (0..32767), appended to $3.
+_rec_audio() {
+  python3 -c '
+import array, sys
+level, secs = int(sys.argv[1]), float(sys.argv[2])
+n = int(16000 * secs)
+open(sys.argv[3], "ab").write(array.array("h", [level if i % 2 else -level for i in range(n)]).tobytes())' "$@"
+}
+
+_REC_ARGS=(-q --buffer 1024 -t raw -r 16000 -e signed -b 16 -c 1 -)
+
+@test "cbox-rec: refuses arguments Claude Code does not pass today, with one line" {
+  T="$BATS_TMPDIR/rec"; mkdir -p "$T"
+  _CBOX_TUNNEL_DIR="$T" _cbox_rec_py > "$T/cbox-rec"; chmod +x "$T/cbox-rec"
+  run env -u PULSE_SERVER "$T/cbox-rec" -q -r 44100 -
+  [ "$status" -eq 2 ]
+  [[ "$output" == "Voice input: Claude Code records differently since its last update; update claudebox."* ]]
+}
+
+@test "cbox-rec: without silence, passes the Mac's audio through as it comes" {
+  T="$BATS_TMPDIR/rec"; mkdir -p "$T"; rm -f "$T/in"
+  _rec_audio 500 0.3 "$T/in"
+  _rec_run "$T/in" "${_REC_ARGS[@]}"
+  cmp "$T/in" "$T/out"
+}
+
+@test "cbox-rec: with silence, starts at 0.1 s above 3% and stops after 2.0 s below" {
+  T="$BATS_TMPDIR/rec"; mkdir -p "$T"; rm -f "$T/in"
+  _rec_audio 100 0.5 "$T/in"      # quiet: dropped
+  _rec_audio 5000 0.5 "$T/in"     # speech: kept
+  _rec_audio 100 2.5 "$T/in"      # quiet: ends after 2.0 s
+  _rec_audio 5000 0.5 "$T/in"     # after the end: never sent
+  _rec_run "$T/in" "${_REC_ARGS[@]}" silence 1 0.1 3% 1 2.0 3%
+  [ "$(wc -c < "$T/out" | tr -d ' ')" -eq $(( (8000 + 32000) * 2 )) ]
+}
+
+@test "cbox-rec: no audio from the Mac (no grant, no permission) says what to check" {
+  T="$BATS_TMPDIR/rec"; mkdir -p "$T"; : > "$T/empty"
+  run _rec_run "$T/empty" "${_REC_ARGS[@]}"
+  [ "$status" -eq 1 ]
+  grep -q "It needs CBOX_AUDIO=1 in cbox.env" "$T/err"
+}
+
 @test "_cbox_audio_stop: never stops a PulseAudio cbox did not start" {
   local dir; dir=$(_cbox_audio_socket); rm -f "${dir%/*}/started-by-cbox"
   pulseaudio() { echo "killed"; }
@@ -4035,6 +4126,45 @@ except OSError as e:
   [ "$echo_out" = "echo 6 of 6
 ssh keys 1 True" ] || { cat "$TT/tunnel.log"; false; }
   [ "$nogrant" = "closed" ]
+}
+
+@test "tunnel: the mic channel streams the host recorder to granted sessions only, one at a time" {
+  T="$BATS_TMPDIR/mic"; rm -rf "$T"; mkdir -p "$T/warden"
+  printf '#!/bin/sh\necho $$ >> "%s/rec.pids"\nexec yes abcd\n' "$T" > "$T/rec"; chmod +x "$T/rec"
+  run env CBOX_MIC_CMD="$T/rec" timeout 30 python3 -c '
+import os, subprocess, sys, time
+exec(open(sys.argv[1]).read())
+d, prefix = sys.argv[2], sys.argv[3]
+op = tunnel_opener(d, "wbox", "", None, prefix)
+print("no grant:", op("mic") is None)
+gone = subprocess.Popen(["true"]); gone.wait()
+open(prefix + str(gone.pid), "w").close()
+print("dead session:", op("mic") is None)
+open(prefix + str(os.getpid()), "w").close()
+s = op("mic")
+got = b""
+while len(got) < 1000:
+    got += s.recv(4096)
+print("audio:", got[:10])
+print("busy:", mic_busy(d))
+print("second:", op("mic") is None)
+s.close()
+for _ in range(50):
+    if not mic_busy(d): break
+    time.sleep(0.1)
+print("free:", not mic_busy(d))
+' "$(_warden_lib)" "$T/warden" "$T/grant-"
+  pid=$(head -n 1 "$T/rec.pids")
+  running=no; kill -0 "$pid" 2>/dev/null && running=yes
+  [ "$(wc -l < "$T/rec.pids" | tr -d ' ')" = 1 ] || { echo "$output"; false; }
+  out=$(printf '%s\n' "$output" | grep -v '^20')   # warden's own log lines
+  [ "$out" = "no grant: True
+dead session: True
+audio: b'abcd\nabcd\n'
+busy: True
+second: True
+free: True" ] || { echo "$output"; false; }
+  [ "$running" = no ]
 }
 
 @test "tunnel: a full outgoing pipe never stops the mux from reading frames" {
@@ -9464,6 +9594,28 @@ SH
   _say_teardown
   [ "$stopped" = yes ]
   [ "$argv" = $'-s\nunix:'"$sock"$'\nsubscribe' ]
+}
+
+@test "warden say: voice input through warden (the mic lock is held) stops the reply being read" {
+  _say_setup
+  url=$(_warden_url)
+  curl -s -X POST --data-binary 'A long reply.' "$url/say"
+  _said 1
+  first=$(basename "$(ls "$WT"/said/*.argv)" .argv)
+  sleep 0.5
+  kill -0 "$first"                          # still speaking: nobody records
+  # A recording: something holds the lock, as the tunnel's mic_open does.
+  python3 -c '
+import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+time.sleep(3)' "$CBOX_WARDEN_DIR/mic.lock" &
+  holder=$!
+  for i in $(seq 1 30); do kill -0 "$first" 2>/dev/null || break; sleep 0.1; done
+  stopped=no; kill -0 "$first" 2>/dev/null || stopped=yes
+  kill "$holder" 2>/dev/null || true
+  _say_teardown
+  [ "$stopped" = yes ]
 }
 
 # A fake `when` program: answers with the exit code in $WT/focus-<surface>

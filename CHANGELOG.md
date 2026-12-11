@@ -4,6 +4,10 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-11
 
+- **Voice input without PulseAudio:** with `CBOX_AUDIO=1`, `/voice` now records with your Mac's own microphone support. Nothing to install: run `cbox doctor` once and allow the microphone for your terminal app. PulseAudio is no longer needed (`brew uninstall pulseaudio`); `CBOX_AUDIO=pulse` keeps the old way until 2027-01-31. See "Voice Mode" in the voice docs.
+
+## 2026-12-11
+
 - **Switch the Claude account without leaving the session:** type `/cbox:account personal`, confirm on your Mac, and the next reply already runs on that account. `/cbox:account` alone shows which one the session uses. The token now stays on your Mac: Claude's calls go through warden, which adds it. If that connection fails, cbox falls back to the direct one and your Mac tells you. See "Switching during a session" in the accounts docs.
 
 ## 2026-12-10

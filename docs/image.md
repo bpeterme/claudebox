@@ -7,7 +7,7 @@ The image is based on Ubuntu 26.04 and includes:
 - Git, git-crypt, openssh-client
 - ripgrep, fd-find, jq, eza
 - zsh with autosuggestions and syntax highlighting
-- SoX + PulseAudio client (for voice mode)
+- SoX + PulseAudio client (for voice input with `CBOX_AUDIO=pulse`, until 2027-01-31)
 - A place for Playwright's browsers, `/opt/ms-playwright`, bind-mounted from
   `$CBOX_DATA_DIR/ms-playwright` on the host: Chromium is downloaded once per machine rather
   than once per container, and survives `cbox reset`, `cbox prune` and image rebuilds.

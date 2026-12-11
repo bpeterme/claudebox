@@ -1983,6 +1983,18 @@ _cw_detached() {
   [ "$output" = "token=tok-a args=-p a b" ]
 }
 
+@test "_cbox_claude_wrapper: on warden's route, the parent's address comes with its dummy token" {
+  _claude_wrapper_setup
+  printf '#!/bin/sh\necho "token=${CLAUDE_CODE_OAUTH_TOKEN:-none} base=${ANTHROPIC_BASE_URL:-none}"\n' > "$R/claude"
+  run env CLAUDE_CODE_OAUTH_TOKEN=warden ANTHROPIC_BASE_URL=http://h/w/t/claude/k PATH="$W:$R:/usr/bin:/bin" \
+    sh -c 'env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_BASE_URL claude; true'
+  [ "$output" = "token=warden base=http://h/w/t/claude/k" ]
+  # An address of its own stays.
+  run env CLAUDE_CODE_OAUTH_TOKEN=warden ANTHROPIC_BASE_URL=http://h/w/t/claude/k PATH="$W:$R:/usr/bin:/bin" \
+    sh -c 'env -u CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_BASE_URL=http://other claude; true'
+  [ "$output" = "token=warden base=http://other" ]
+}
+
 @test "_cbox_claude_wrapper: a token of its own wins; none above leaves none" {
   _claude_wrapper_setup
   run env CLAUDE_CODE_OAUTH_TOKEN=tok-a PATH="$W:$R:/usr/bin:/bin" \
@@ -9754,10 +9766,266 @@ print([c["command"].split("/")[-1] for ev in ("SessionStart", "Stop", "UserPromp
 @test "Claude start: the plugin with /cbox:quiet, mute and unmute is written before claude starts" {
   run _claude_start_run normal "" "" say
   P="$BATS_TMPDIR/plugin"; rm -rf "$P"
-  zsh -c "$(_CBOX_PLUGIN=$P _cbox_plugin_run)"
+  zsh -c "$(_CBOX_PLUGIN=$P _cbox_plugin_run on "")"
   [ "$(cat "$P/.claude-plugin/plugin.json")" = '{"name":"cbox","description":"cbox session commands"}' ]
   grep -qx 'description: Stop reading the current reply aloud (cbox)' "$P/commands/quiet.md"
   grep -qx 'description: Stop reading aloud for the rest of this session (cbox)' "$P/commands/mute.md"
   grep -qx 'description: Read replies aloud again in this session (cbox)' "$P/commands/unmute.md"
-  [[ "${lines[0]}" == "$(_cbox_plugin_run); "* ]]
+  [[ "${lines[0]}" == "$(_cbox_plugin_run say ""); "* ]]
+  [ ! -e "$P/commands/account.md" ]
+}
+
+# ---------------------------------------------------------------------------
+# /account: Claude's calls through warden on a cbox account
+# ---------------------------------------------------------------------------
+
+# Warden with two saved accounts and Anthropic played by the test upstream.
+_live_setup() {
+  _warden_setup
+  local a
+  for a in work personal; do
+    mkdir -p "$CBOX_DATA_DIR/accounts/$a"
+    echo "sk-ant-test-REDACTED-$a" > "$CBOX_DATA_DIR/accounts/$a/token"
+  done
+  export CBOX_ACCOUNT_UPSTREAM="http://127.0.0.1:$UP_PORT"
+  # The broker runs the dialog: its answer comes from a file the test writes.
+  printf '#!/bin/sh\ncat "%s/answer"; printf "%%s|" "$@" >> "%s/asked"\n' "$WT" "$WT" > "$WT/dialog"
+  echo Cancel > "$WT/answer"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$2" >> "%s/notified"\n' "$WT" > "$WT/notify"
+  chmod +x "$WT/dialog" "$WT/notify"
+  export CBOX_ACCOUNT_DIALOG="$WT/dialog" CBOX_ACCOUNT_NOTIFY="$WT/notify"
+}
+
+_live_teardown() {
+  unset CBOX_ACCOUNT_UPSTREAM CBOX_ACCOUNT_DIALOG CBOX_ACCOUNT_NOTIFY
+  rm -rf "$CBOX_DATA_DIR/accounts"
+  _warden_teardown
+}
+
+# The route of a new Claude session on account $1 in container wbox.
+_live_route() {
+  _cbox_warden_start wbox "$1" </dev/null 2>"$WT/stderr" | sed -n 's/^WARDEN_CLAUDE=//p'
+}
+
+@test "warden claude: calls carry the session's account token instead of the container's dummy" {
+  _live_setup
+  route=$(_live_route work)
+  [[ "$route" == http://127.0.0.1:*/w/*/claude/* ]]
+  run curl -s -X POST -H 'Authorization: Bearer warden' -H 'x-api-key: nope' \
+    -H 'anthropic-beta: oauth-2025-04-20' --data-binary '{"m":1}' "$route/v1/messages?beta=true"
+  log=$(cat "$CBOX_WARDEN_DIR/broker.log")
+  _live_teardown
+  python3 -c 'import json, sys
+d = json.loads(sys.argv[1]); h = d["headers"]
+assert d["path"] == "/v1/messages?beta=true", d["path"]
+assert h["authorization"] == "Bearer sk-ant-test-REDACTED-work", h
+assert "x-api-key" not in h and h["anthropic-beta"] == "oauth-2025-04-20"
+assert d["body"] == "{\"m\":1}"' "$output"
+  [[ "$log" == *"wbox POST claude:work/v1/messages"*"-> 200"* ]]
+  [[ "$log" != *REDACTED* ]]
+}
+
+@test "warden claude: works without a resources file; unknown keys and other names are refused" {
+  _live_setup
+  rm -f "$CBOX_WARDEN_DIR/resources"
+  route=$(_live_route work)
+  code() { curl -s -o /dev/null -w '%{http_code} ' "$@"; }
+  got=$(code "$route/v1/models")
+  got+=$(code "${route%/*}/AAAAAAAAAAAAAAAAAAAAAAAA/v1/models")
+  got+=$(code --path-as-is "$route/./v1/models")
+  # No account (a shell, another agent): no route.
+  none=$(_cbox_warden_start wbox "" </dev/null 2>/dev/null | grep -c WARDEN_CLAUDE || true)
+  _live_teardown
+  [ "$got" = "200 403 403 " ]
+  [ "$none" = 0 ]
+}
+
+@test "warden claude: /account shows the account and switches after the host's confirmation" {
+  _live_setup
+  route=$(_live_route work)
+  code() { curl -s -o "$WT/body" -w '%{http_code} ' "$@"; }
+  shown=$(curl -s "$route/.cbox/account")
+  got=$(code -X POST --data-binary '{"account":"personal"}' "$route/.cbox/account")
+  got+=$(code -X POST --data-binary '{"account":"ghost"}' "$route/.cbox/account")
+  ghost=$(cat "$WT/body")
+  got+=$(code -X POST --data-binary '{"account":"work"}' "$route/.cbox/account")
+  echo Switch > "$WT/answer"
+  got+=$(code -X POST --data-binary '{"account":"personal"}' "$route/.cbox/account")
+  switched=$(cat "$WT/body")
+  auth=$(curl -s "$route/v1/models" | python3 -c 'import json, sys; print(json.load(sys.stdin)["headers"]["authorization"])')
+  # Another session of the container keeps its own account.
+  other=$(_live_route work)
+  auth2=$(curl -s "$other/v1/models" | python3 -c 'import json, sys; print(json.load(sys.stdin)["headers"]["authorization"])')
+  asked=$(cat "$WT/asked")
+  _live_teardown
+  [ "$shown" = '{"account": "work", "accounts": ["personal", "work"]}' ]
+  [ "$got" = "403 404 200 200 " ]
+  [[ "$ghost" == *"no saved account 'ghost'; saved: personal, work"* ]]
+  [ "$switched" = '{"account": "personal", "changed": true}' ]
+  [ "$auth" = "Bearer sk-ant-test-REDACTED-personal" ]
+  [ "$auth2" = "Bearer sk-ant-test-REDACTED-work" ]
+  [ "$asked" = "proj|work|personal|proj|work|personal|" ]
+}
+
+@test "warden claude: without a dialog on the host, a switch is refused" {
+  [[ "$(uname)" != Darwin ]] || skip "macOS always has the dialog"
+  _live_setup
+  unset CBOX_ACCOUNT_DIALOG
+  route=$(_live_route work)
+  run curl -s -w ' %{http_code}' -X POST --data-binary '{"account":"personal"}' "$route/.cbox/account"
+  _live_teardown
+  [[ "$output" == *"this host has no dialog for it"*" 501" ]]
+}
+
+@test "warden claude: a lost upstream says so once, and the container's next start connects directly" {
+  _live_setup
+  export CBOX_ACCOUNT_UPSTREAM="http://127.0.0.1:1"
+  route=$(_live_route work)
+  key=${route##*/}
+  run curl -s -D - -o /dev/null "$route/v1/models"
+  curl -s -o /dev/null "$route/v1/models"
+  lost=$(ls "$CBOX_WARDEN_DIR/sessions/wbox.claude")
+  notified=$(cat "$WT/notified")
+  direct=no; [ -e "$CBOX_WARDEN_DIR/claude-direct/wbox" ] && direct=yes
+  _live_teardown
+  [[ "$output" == *"502"* ]]
+  [[ "$output" == *"X-Warden-Error: 1"* ]]
+  [ "$lost" = "$key"$'\n'"$key.lost" ]
+  [ "$notified" = "Claude in proj cannot reach Anthropic through warden. Quit, then run cbox resume: the next start connects directly." ]
+  [ "$direct" = yes ]
+}
+
+@test "warden claude: the start check passes on Anthropic's answer and fails on warden's error" {
+  _live_setup
+  route=$(_live_route work)
+  _cbox_account_live_check "$route"
+  body=$(grep -c "claude:work/v1/messages -> 200" "$CBOX_WARDEN_DIR/broker.log")
+  export CBOX_ACCOUNT_UPSTREAM="http://127.0.0.1:1"
+  _cbox_warden_broker_stop
+  route=$(_live_route work)
+  ok=yes; _cbox_account_live_check "$route" || ok=no
+  _live_teardown
+  [ "$body" = 1 ]
+  [ "$ok" = no ]
+  ! _cbox_account_live_check "http://127.0.0.1:1/w/x/claude/y"
+}
+
+@test "warden claude: the last session's end forgets the container's keys; a resource may not be named claude" {
+  _live_setup
+  _live_route work >/dev/null
+  [ -d "$CBOX_WARDEN_DIR/sessions/wbox.claude" ]
+  _cbox_warden_end wbox
+  [ ! -d "$CBOX_WARDEN_DIR/sessions/wbox.claude" ]
+  printf '[claude]\nupstream = https://example.com\nauth = bearer\nsecret = x\n' >> "$CBOX_WARDEN_DIR/resources"
+  _warden_env >/dev/null
+  _live_teardown
+  grep -q "warden resource 'claude': the name claude is cbox's own" "$WT/stderr"
+}
+
+@test "account live: a Claude session on an account goes through warden; a marked container connects directly once" {
+  CBOX_WARDEN_DIR="$BATS_TMPDIR/wd-live"; rm -rf "$CBOX_WARDEN_DIR"
+  _CBOX_ACCOUNT_ALIAS=work
+  _cbox_account_live_prepare box claude claude
+  [ "$_claude_live" = work ] && [ -z "$_CBOX_ACCOUNT_DIRECT" ]
+  _cbox_account_live_prepare box claude zsh
+  [ -z "$_claude_live" ]
+  _cbox_account_live_prepare box codex codex
+  [ -z "$_claude_live" ]
+  mkdir -p "$CBOX_WARDEN_DIR/claude-direct"; : > "$CBOX_WARDEN_DIR/claude-direct/box"
+  _cbox_account_live_prepare box claude claude
+  [ -z "$_claude_live" ] && [ "$_CBOX_ACCOUNT_DIRECT" = last ]
+  [ ! -e "$CBOX_WARDEN_DIR/claude-direct/box" ]
+  _cbox_account_live_prepare box claude claude
+  [ "$_claude_live" = work ]
+  _CBOX_ACCOUNT_ALIAS=""
+  _cbox_account_live_prepare box claude claude
+  [ -z "$_claude_live" ]
+}
+
+@test "account live: the start hook passes the route and a dummy token, or the token and why not" {
+  CBOX_WARDEN_DIR="$BATS_TMPDIR/wd-live"; rm -rf "$CBOX_WARDEN_DIR"
+  mkdir -p "$CBOX_WARDEN_DIR/sessions/box.claude"
+  : > "$CBOX_WARDEN_DIR/sessions/box.claude/KEYKEYKEYKEYKEYKEY"
+  _CBOX_ACCOUNT_ALIAS=work _CBOX_ACCOUNT_DIRECT=""
+  _warden_claude="http://h/w/t/claude/KEYKEYKEYKEYKEYKEY" _warden_base="" _exec_args=()
+  _cbox_account_live_check() { return 0; }
+  _CBOX_ACCOUNT_TOKEN=sk-real
+  _cbox_account_live_start box
+  [ "$_CBOX_ACCOUNT_TOKEN" = warden ] && [ "$_CBOX_ACCOUNT_KEY" = KEYKEYKEYKEYKEYKEY ]
+  [ "${_exec_args[*]}" = "-e ANTHROPIC_BASE_URL=$_warden_claude" ]
+  _cbox_account_live_check() { return 1; }
+  _CBOX_ACCOUNT_TOKEN=sk-real _CBOX_ACCOUNT_KEY="" _exec_args=()
+  _cbox_account_live_start box
+  [ "$_CBOX_ACCOUNT_TOKEN" = sk-real ] && [ "$_CBOX_ACCOUNT_DIRECT" = check ]
+  [ "${_exec_args[*]}" = "-e CBOX_ACCOUNT_DIRECT=check" ]
+  [ ! -e "$CBOX_WARDEN_DIR/sessions/box.claude/KEYKEYKEYKEYKEYKEY" ]
+  run _cbox_account_live_end box
+  [ "$output" = "ℹ  /account could not switch in this session: Claude could not reach Anthropic through warden at the start." ]
+  # A resource that sets ANTHROPIC_BASE_URL keeps Claude Code on its API.
+  _CBOX_ACCOUNT_DIRECT="" _warden_base=1 _exec_args=()
+  _cbox_account_live_start box
+  [ "$_CBOX_ACCOUNT_DIRECT" = base ]
+}
+
+@test "account live: the session end reports a lost route and forgets the key" {
+  CBOX_WARDEN_DIR="$BATS_TMPDIR/wd-live"; rm -rf "$CBOX_WARDEN_DIR"
+  mkdir -p "$CBOX_WARDEN_DIR/sessions/box.claude"
+  : > "$CBOX_WARDEN_DIR/sessions/box.claude/K1"; : > "$CBOX_WARDEN_DIR/sessions/box.claude/K1.lost"
+  _CBOX_ACCOUNT_DIRECT="" _CBOX_ACCOUNT_KEY=K1
+  run _cbox_account_live_end box
+  [[ "$output" == "⚠  Claude lost its connection through warden in this session. The next start connects directly"* ]]
+  [ -z "$(ls "$CBOX_WARDEN_DIR/sessions/box.claude")" ]
+  run _cbox_account_live_end box
+  [ -z "$output" ]
+}
+
+@test "Claude start: on a cbox account, /account's hook and command are added; safe sessions never get them" {
+  _CBOX_ACCOUNT_ALIAS=work
+  run _claude_start_run normal "" ""
+  [[ "${lines[0]}" == *"; claude --settings $_CBOX_HOOKS --plugin-dir $_CBOX_PLUGIN" ]]
+  run python3 -c 'import json, sys
+h = json.loads(sys.argv[1])["hooks"]
+print(sorted(h), [(c["command"].split("/")[-1], c["timeout"]) for c in h["UserPromptSubmit"][0]["hooks"]])' "${lines[1]}"
+  [ "$output" = "['UserPromptSubmit'] [('cbox-account', 120)]" ]
+  run _claude_start_run safe "" ""
+  [[ "$output" != *cbox-account* && "$output" != *--plugin-dir* ]]
+  P="$BATS_TMPDIR/plugin"; rm -rf "$P"
+  zsh -c "$(_CBOX_PLUGIN=$P _cbox_plugin_run "" on)"
+  grep -qx 'description: Show the Claude account, or switch to another (cbox)' "$P/commands/account.md"
+  grep -qx 'argument-hint: \[name\]' "$P/commands/account.md"
+  [ ! -e "$P/commands/quiet.md" ]
+  _CBOX_ACCOUNT_ALIAS=""
+}
+
+# cbox-account with a hook payload: $1 prompt; env as the session has it.
+_acct_hook() {
+  _cbox_account_hook_py > "$BATS_TMPDIR/cbox-account"
+  printf '{"prompt": "%s", "session_id": "s-1"}' "$1" | python3 "$BATS_TMPDIR/cbox-account"
+}
+
+@test "cbox-account: /account shows and switches through warden; other prompts pass" {
+  _live_setup
+  route=$(_live_route work)
+  run env ANTHROPIC_BASE_URL="$route" bash -c "$(declare -f _acct_hook _cbox_account_hook_py); _acct_hook 'hello /account'"
+  [ -z "$output" ]
+  run env ANTHROPIC_BASE_URL="$route" bash -c "$(declare -f _acct_hook _cbox_account_hook_py); _acct_hook '/account'"
+  shown="$output"
+  echo Switch > "$WT/answer"
+  run env ANTHROPIC_BASE_URL="$route" HOME="$WT" bash -c "$(declare -f _acct_hook _cbox_account_hook_py); _acct_hook '/cbox:account personal'"
+  switched="$output"
+  echo Cancel > "$WT/answer"
+  run env ANTHROPIC_BASE_URL="$route" bash -c "$(declare -f _acct_hook _cbox_account_hook_py); _acct_hook '/account work'"
+  refused="$output"
+  statusline=$(cat "$WT/.cache/cbox/account.s-1")
+  _live_teardown
+  [ "$shown" = '{"decision": "block", "reason": "Claude account: work. Switch: /account <name> (personal)."}' ]
+  [ "$switched" = '{"decision": "block", "reason": "Switched to personal: Claude'"'"'s next call uses it."}' ]
+  [ "$refused" = '{"decision": "block", "reason": "Not switched: not confirmed on the host"}' ]
+  [ "$statusline" = personal ]
+}
+
+@test "cbox-account: a session that connects directly says why and how to switch" {
+  run env -u ANTHROPIC_BASE_URL CBOX_ACCOUNT=work CBOX_ACCOUNT_DIRECT=check \
+    bash -c "$(declare -f _acct_hook _cbox_account_hook_py); _acct_hook '/account personal'"
+  [[ "$output" == '{"decision": "block", "reason": "Claude account: work. Switching needs a restart in this session. Claude could not reach Anthropic through warden at the start, so this session connects directly. To switch: quit, then run cbox --account <name> and cbox resume."}' ]]
 }

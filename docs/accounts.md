@@ -12,7 +12,7 @@ cbox account use personal    # the default for projects without a pin
 cbox account                 # list; * = default
 ```
 
-- A Claude session switches with `/account <name>` while it runs (see [Switching during a session](#switching-during-a-session)). `cbox account use` applies from the next session start; no container is recreated.
+- A Claude session switches with `/cbox:account <name>` while it runs (see [Switching during a session](#switching-during-a-session)). `cbox account use` applies from the next session start; no container is recreated.
 - The session also gets the account's name as `CBOX_ACCOUNT` (never the token), e.g. for your statusline script: `[ -n "$CBOX_ACCOUNT" ] && printf ' | %s' "$CBOX_ACCOUNT"`. After `/account`, the new name is in `~/.cache/cbox/account.<session id>` (the statusline gets the session id as `session_id`).
 - `cbox --account <name>` uses another saved account for this start only, e.g. when the pinned one's usage is spent. The pin and the default stay; the next plain `cbox` is back on them. Tab offers the other saved accounts.
 - A `claude -p` that the agent starts (e.g. from its Bash tool) uses the same account as the session. Claude Code keeps the token out of its tools' shells, so cbox's `claude` command in the container takes it from the session.
@@ -26,16 +26,16 @@ cbox account                 # list; * = default
 ## Switching during a session
 
 ```text
-/account              which account this session uses, and the others
-/account personal     switch to personal: the next reply already uses it
+/cbox:account              which account this session uses, and the others
+/cbox:account personal     switch to personal: the next reply already uses it
 ```
 
 - Your Mac asks first ("cbox: switch the Claude account?"), because code in the container could ask for a switch too. Only that session switches; other sessions keep their account, and the pin stays.
 - It works because Claude Code's calls go through warden, cbox's broker on your Mac: the session holds a placeholder, and warden adds the token of the session's account to each call. You need no warden resources for this.
 - The first reply after a switch takes a little longer: the new account starts without Claude's cache of the conversation.
-- Each start checks that a call gets through warden to Anthropic. If it does not (a network problem on the Mac), that session connects directly, as before, and `/account` says how to switch instead: quit, `cbox --account <name>`, then `cbox resume`.
+- Each start checks that a call gets through warden to Anthropic. If it does not (a network problem on the Mac), that session connects directly, as before, and `/cbox:account` says how to switch instead: quit, `cbox --account <name>`, then `cbox resume`.
 - If warden loses the connection during a session, your Mac shows a notification. Quit and run `cbox resume`: that start connects directly, and the start after it tries warden again.
-- Not in safe mode, and not for `cbox shell`: those always connect directly. Linux hosts without a dialog cannot confirm a switch, so `/account` there only shows the account.
+- Not in safe mode, and not for `cbox shell`: those always connect directly. Linux hosts without a dialog cannot confirm a switch, so `/cbox:account` there only shows the account.
 
 ## One account per project
 

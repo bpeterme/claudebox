@@ -133,7 +133,7 @@ account — several Claude subscriptions
   cbox account use <name>             make <name> the default for all projects
   cbox account remove <name>          delete a saved account
   cbox --account <name>               use <name> for one start
-  /account [<name>]                   in a Claude session: show the account, or switch now
+  /cbox:account [<name>]              in a Claude session: show the account, or switch now
 
 Docs: https://github.com/bpeterme/claudebox/blob/main/docs/accounts.md
 EOF
@@ -8801,7 +8801,7 @@ _cbox_agent_claude_start() {
       echo "⚠  Could not install cbox-say in '$name' — replies are not read aloud this session"
     fi
     if [[ -n "$_account" ]] && ! _cbox_account_hook_py | _cbox_put "$name" "${_CBOX_MCP_RELAY%/*}/cbox-account"; then
-      echo "⚠  Could not install cbox-account in '$name' — /account is off this session"
+      echo "⚠  Could not install cbox-account in '$name' — /cbox:account is off this session"
     fi
   fi
   # A worktree of its own (_cbox_worktree_ask) starts from what the project
@@ -9540,13 +9540,13 @@ _cbox_account_live_start() {
 _cbox_account_live_end() {
   local name="$1" f
   if [[ "${_CBOX_ACCOUNT_DIRECT:-}" == "check" ]]; then
-    echo "ℹ  /account could not switch in this session: Claude could not reach Anthropic through warden at the start."
+    echo "ℹ  /cbox:account could not switch in this session: Claude could not reach Anthropic through warden at the start."
   fi
   [[ -n "${_CBOX_ACCOUNT_KEY:-}" ]] || return 0
   f="$CBOX_WARDEN_DIR/sessions/$name.claude/$_CBOX_ACCOUNT_KEY"
   if [[ -e "$f.lost" ]]; then
     echo "⚠  Claude lost its connection through warden in this session. The next start connects directly"
-    echo "   (/account then needs a restart: cbox --account <name>); the start after that tries warden again."
+    echo "   (/cbox:account then needs a restart: cbox --account <name>); the start after that tries warden again."
   fi
   rm -f "$f" "$f.lost"
 }
@@ -9623,7 +9623,7 @@ def answer(prompt, session):
         if problem:
             return f"Could not read the account: {problem}"
         others = [a for a in got.get("accounts", []) if a != got.get("account")]
-        tail = f" Switch: /account <name> ({', '.join(others)})." if others else " No other account is saved (cbox account add <name>)."
+        tail = f" Switch: /cbox:account <name> ({', '.join(others)})." if others else " No other account is saved (cbox account add <name>)."
         return f"Claude account: {got.get('account')}.{tail}"
     if not NAME_RE.match(name):
         return f"'{name}' is not an account name."

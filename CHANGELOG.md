@@ -4,7 +4,7 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-11
 
-- **Switch the Claude account without leaving the session:** type `/account personal`, confirm on your Mac, and the next reply already runs on that account. `/account` alone shows which one the session uses. The token now stays on your Mac: Claude's calls go through warden, which adds it. If that connection fails, cbox falls back to the direct one and your Mac tells you. See "Switching during a session" in the accounts docs.
+- **Switch the Claude account without leaving the session:** type `/cbox:account personal`, confirm on your Mac, and the next reply already runs on that account. `/cbox:account` alone shows which one the session uses. The token now stays on your Mac: Claude's calls go through warden, which adds it. If that connection fails, cbox falls back to the direct one and your Mac tells you. See "Switching during a session" in the accounts docs.
 
 ## 2026-12-10
 

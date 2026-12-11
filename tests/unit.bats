@@ -9960,7 +9960,7 @@ assert d["body"] == "{\"m\":1}"' "$output"
   [ "${_exec_args[*]}" = "-e CBOX_ACCOUNT_DIRECT=check" ]
   [ ! -e "$CBOX_WARDEN_DIR/sessions/box.claude/KEYKEYKEYKEYKEYKEY" ]
   run _cbox_account_live_end box
-  [ "$output" = "ℹ  /account could not switch in this session: Claude could not reach Anthropic through warden at the start." ]
+  [ "$output" = "ℹ  /cbox:account could not switch in this session: Claude could not reach Anthropic through warden at the start." ]
   # A resource that sets ANTHROPIC_BASE_URL keeps Claude Code on its API.
   _CBOX_ACCOUNT_DIRECT="" _warden_base=1 _exec_args=()
   _cbox_account_live_start box
@@ -10018,7 +10018,7 @@ _acct_hook() {
   refused="$output"
   statusline=$(cat "$WT/.cache/cbox/account.s-1")
   _live_teardown
-  [ "$shown" = '{"decision": "block", "reason": "Claude account: work. Switch: /account <name> (personal)."}' ]
+  [ "$shown" = '{"decision": "block", "reason": "Claude account: work. Switch: /cbox:account <name> (personal)."}' ]
   [ "$switched" = '{"decision": "block", "reason": "Switched to personal: Claude'"'"'s next call uses it."}' ]
   [ "$refused" = '{"decision": "block", "reason": "Not switched: not confirmed on the host"}' ]
   [ "$statusline" = personal ]

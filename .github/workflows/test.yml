@@ -91,6 +91,9 @@ jobs:
           persist-credentials: false
       - name: Install bats
         run: brew install bats-core
+      # As the Homebrew formula builds it.
+      - name: Build cbox-mic
+        run: swiftc -O -swift-version 5 -o "$RUNNER_TEMP/cbox-mic" macos/cbox-mic.swift
       # The runner image puts Homebrew's bash 5 first on PATH. Put the
       # system bash 3.2 there instead, as on users' Macs.
       - name: Use the system bash (3.2)

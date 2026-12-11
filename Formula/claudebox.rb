@@ -18,6 +18,12 @@ class Claudebox < Formula
     # Copied into each container at session start, for the agent to read
     (share/"claudebox").install "README.md", "CHANGELOG.md", "docs"
     zsh_completion.install "completions/_cbox"
+    # The Mac's microphone for voice input (CBOX_AUDIO), built with Xcode's
+    # command line tools, which Homebrew already needs
+    if File.exist?("macos/cbox-mic.swift")
+      system "swiftc", "-O", "-swift-version", "5", "-o", "cbox-mic", "macos/cbox-mic.swift"
+      libexec.install "cbox-mic"
+    end
   end
 
   def caveats

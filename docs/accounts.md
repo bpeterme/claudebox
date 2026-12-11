@@ -34,6 +34,7 @@ cbox account                 # list; * = default
 - It works because Claude Code's calls go through warden, cbox's broker on your Mac: the session holds a placeholder, and warden adds the token of the session's account to each call. You need no warden resources for this.
 - The first reply after a switch takes a little longer: the new account starts without Claude's cache of the conversation.
 - Each start checks that a call gets through warden to Anthropic. If it does not (a network problem on the Mac), that session connects directly, as before, and `/cbox:account` says how to switch instead: quit, `cbox --account <name>`, then `cbox resume`.
+- Voice input (`/voice`) works on the switched account too. Claude Code sends dictation to Anthropic itself, not through warden's address, so in sessions with voice input (`CBOX_AUDIO`) cbox routes Claude's connections to `api.anthropic.com` through warden as well. For that, warden makes a certificate authority of its own on first use, valid for `api.anthropic.com` only. Its key stays on your Mac, in warden's folder (`anthropic-ca/`); only the claude process trusts it, not your Bash commands, and connections to other hosts go out directly.
 - If warden loses the connection during a session, your Mac shows a notification. Quit and run `cbox resume`: that start connects directly, and the start after it tries warden again.
 - Not in safe mode, and not for `cbox shell`: those always connect directly. Linux hosts without a dialog cannot confirm a switch, so `/cbox:account` there only shows the account.
 

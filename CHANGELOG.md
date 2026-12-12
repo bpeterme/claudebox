@@ -5,6 +5,7 @@ What changed for you in each release. Newest first; releases are named by date.
 ## 2026-12-13
 
 - **Every container gets the daily update:** Claude Code (and Codex or opencode) used to update once a day per Mac, so a second container started the same day kept its older version. Each container now updates at its first start of the day, and a new container at its very first start.
+- **Updates download once, not once per container:** containers share the download cache of the daily update, so a new Claude Code version comes from the internet only for the first container that needs it. Safe containers use a copy of it. Containers created before this release keep their own cache until `cbox reset`.
 
 ## 2026-12-11
 

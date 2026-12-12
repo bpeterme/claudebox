@@ -10453,7 +10453,9 @@ _acct_hook() {
 }
 
 @test "cbox-account: a session that connects directly says why and how to switch" {
-  run env -u ANTHROPIC_BASE_URL CBOX_ACCOUNT=work CBOX_ACCOUNT_DIRECT=check \
+  # Set, not unset: the hook would take an unset one from the processes above
+  # it, and in a cbox session that is the real warden route (a real switch).
+  run env ANTHROPIC_BASE_URL=https://api.anthropic.com CBOX_ACCOUNT=work CBOX_ACCOUNT_DIRECT=check \
     bash -c "$(declare -f _acct_hook _cbox_account_hook_py); _acct_hook '/account personal'"
   [[ "$output" == '{"decision": "block", "reason": "Claude account: work. Switching needs a restart in this session. Claude could not reach Anthropic through warden at the start, so this session connects directly. To switch: quit, then run cbox --account <name> and cbox resume."}' ]]
 }

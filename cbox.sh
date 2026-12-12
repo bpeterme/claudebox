@@ -718,6 +718,7 @@ _cbox_proxy_args() {
 # registry's checksum, so a tampered cache costs a download, not a bad install.
 # Older than two days is deleted: by then a newer version replaced it. Older
 # containers have no /opt/npm-cache and keep their own cache.
+# shellcheck disable=SC2016  # expanded by the container's sh
 _CBOX_UPDATE_SCRIPT='c=/opt/npm-cache
 if [ -d "$c" ] && [ -w "$c" ]; then
   export npm_config_cache="$c"

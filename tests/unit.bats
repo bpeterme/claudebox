@@ -5775,7 +5775,7 @@ _update_script() {
 
 @test "update script: normal containers use the shared cache, without what is two days old" {
   local t="$BATS_TMPDIR/upd"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf "$t"; mkdir -p "$t/shared/_cacache/old" "$t/shared/_cacache/new"
-  touch -d '3 days ago' "$t/shared/_cacache/old/pkg"
+  touch -t 202001010000 "$t/shared/_cacache/old/pkg"
   touch "$t/shared/_cacache/new/pkg"
   _update_script @anthropic-ai/claude-code
   [ "$(cat "$t/npm-ran")" = "cache=$t/shared update -g --no-fund @anthropic-ai/claude-code" ]

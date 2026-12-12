@@ -5705,7 +5705,7 @@ _update() {
   MODE=safe READY=1
   run _update
   run cat "$BATS_TMPDIR/update-egress"
-  [[ "$output" == "tunnel ubox on"*"exec --user root -e HTTPS_PROXY=http://127.0.0.1:3128 "*"ubox npm update"* ]]
+  [[ "$output" == "tunnel ubox on"*"exec --user root -e HTTPS_PROXY=http://127.0.0.1:3128 "*"ubox sh -c "*"npm update"* ]]
   # npm is open for this container while the update runs, and closed after.
   [[ "$output" == *"window: registry.npmjs.org" ]]
   [ ! -e "$CBOX_WARDEN_DIR/egress-update/ubox" ]
@@ -5729,13 +5729,91 @@ _update() {
   [ -z "$(ls "$BATS_TMPDIR/update-tmp")" ]   # tried again next session
 }
 
+@test "_cbox_maybe_update: once a day per container, not once a day per Mac" {
+  MODE=normal READY=0
+  _update
+  _cbox_maybe_update ubox normal          # same container, same day: no second update
+  _cbox_maybe_update vbox normal          # another container: its own update
+  run grep -c "npm update" "$capture"
+  [ "$output" = "2" ]
+  [[ "$(cat "$capture")" == *"vbox sh -c "* ]]
+}
+
+@test "_cbox_create: a new container updates its agents at the first start, even if its name did today" {
+  local capture="$BATS_TMPDIR/create-update-stamp"
+  cd "$BATS_TMPDIR"; rm -f "$capture"
+  export TMPDIR="$BATS_TMPDIR/create-update-tmp"; rm -rf "$TMPDIR"; mkdir -p "$TMPDIR"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+  touch "$TMPDIR/.cbox-update-cbox-unit-us-claude-2026-01-01" "$TMPDIR/.cbox-update-other-claude-2026-01-01"
+  _cbox_create "cbox-unit-us" "normal"
+  [ ! -e "$TMPDIR/.cbox-update-cbox-unit-us-claude-2026-01-01" ]
+  [ -e "$TMPDIR/.cbox-update-other-claude-2026-01-01" ]   # other containers keep theirs
+}
+
 @test "_cbox_maybe_update: normal mode needs no proxy" {
   MODE=normal READY=0
   run _update
   run cat "$BATS_TMPDIR/update-egress"
+  [[ "$output" == "exec --user root ubox sh -c "* ]]
   # Every agent: npm skips those not in the container.
-  [ "$output" = "exec --user root ubox npm update -g --no-fund @anthropic-ai/claude-code @openai/codex opencode-ai
-window: " ]
+  [[ "$output" == *"exit \$rc sh @anthropic-ai/claude-code @openai/codex opencode-ai"$'\n'"window: " ]]
+}
+
+# The update script, run with sh for real: npm is a stub that records its cache
+# and arguments; /opt/npm-cache and /root/.npm are folders under $BATS_TMPDIR.
+_update_script() {
+  local t="$BATS_TMPDIR/upd"
+  local s="${_CBOX_UPDATE_SCRIPT//\/opt\/npm-cache/$t/shared}"
+  s="${s//\/root\/.npm/$t/own}"
+  mkdir -p "$t/bin"
+  printf '#!/bin/sh\necho "cache=${npm_config_cache:-own} $*" > "%s/npm-ran"\n' "$t" > "$t/bin/npm"
+  chmod +x "$t/bin/npm"
+  chown() { :; }
+  PATH="$t/bin:$PATH" sh -c "$s" sh "$@"
+}
+
+@test "update script: normal containers use the shared cache, without what is two days old" {
+  local t="$BATS_TMPDIR/upd"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf "$t"; mkdir -p "$t/shared/_cacache/old" "$t/shared/_cacache/new"
+  touch -d '3 days ago' "$t/shared/_cacache/old/pkg"
+  touch "$t/shared/_cacache/new/pkg"
+  _update_script @anthropic-ai/claude-code
+  [ "$(cat "$t/npm-ran")" = "cache=$t/shared update -g --no-fund @anthropic-ai/claude-code" ]
+  [ ! -e "$t/shared/_cacache/old" ]          # file and its emptied folder
+  [ -f "$t/shared/_cacache/new/pkg" ]
+}
+
+@test "update script: a read-only shared cache (safe mode) is copied, never written" {
+  local t="$BATS_TMPDIR/upd"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf "$t"; mkdir -p "$t/shared/_cacache"
+  echo pkg > "$t/shared/_cacache/pkg"
+  chmod -R a-w "$t/shared"
+  _update_script @anthropic-ai/claude-code
+  chmod -R u+w "$t/shared"
+  [ "$(cat "$t/npm-ran")" = "cache=own update -g --no-fund @anthropic-ai/claude-code" ]
+  [ "$(cat "$t/own/_cacache/pkg")" = pkg ]
+  [ "$(ls "$t/shared/_cacache")" = pkg ]
+}
+
+@test "update script: a container from before the shared cache keeps its own, and npm's exit code" {
+  local t="$BATS_TMPDIR/upd"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf "$t"; mkdir -p "$t/bin"
+  printf '#!/bin/sh\nexit 3\n' > "$t/bin/npm"; chmod +x "$t/bin/npm"
+  run sh -c "PATH=$t/bin:\$PATH; ${_CBOX_UPDATE_SCRIPT//\/root\/.npm/$t/own}" sh x
+  [ "$status" -eq 3 ]
+  [ ! -e "$t/shared" ]
+}
+
+@test "_cbox_create: the agents' update cache, writable in normal containers, read-only in safe ones" {
+  local capture="$BATS_TMPDIR/create-npm-cache"
+  cd "$BATS_TMPDIR"
+  CBOX_DATA_DIR="$BATS_TMPDIR/npm-cache-data" _CBOX_NPM_CACHE_DIR="$BATS_TMPDIR/npm-cache-data/npm-cache"
+  rm -rf "$CBOX_DATA_DIR"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+  rm -f "$capture"; _cbox_create "cbox-unit-npm" "normal"
+  [ -d "$_CBOX_NPM_CACHE_DIR" ]
+  grep -qx "$_CBOX_NPM_CACHE_DIR:/opt/npm-cache" "$capture"
+  rm -f "$capture"; _cbox_create "cbox-unit-npm" "safe"
+  grep -qx "$_CBOX_NPM_CACHE_DIR:/opt/npm-cache:ro" "$capture"
 }
 
 @test "_cbox_enter: a safe container from an older cbox gets a reset hint naming what it lacks" {
@@ -10375,7 +10453,9 @@ _acct_hook() {
 }
 
 @test "cbox-account: a session that connects directly says why and how to switch" {
-  run env -u ANTHROPIC_BASE_URL CBOX_ACCOUNT=work CBOX_ACCOUNT_DIRECT=check \
+  # Set, not unset: the hook would take an unset one from the processes above
+  # it, and in a cbox session that is the real warden route (a real switch).
+  run env ANTHROPIC_BASE_URL=https://api.anthropic.com CBOX_ACCOUNT=work CBOX_ACCOUNT_DIRECT=check \
     bash -c "$(declare -f _acct_hook _cbox_account_hook_py); _acct_hook '/account personal'"
   [[ "$output" == '{"decision": "block", "reason": "Claude account: work. Switching needs a restart in this session. Claude could not reach Anthropic through warden at the start, so this session connects directly. To switch: quit, then run cbox --account <name> and cbox resume."}' ]]
 }

@@ -196,6 +196,10 @@ CBOX_SHARE_DIR="${CBOX_SHARE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/claudebox/shar
 # session on this host closes, and these browsers are ~660 MB we never want to
 # re-download.
 CBOX_PLAYWRIGHT_DIR="${CBOX_PLAYWRIGHT_DIR:-$CBOX_DATA_DIR/ms-playwright}"
+# npm's download cache for cbox's agent updates, shared by every container on
+# this host: a new Claude Code is downloaded once, not once per container. Only
+# that update uses it, so it holds the agents' public packages and nothing else.
+_CBOX_NPM_CACHE_DIR="$CBOX_DATA_DIR/npm-cache"
 # Host MCP servers relayed into the container (see "MCP relay" below)
 CBOX_MCP_CONFIG="${CBOX_MCP_CONFIG:-$_CBOX_CONFIG_DIR/mcp.json}"
 _CBOX_MCP_RELAY="/home/claude/.local/bin/cbox-mcp-relay"
@@ -707,6 +711,35 @@ _cbox_proxy_args() {
     -e "NODE_USE_ENV_PROXY=1"
 }
 
+# The agents' update, run as root in the container with the packages as
+# arguments. Normal containers write the shared cache (/opt/npm-cache) directly.
+# Safe ones have it read-only, and npm refuses a cache it cannot write: they
+# copy it into their own first. npm checks every package against the
+# registry's checksum, so a tampered cache costs a download, not a bad install.
+# Older than two days is deleted: by then a newer version replaced it. Older
+# containers have no /opt/npm-cache and keep their own cache.
+# shellcheck disable=SC2016  # expanded by the container's sh
+_CBOX_UPDATE_SCRIPT='c=/opt/npm-cache
+if [ -d "$c" ] && [ -w "$c" ]; then
+  export npm_config_cache="$c"
+else
+  [ -d "$c" ] && mkdir -p /root/.npm && cp -R --preserve=timestamps "$c/." /root/.npm/ 2>/dev/null
+  c=/root/.npm
+fi
+find "$c" -type f -mtime +1 -delete 2>/dev/null
+find "$c" -mindepth 1 -type d -empty -delete 2>/dev/null
+npm update -g --no-fund "$@"; rc=$?
+[ "$c" = /root/.npm ] || chown -R claude:claude "$c" 2>/dev/null
+exit $rc'
+
+# Runs the agents' update in container $1 for the packages after it, with
+# _CBOX_UPDATE_ARGS (see _cbox_update_args).
+_cbox_update_exec() {
+  local name="$1"; shift
+  $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
+    sh -c "$_CBOX_UPDATE_SCRIPT" sh "$@"
+}
+
 # Fills _CBOX_UPDATE_ARGS with what an npm update in the container needs. A
 # safe container has no network: the tunnel's proxy has to be up first, or npm
 # retries for minutes. Fails when it is not.
@@ -739,8 +772,9 @@ _cbox_maybe_update() {
   agent_bin=$(_cbox_agent_bin)
   read -ra pkgs <<<"$(_cbox_agent_pkgs)"
 
+  # Once a day per container: each container has its own copy of the agents.
   local stamp
-  stamp="${TMPDIR:-/tmp}/.cbox-update-${agent_bin}-$(date +%Y-%m-%d)"
+  stamp="${TMPDIR:-/tmp}/.cbox-update-${name}-${agent_bin}-$(date +%Y-%m-%d)"
 
   if [[ ! -f "$stamp" ]]; then
     if ! _cbox_update_args "$name" "$mode"; then
@@ -755,11 +789,9 @@ _cbox_maybe_update() {
     fi
     _cbox_log "Updating ${agent_bin}..."
     if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
-      $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
-        npm update -g --no-fund "${pkgs[@]}"
+      _cbox_update_exec "$name" "${pkgs[@]}"
     else
-      $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
-        npm update -g --no-fund "${pkgs[@]}" >/dev/null 2>&1
+      _cbox_update_exec "$name" "${pkgs[@]}" >/dev/null 2>&1
     fi
     [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" close
     touch "$stamp"
@@ -804,8 +836,7 @@ _cbox_force_update() {
 
   # Safe: no question about npm unless another session runs (then it asks).
   [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" open
-  $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
-    npm update -g --no-fund "${pkgs[@]}"
+  _cbox_update_exec "$name" "${pkgs[@]}"
   [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" close
   # A tunnel started just for this goes again; a session's stays.
   (( had_tunnel )) || _cbox_tunnel_stop "$name"
@@ -10966,6 +10997,9 @@ _cbox_create() {
 
   # A new container still has the image's flux.
   rm -f "$CBOX_DATA_DIR/.flux-installed-$name" "$CBOX_DATA_DIR/.claude-wrapper-$name" "$CBOX_DATA_DIR/.readonly-$name"
+  # ...and the image's agents: update them at the first start, even if this
+  # container's name was already updated today (cbox reset).
+  rm -f "${TMPDIR:-/tmp}/.cbox-update-${name}-"*
   # What an agent on the Mac also uses goes in read-only (see _cbox_mac_owner).
   local _macp="" _owner _ronote=()
 
@@ -11058,6 +11092,7 @@ _cbox_create() {
   # before either branch adds it — a missing host path would be created
   # root-owned by the runtime.
   _cbox_seed_playwright
+  mkdir -p "$_CBOX_NPM_CACHE_DIR"
 
   if [[ "$mode" == "normal" ]]; then
     if [[ -n "${CBOX_SSH_DIR:-}" ]]; then
@@ -11107,6 +11142,7 @@ _cbox_create() {
       -v "$CBOX_CLAUDE_DIR:/home/claude/.claude"
       -v "$CBOX_SHARE_DIR:/home/claude/share"
       -v "$CBOX_PLAYWRIGHT_DIR:/opt/ms-playwright"
+      -v "$_CBOX_NPM_CACHE_DIR:/opt/npm-cache"
     )
     while IFS= read -r _cm; do
       [[ -n "$_cm" ]] && args+=(-v "$_cm")
@@ -11164,6 +11200,9 @@ _cbox_create() {
       # work; a playwright self-install inside the container will fail, which is
       # the intended trade-off for this mode.
       -v "$CBOX_PLAYWRIGHT_DIR:/opt/ms-playwright:ro"
+      # The agents' update cache, read-only too: the update copies it (see
+      # _CBOX_UPDATE_SCRIPT).
+      -v "$_CBOX_NPM_CACHE_DIR:/opt/npm-cache:ro"
     )
     # Apple's container CLI has neither --security-opt nor --pids-limit. Each
     # of its containers runs its own kernel, so a process limit there caps the

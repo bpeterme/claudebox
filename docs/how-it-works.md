@@ -2,7 +2,7 @@
 
 - Container name is derived from the current directory name (e.g. `my-project`)
 - Project directory is mounted at `/Workspace/<name>` inside the container
-- The coding agents in the container (Claude Code, and opencode or Codex if your image has them) are updated automatically once per day on first use; each agent you start has its own independent update stamp
+- The coding agents in the container (Claude Code, and opencode or Codex if your image has them) are updated automatically once per day, at the first session start in each container; a new container (after `cbox reset`) updates at its first start. A new version is downloaded once per computer: containers share the update's download cache (safe containers read a copy of it)
 - Each agent cbox can start has a folder in `agents/` next to cbox's dockerfile: what to look for in the image, how to start and update it, the hosts safe mode allows for it, and its own setup steps (`agents/README.md`)
 - `cbox oc` (or `CBOX_AGENT=opencode` in `cbox.env`) selects opencode for the session, if it is in your image (`dockerfile.example`); opencode keeps its config and login in `~/.config/claudebox/.opencode`; to use your Mac's config instead, add `CBOX_SHARE_CONFIG="opencode"` to `cbox.env`
 - On exit, the container is stopped; the share folder is cleared once no other cbox session (of any repo) is still open

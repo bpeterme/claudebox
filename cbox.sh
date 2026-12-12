@@ -723,7 +723,7 @@ _CBOX_UPDATE_SCRIPT='c=/opt/npm-cache
 if [ -d "$c" ] && [ -w "$c" ]; then
   export npm_config_cache="$c"
 else
-  [ -d "$c" ] && mkdir -p /root/.npm && cp -R --preserve=timestamps "$c/." /root/.npm/ 2>/dev/null
+  [ -d "$c" ] && mkdir -p /root/.npm && cp -R "$c/." /root/.npm/ 2>/dev/null
   c=/root/.npm
 fi
 find "$c" -type f -mtime +1 -delete 2>/dev/null

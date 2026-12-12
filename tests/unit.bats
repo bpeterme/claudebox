@@ -5729,6 +5729,28 @@ _update() {
   [ -z "$(ls "$BATS_TMPDIR/update-tmp")" ]   # tried again next session
 }
 
+@test "_cbox_maybe_update: once a day per container, not once a day per Mac" {
+  MODE=normal READY=0
+  _update
+  _cbox_maybe_update ubox normal          # same container, same day: no second update
+  _cbox_maybe_update vbox normal          # another container: its own update
+  run grep -c "npm update" "$capture"
+  [ "$output" = "2" ]
+  [[ "$(cat "$capture")" == *"vbox npm update"* ]]
+}
+
+@test "_cbox_create: a new container updates its agents at the first start, even if its name did today" {
+  local capture="$BATS_TMPDIR/create-update-stamp"
+  cd "$BATS_TMPDIR"; rm -f "$capture"
+  export TMPDIR="$BATS_TMPDIR/create-update-tmp"; rm -rf "$TMPDIR"; mkdir -p "$TMPDIR"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+  touch "$TMPDIR/.cbox-update-cbox-unit-us-claude-2026-01-01" "$TMPDIR/.cbox-update-other-claude-2026-01-01"
+  _cbox_create "cbox-unit-us" "normal"
+  [ ! -e "$TMPDIR/.cbox-update-cbox-unit-us-claude-2026-01-01" ]
+  [ -e "$TMPDIR/.cbox-update-other-claude-2026-01-01" ]   # other containers keep theirs
+}
+
 @test "_cbox_maybe_update: normal mode needs no proxy" {
   MODE=normal READY=0
   run _update

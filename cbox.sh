@@ -739,8 +739,9 @@ _cbox_maybe_update() {
   agent_bin=$(_cbox_agent_bin)
   read -ra pkgs <<<"$(_cbox_agent_pkgs)"
 
+  # Once a day per container: each container has its own copy of the agents.
   local stamp
-  stamp="${TMPDIR:-/tmp}/.cbox-update-${agent_bin}-$(date +%Y-%m-%d)"
+  stamp="${TMPDIR:-/tmp}/.cbox-update-${name}-${agent_bin}-$(date +%Y-%m-%d)"
 
   if [[ ! -f "$stamp" ]]; then
     if ! _cbox_update_args "$name" "$mode"; then
@@ -10966,6 +10967,9 @@ _cbox_create() {
 
   # A new container still has the image's flux.
   rm -f "$CBOX_DATA_DIR/.flux-installed-$name" "$CBOX_DATA_DIR/.claude-wrapper-$name" "$CBOX_DATA_DIR/.readonly-$name"
+  # ...and the image's agents: update them at the first start, even if this
+  # container's name was already updated today (cbox reset).
+  rm -f "${TMPDIR:-/tmp}/.cbox-update-${name}-"*
   # What an agent on the Mac also uses goes in read-only (see _cbox_mac_owner).
   local _macp="" _owner _ronote=()
 

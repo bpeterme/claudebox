@@ -5739,6 +5739,60 @@ _update() {
   [[ "$(cat "$capture")" == *"vbox sh -c "* ]]
 }
 
+# Holds the update lock as another session would: a live process ($holder)
+# whose pid is in it. After $1 seconds it runs $2, notes "released" and lets go.
+_hold_update_lock() {
+  mkdir -p "$_CBOX_UPDATE_LOCK"
+  ( sleep "$1"; eval "$2"; echo released >> "$capture"; rm -rf "$_CBOX_UPDATE_LOCK" ) &
+  holder=$!
+  echo "$holder" > "$_CBOX_UPDATE_LOCK/pid"
+}
+
+@test "_cbox_maybe_update: a second session in the same container waits, then skips the update" {
+  MODE=normal READY=0
+  capture="$BATS_TMPDIR/update-egress"; rm -f "$capture"
+  export TMPDIR="$BATS_TMPDIR/update-tmp"; rm -rf "$TMPDIR"; mkdir -p "$TMPDIR"
+  _hold_update_lock 1 'touch "$TMPDIR/.cbox-update-ubox-claude-$(date +%Y-%m-%d)"'
+  _update
+  [ "$(cat "$capture")" = "released" ]   # waited for it, then no npm of its own
+  [ ! -e "$_CBOX_UPDATE_LOCK" ]
+}
+
+@test "_cbox_maybe_update: another container waits for the running update, then uses the shared cache" {
+  MODE=normal READY=0
+  capture="$BATS_TMPDIR/update-egress"; rm -f "$capture"
+  _hold_update_lock 1 ':'
+  _update
+  [[ "$(cat "$capture")" == "released"$'\n'"exec --user root ubox sh -c "*"npm update"* ]]
+  [ ! -e "$_CBOX_UPDATE_LOCK" ]
+}
+
+@test "_cbox_maybe_update: a lock left by a session that is gone is taken over" {
+  MODE=normal READY=0
+  sleep 0 & local gone=$!; wait "$gone"
+  mkdir -p "$_CBOX_UPDATE_LOCK"; echo "$gone" > "$_CBOX_UPDATE_LOCK/pid"
+  _update
+  run grep -c "npm update" "$capture"
+  [ "$output" = "1" ]
+  [ ! -e "$_CBOX_UPDATE_LOCK" ]
+}
+
+@test "_cbox_maybe_update: an update running too long is not waited for forever" {
+  MODE=normal READY=0 _CBOX_UPDATE_LOCK_WAIT=1
+  capture="$BATS_TMPDIR/update-egress"; rm -f "$capture"
+  _hold_update_lock 5 ':'
+  run _update
+  kill "$holder" 2>/dev/null; rm -rf "$_CBOX_UPDATE_LOCK"
+  [[ "$output" == *"Skipped the claude update: another session's update is still running"* ]]
+  ! grep -q "npm update" "$capture" 2>/dev/null
+  [ -z "$(ls "$BATS_TMPDIR/update-tmp")" ]   # tried again next session
+}
+
+@test "_cbox_maybe_update: the lock is let go on every way out" {
+  MODE=safe READY=0; run _update; [ ! -e "$_CBOX_UPDATE_LOCK" ]          # no proxy
+  MODE=safe READY=1 SESSIONS=1; run _update; [ ! -e "$_CBOX_UPDATE_LOCK" ]   # another session
+}
+
 @test "_cbox_create: a new container updates its agents at the first start, even if its name did today" {
   local capture="$BATS_TMPDIR/create-update-stamp"
   cd "$BATS_TMPDIR"; rm -f "$capture"

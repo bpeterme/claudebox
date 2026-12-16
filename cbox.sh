@@ -765,37 +765,80 @@ _cbox_update_npm_window() {
   mkdir -p "${_file%/*}" && chmod 700 "${_file%/*}" && echo "registry.npmjs.org" > "$_file"
 }
 
+# One agent update at a time on this host. Two sessions starting together would
+# otherwise both run npm: in one container they can break each other's install,
+# in two they both download the same new version. The second session waits;
+# then its container's stamp (same container) or the shared npm cache (another
+# container) spares it the download. A lock whose session is gone (killed, Mac
+# restarted) is taken over; one held longer than the wait is left alone.
+_CBOX_UPDATE_LOCK="$CBOX_DATA_DIR/update.lock"
+_CBOX_UPDATE_LOCK_WAIT=600
+
+# Takes the update lock, waiting up to _CBOX_UPDATE_LOCK_WAIT seconds for
+# another session's update. Fails when that one is still running by then.
+_cbox_update_lock() {
+  local d="$_CBOX_UPDATE_LOCK" pid waited=0
+  mkdir -p "${d%/*}" || return 1
+  until mkdir "$d" 2>/dev/null; do
+    pid=$(cat "$d/pid" 2>/dev/null) || pid=""
+    if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
+      # Re-read: another waiter may have taken it over in the meantime.
+      [[ "$(cat "$d/pid" 2>/dev/null)" == "$pid" ]] && rm -rf "$d"
+      continue
+    fi
+    (( waited == 0 )) && _cbox_busy_begin "waiting for another session's $(_cbox_agent_bin) update..."
+    (( waited++ < _CBOX_UPDATE_LOCK_WAIT )) || return 1
+    sleep 1
+  done
+  echo "$$" > "$d/pid"
+}
+
+_cbox_update_unlock() { rm -rf "$_CBOX_UPDATE_LOCK"; }
+
 _cbox_maybe_update() {
   local name="$1" mode="${2:-normal}"
+
+  # Once a day per container: each container has its own copy of the agents.
+  local stamp agent_bin
+  agent_bin=$(_cbox_agent_bin)
+  stamp="${TMPDIR:-/tmp}/.cbox-update-${name}-${agent_bin}-$(date +%Y-%m-%d)"
+  [[ -f "$stamp" ]] && return 0
+
+  if ! _cbox_update_lock; then
+    echo "⚠  Skipped the ${agent_bin} update: another session's update is still running"
+    return 0
+  fi
+  # Checked again: the session we waited for may have updated this container.
+  [[ -f "$stamp" ]] || _cbox_update_daily "$name" "$mode" "$stamp"
+  _cbox_update_unlock
+}
+
+# The daily update of _cbox_maybe_update, under its lock; touches $3 when done.
+_cbox_update_daily() {
+  local name="$1" mode="$2" stamp="$3"
 
   local agent_bin pkgs
   agent_bin=$(_cbox_agent_bin)
   read -ra pkgs <<<"$(_cbox_agent_pkgs)"
 
-  # Once a day per container: each container has its own copy of the agents.
-  local stamp
-  stamp="${TMPDIR:-/tmp}/.cbox-update-${name}-${agent_bin}-$(date +%Y-%m-%d)"
-
-  if [[ ! -f "$stamp" ]]; then
-    if ! _cbox_update_args "$name" "$mode"; then
-      echo "⚠  Skipped the ${agent_bin} update: the container cannot reach npm this session"
-      return 0
-    fi
-    # Safe and another session runs: no update without asking, so none now;
-    # the next start tries again.
-    if [[ "$mode" == "safe" ]] && ! _cbox_update_npm_window "$name" open; then
-      _cbox_log "Skipped the ${agent_bin} update: another session uses the container"
-      return 0
-    fi
-    _cbox_log "Updating ${agent_bin}..."
-    if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
-      _cbox_update_exec "$name" "${pkgs[@]}"
-    else
-      _cbox_update_exec "$name" "${pkgs[@]}" >/dev/null 2>&1
-    fi
-    [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" close
-    touch "$stamp"
+  if ! _cbox_update_args "$name" "$mode"; then
+    echo "⚠  Skipped the ${agent_bin} update: the container cannot reach npm this session"
+    return 0
   fi
+  # Safe and another session runs: no update without asking, so none now;
+  # the next start tries again.
+  if [[ "$mode" == "safe" ]] && ! _cbox_update_npm_window "$name" open; then
+    _cbox_log "Skipped the ${agent_bin} update: another session uses the container"
+    return 0
+  fi
+  _cbox_log "Updating ${agent_bin}..."
+  if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
+    _cbox_update_exec "$name" "${pkgs[@]}"
+  else
+    _cbox_update_exec "$name" "${pkgs[@]}" >/dev/null 2>&1
+  fi
+  [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" close
+  touch "$stamp"
 }
 
 _cbox_force_update() {
@@ -832,12 +875,18 @@ _cbox_force_update() {
     return 1
   fi
 
+  if ! _cbox_update_lock; then
+    echo "✖ Another session's ${agent_bin} update is still running — update not run"
+    (( had_tunnel )) || _cbox_tunnel_stop "$name"
+    return 1
+  fi
   _cbox_step "Updating ${agent_bin}..."
 
   # Safe: no question about npm unless another session runs (then it asks).
   [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" open
   _cbox_update_exec "$name" "${pkgs[@]}"
   [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" close
+  _cbox_update_unlock
   # A tunnel started just for this goes again; a session's stays.
   (( had_tunnel )) || _cbox_tunnel_stop "$name"
   _cbox_busy_end

@@ -2,6 +2,10 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## 2026-12-17
+
+- **cmux 2.0:** each session passes its cmux terminal (`CMUX_TUI_TERMINAL_ID`) to host MCP servers too, so cmux-safe-mcp's pane tools work with cmux 2.0. The relay restarts once by itself.
+
 ## 2026-12-16
 
 - **Two sessions starting at once share one update:** when a second cbox session starts while the first is still updating Claude Code (or Codex or opencode), it now waits for that update instead of running its own next to it. In the same container it then starts right away; in another container it installs from the download the first one just made. A session that never finishes its update holds the others for at most 10 minutes.

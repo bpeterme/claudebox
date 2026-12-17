@@ -279,7 +279,7 @@ CBOX_MEMORY="${CBOX_MEMORY:-4g}"
 # integration acts on that session's own window or tab. Several sessions of a
 # container share one relay; without this, every server would see the terminal
 # of the session that started it. Only names listed here ever reach a server.
-CBOX_SESSION_ENV="${CBOX_SESSION_ENV-TERM_PROGRAM TERM_SESSION_ID ITERM_SESSION_ID KITTY_WINDOW_ID WEZTERM_PANE TMUX_PANE CMUX_WORKSPACE_ID CMUX_SURFACE_ID}"
+CBOX_SESSION_ENV="${CBOX_SESSION_ENV-TERM_PROGRAM TERM_SESSION_ID ITERM_SESSION_ID KITTY_WINDOW_ID WEZTERM_PANE TMUX_PANE CMUX_WORKSPACE_ID CMUX_SURFACE_ID CMUX_TUI_TERMINAL_ID}"
 # Mount the project's .git/config and .git/hooks read-only (see _cbox_create).
 # 0 lets the container change them again. Applies when a container is created.
 CBOX_PROTECT_GIT="${CBOX_PROTECT_GIT:-1}"

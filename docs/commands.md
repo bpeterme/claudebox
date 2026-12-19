@@ -13,6 +13,17 @@
 | `cbox resume --last` | the most recent session |
 | `cbox codex resume`, `cbox oc resume --last`, `cbox safe codex resume <id>` | the same for another agent, or in safe mode |
 
+**Leave a session running, and come back to it.** Closing the terminal window or cmux pane, losing the SSH connection or typing `/cbox:detach` in Claude Code detaches: the agent keeps working in the container. `cbox attach` brings you back to it from any terminal (the Mac, an SSH login, another tab):
+
+| Command | Does |
+|---------|------|
+| `/cbox:detach` | In Claude Code: leave the session running and get your terminal back (no Claude turn). A key can run it: `"<key>": "command:cbox:detach"` in `~/.claude/keybindings.json` (context `Chat`) |
+| `cbox attach` | Back into this project's running session, or any container's when this project has none; with several, pick one |
+| `cbox attach <name>` | Back into that container's session |
+| `/exit` (or `cbox stop`) | End the session; `cbox stop` ends every session of the container |
+
+A session still shown in another terminal is taken over: that terminal detaches and returns to its prompt. `cbox list` shows the running sessions and whether one is detached. A detached session runs until it ends or `cbox stop`; meanwhile cbox keeps its part on the Mac going in the background (MCP servers, warden, keep-awake) and closes the session as usual once the agent ends; its log, `$CBOX_DATA_DIR/.keeper-<name>.log`, says when and why. Containers made before claudebox had this (no `dtach` in the image) end the session when the terminal closes, as before: run `cbox rebuild`, then `cbox reset` in the project.
+
 opencode has no list to pick from at its start: start it with `cbox oc` and pick one with `/sessions`. Safe containers keep their own sessions, so `cbox safe resume` lists only that project's safe ones.
 
 **Words for the agent.** After an agent's name, the first word that is not one of cbox's goes to the agent, with everything after it: `cbox claude --model opus`, `cbox codex exec "…"`. Put cbox's words first (`cbox safe codex …`); for a word cbox would take itself, such as `-v` or `resume`, use `--`: `cbox codex -- -v`.
@@ -44,7 +55,7 @@ opencode has no list to pick from at its start: start it with `cbox oc` and pick
 | `cbox stop` | Stop the current project's container |
 | `cbox reset [<name>]` | Remove the current project's container (or a named container); asks first while it is open in another terminal |
 | `cbox rebuild` | Rebuild the container image; also remove the old images earlier rebuilds left behind (Docker: only cbox's; Apple's runtime: every image without a name) |
-| `cbox list` | List all cbox containers |
+| `cbox list` | List all cbox containers, and the running sessions (detached or in a terminal) |
 | `cbox prune` | Remove all stopped cbox containers; on macOS also reclaim unused disk space in running ones, and old images no container uses any more, as `cbox rebuild` does |
 
 **Maintenance**

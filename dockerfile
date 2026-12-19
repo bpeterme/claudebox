@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y \
     git-crypt \
     openssh-client \
     zsh \
+    dtach \
     sudo \
     ripgrep \
     fd-find \

@@ -611,8 +611,12 @@ _cbox_mode() {
 # `container system start`, possibly late via a delayed launchagent.
 # Not to be confused with `container machine`, a separate persistent VM
 # that cbox does not use.
+# Over SSH, `system status` fails although the system runs: it asks launchd,
+# and the API server is registered in the GUI login's domain, which an SSH
+# login cannot see. `container ls` reaches the running server all the same,
+# so it counts too.
 _cbox_system_running() {
-  container system status >/dev/null 2>&1
+  container system status >/dev/null 2>&1 || container ls -q >/dev/null 2>&1
 }
 
 # True when the runtime is Apple's and its container system is not running:

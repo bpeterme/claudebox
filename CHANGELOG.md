@@ -2,6 +2,10 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## 2026-12-20
+
+- **cbox works over SSH:** in an SSH login on the Mac, `cbox list`, `cbox stop`, `cbox resume` and new sessions no longer claim the container system is not running while it is. cbox now also counts it as running when `container ls` works.
+
 ## 2026-12-17
 
 - **cmux 2.0:** each session passes its cmux terminal (`CMUX_TUI_TERMINAL_ID`) to host MCP servers too, so cmux-safe-mcp's pane tools work with cmux 2.0. The relay restarts once by itself.

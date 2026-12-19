@@ -7729,7 +7729,7 @@ _start_fakes() {
 # Apple's container system not running
 # ---------------------------------------------------------------------------
 
-# Stubs `container`: `system status` fails until `system start` ran; every
+# Stubs `container`: `system status` (and the `ls` fallback) fail until `system start` ran; every
 # call is logged, and any other command fails like the real one does then.
 _system_down_stubs() {
   _CBOX_RUNTIME=apple
@@ -7773,7 +7773,7 @@ _system_down_stubs() {
     rm -f "$SYS_LOG" "$SYS_UP"
     run cbox "$cmd"
     [[ "$output" != *"XPC"* ]] || { echo "$cmd: $output"; false; }
-    [ "$(head -2 "$SYS_LOG" | tail -1)" = "system start" ] || { echo "$cmd:"; cat "$SYS_LOG"; false; }
+    [ "$(head -3 "$SYS_LOG" | tail -1)" = "system start" ] || { echo "$cmd:"; cat "$SYS_LOG"; false; }
   done
 }
 
@@ -7782,6 +7782,26 @@ _system_down_stubs() {
   run _cbox_doctor_inline
   [[ "$output" == *"image '$CBOX_IMAGE' not checked: the container system is not running"* ]]
   [[ "$output" != *"XPC"* ]]
+}
+
+@test "container system: running when only ls works (SSH login, other launchd domain)" {
+  _system_down_stubs
+  container() {
+    echo "$*" >> "$SYS_LOG"
+    case "$1 ${2:-}" in
+      "system status") echo "apiserver is not running and not registered with launchd"; return 1 ;;
+      "ls --all") echo "Exodus  running" ;;
+      *) : ;;
+    esac
+  }
+  run _cbox_system_down
+  [ "$status" -ne 0 ]
+  run cbox list
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Exodus  running"* ]]
+  [[ "$output" != *"not running"* ]]
+  run grep -c 'system start' "$SYS_LOG"
+  [ "$output" = "0" ]
 }
 
 @test "docker runtime: never considered down" {

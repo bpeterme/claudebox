@@ -22,6 +22,7 @@ Not in this plan: sharing one session between two people; reattaching after the 
 - **`cbox attach` takes over.** A session another terminal still shows is detached from there first, so two terminals never share one screen size.
 - **Safe sessions** detach by closing the terminal; `/cbox:detach` is for normal sessions (safe ones get no cbox hooks or plugin).
 - **SSH logins on a Mac** use the desktop's per-user temp folder for session markers (`getconf DARWIN_USER_TEMP_DIR`), so both see each other's sessions.
+- **A closed cmux pane sends TERM, not HUP** (Mac test 2026-12-20): both detach.
 - **Mac checks still open:** that Apple's runtime keeps dtach's master when the exec that started it ends, and whether a `/cbox:detach` typed while Claude works waits for the turn.
 
 ## How it works

@@ -1936,7 +1936,7 @@ _dtach_session() {
   rm -f "$got" "$got.awake" "$got.keep" "$_CBOX_SESSION_DIR"/.cbox-active-kbox-*
 }
 
-@test "_cbox_enter: a detached session says how to come back; a closed terminal detaches quietly" {
+@test "_cbox_enter: a detached session says how to come back; a closed terminal (HUP, TERM) detaches quietly" {
   _cbox_session_detach() { echo "detach $*" >> "$BATS_TMPDIR/enter-egress"; }
   MODE=normal EGRESS="" LOGIN="" STATE=detached
   run _enter_safe
@@ -1945,11 +1945,13 @@ _dtach_session() {
   [[ "$output" == *"exec -it "*"-e CBOX_SESSION_ID="*" ebox zsh -c command -v dtach >/dev/null && exec dtach -c \"\$1\" -E -z -r winch zsh -ic \"\$2\"; exec zsh -ic \"\$2\" zsh /tmp/cbox-session-"*".sock "* ]]
   [[ "$output" == *$'\n'"detach ebox "*" zsh normal "*" no 0" ]]
   [[ "$output" != *"exec ebox sh -c"* ]]   # no hangup
-  HUP=1 run _enter_safe
-  [[ "$output" != *"Detached:"* ]]
-  run cat "$BATS_TMPDIR/enter-egress"
-  [[ "$output" == *$'\n'"detach ebox "* ]]
-  [[ "$output" != *"exec ebox sh -c"* ]]
+  for HUP in 1 TERM; do
+    HUP=$HUP run _enter_safe
+    [[ "$output" != *"Detached:"* ]] || { echo "$HUP: $output"; false; }
+    run cat "$BATS_TMPDIR/enter-egress"
+    [[ "$output" == *$'\n'"detach ebox "* ]] || { echo "$HUP: $output"; false; }
+    [[ "$output" != *"exec ebox sh -c"* ]] || { echo "$HUP: $output"; false; }
+  done
   # Ended: the session closes as before, right away.
   STATE=ended run _enter_safe
   [[ "$output" != *"Detached:"* ]]
@@ -5900,7 +5902,8 @@ _enter_safe() {
     [[ "$*" != *"cbox-session alive"* ]] || echo "${STATE:-}"
     # HUP=1: the terminal closes under the session (e.g. its cmux pane is closed).
     # (No $BASHPID in macOS's bash 3.2: a child signals its parent, this shell.)
-    if [[ -n "${HUP:-}" && "$1 $2" == "exec -it" ]]; then sh -c 'kill -HUP $PPID'; fi
+    # HUP=TERM: the same with TERM (a closed cmux pane).
+    if [[ -n "${HUP:-}" && "$1 $2" == "exec -it" ]]; then sh -c "kill -${HUP/1/HUP} \$PPID"; fi
   }
   _cbox_mode() { echo "$MODE"; }
   _cbox_rt_label() { case "$2" in cbox.egress) echo "$EGRESS" ;; cbox.safe-login) echo "$LOGIN" ;;
@@ -6319,7 +6322,11 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()' "$co
   local pidfile; pidfile=$(grep -o '/tmp/cbox-session-[0-9]*-[0-9]*\.pid' <<<"$output" | head -1)
   [ -n "$pidfile" ]
   [[ "$output" == *"exec -it "*"; print \$\$ >| $pidfile; "*$'\n'"exec ebox python3 $_CBOX_SESSION_HELPER alive "*$'\n'"exec ebox sh -c "*" sh $pidfile"* ]]
-  # The same when the check fails.
+  # The same with TERM (a closed cmux pane), and when the check fails.
+  HUP=TERM run _enter_safe
+  run cat "$BATS_TMPDIR/enter-egress"
+  pidfile=$(grep -o '/tmp/cbox-session-[0-9]*-[0-9]*\.pid' <<<"$output" | head -1)
+  [[ "$output" == *$'\n'"exec ebox sh -c "*" sh $pidfile"* ]]
   STATE="" run _enter_safe
   run cat "$BATS_TMPDIR/enter-egress"
   pidfile=$(grep -o '/tmp/cbox-session-[0-9]*-[0-9]*\.pid' <<<"$output" | head -1)

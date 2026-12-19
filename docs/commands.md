@@ -13,7 +13,7 @@
 | `cbox resume --last` | the most recent session |
 | `cbox codex resume`, `cbox oc resume --last`, `cbox safe codex resume <id>` | the same for another agent, or in safe mode |
 
-**Leave a session running, and come back to it.** Closing the terminal window, losing the SSH connection or typing `/cbox:detach` in Claude Code detaches: the agent keeps working in the container. `cbox attach` brings you back to it from any terminal (the Mac, an SSH login, another tab):
+**Leave a session running, and come back to it.** Closing the terminal window or cmux pane, losing the SSH connection or typing `/cbox:detach` in Claude Code detaches: the agent keeps working in the container. `cbox attach` brings you back to it from any terminal (the Mac, an SSH login, another tab):
 
 | Command | Does |
 |---------|------|

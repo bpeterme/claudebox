@@ -12758,11 +12758,11 @@ _cbox_enter() {
   # removes the file, the container's restart the rest.
   _run="$(_cbox_session_helper_run); print \$\$ >| $(_cbox_session_pidfile "$_sid"); $_run"
   # A closed terminal (or SSH login) detaches: the agent runs on under dtach.
-  # Without dtach (a container from an older image), it ends the session, as
-  # TERM does (_cbox_session_hangup).
+  # Terminals differ in how they end cbox: a window or SSH login sends HUP,
+  # a closed cmux pane TERM; both detach. Without dtach (a container from an
+  # older image), both end the session (_cbox_session_hangup).
   local _hup=""
-  trap '_hup=1; exec >/dev/null 2>&1 </dev/null' HUP
-  trap '_cbox_session_hangup "$name" "$_sid"' TERM
+  trap '_hup=1; exec >/dev/null 2>&1 </dev/null' HUP TERM
 
   # The agent's exit status is irrelevant here, but under the script's
   # `set -e` a non-zero one would skip every teardown step below —
@@ -12786,7 +12786,7 @@ _cbox_enter() {
       _CBOX_DETACHED=1
       return 0 ;;
     ended) ;;
-    # Runs without dtach, or the check failed: a closed terminal ends it.
+    # Runs without dtach, or the check failed: a closed terminal (HUP, TERM) ends it.
     *) [[ -z "$_hup" ]] || _cbox_session_hangup "$name" "$_sid" ;;
   esac
   _cbox_session_close "$name" "$command" "$mode" "$agent_bin" "$stop_on_exit" "$_audio"

@@ -30,7 +30,7 @@ Not in this plan: sharing one session between two people; reattaching after the 
 1. **Image.** `dtach` (Ubuntu package, ~30 KB) in `dockerfile`.
 2. **Start.** Where cbox now runs the agent directly (`$_CBOX_CMD exec … zsh -ic "$_run"`), it starts it under dtach instead: `dtach -c /tmp/cbox-session-<sid>.sock -E -r winch zsh -ic "$_run"`. The master holds the agent; the exec'd `dtach` is only a client.
 3. **Detach.** Closing the terminal ends the client, not the master: Claude keeps running. `/cbox:detach` does the same on purpose (see below). The host side prints one line: `Detached: Claude keeps running. Back: cbox attach <name>`.
-4. **Attach.** `cbox attach [<name>]` (default: the current project's container) runs `$_CBOX_CMD exec -it <name> dtach -a /tmp/cbox-session-<sid>.sock -E -r winch`. One detached session: it attaches; several: it lists them to pick from. None: it says so and points to `cbox resume`.
+4. **Attach.** `cbox attach [<name>]` (default: the current project's container) runs `$_CBOX_CMD exec -it <name> dtach -a /tmp/cbox-session-<sid>.sock -E -z -r ctrl_l` (Ctrl+L makes Claude Code redraw its whole screen; `-r winch` left it half drawn, Mac test 2026-12-20). One detached session: it attaches; several: it lists them to pick from. None: it says so and points to `cbox resume`.
 5. **End.** Claude exits → the master exits → its socket goes → the session's host side tears down as today (last session stops the container).
 
 ## `/cbox:detach`

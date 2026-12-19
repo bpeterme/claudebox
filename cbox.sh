@@ -1314,7 +1314,11 @@ _cbox_attach() {
   $_CBOX_CMD exec "$cname" python3 "$_CBOX_SESSION_HELPER" detach "$csid" >/dev/null 2>&1 || true
   local mark="$_CBOX_SESSION_DIR/.cbox-attach-$csid-$$"
   : > "$mark"
-  $_CBOX_CMD exec -it "$cname" dtach -a "$(_cbox_session_sock "$csid")" -E -z -r winch || true
+  # dtach keeps no screen: Ctrl+L on attach makes the agent redraw all of it
+  # (a size signal alone left Claude Code's screen half drawn, Mac test
+  # 2026-12-20). The session's own start keeps -r winch: its terminal has
+  # the screen already.
+  $_CBOX_CMD exec -it "$cname" dtach -a "$(_cbox_session_sock "$csid")" -E -z -r ctrl_l || true
   rm -f "$mark"
   if [[ "$(_cbox_session_state "$cname" "$csid")" == ended ]]; then
     echo "Session ended."

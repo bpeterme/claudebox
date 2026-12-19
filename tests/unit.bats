@@ -1871,7 +1871,7 @@ _dtach_session() {
   [ "$status" -eq 0 ]
   [ "$output" = "Detached: the session keeps running. Back: cbox attach" ]
   [ "$(sed -n 2p "$log")" = "exec box python3 $_CBOX_SESSION_HELPER detach 7-7" ]
-  [ "$(sed -n 3p "$log")" = "exec -it box dtach -a /tmp/cbox-session-7-7.sock -E -z -r winch" ]
+  [ "$(sed -n 3p "$log")" = "exec -it box dtach -a /tmp/cbox-session-7-7.sock -E -z -r ctrl_l" ]
   ls "$_CBOX_SESSION_DIR"/.cbox-attach-* 2>/dev/null && false
   # The session ends while attached.
   _fake_runtime() {

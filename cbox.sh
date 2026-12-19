@@ -1216,6 +1216,19 @@ _cbox_keeper_log() {
   echo "$CBOX_DATA_DIR/.keeper-$1.log"
 }
 
+# A closed cmux pane keeps sending HUP to its process group, which the keeper
+# stays in. The keeper ignores it, and so do the commands it starts, but the
+# runtime's CLI sets its own handler and died of it mid-check (the keeper then
+# took the container for stopped and closed the session; Mac test
+# 2026-12-20). In the keeper, each runtime call runs in a session of its own.
+_cbox_keeper_isolate() {
+  _CBOX_SETSID_PY='import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])'
+  # shellcheck disable=SC2329  # they replace the commands of the same name
+  container() { python3 -c "$_CBOX_SETSID_PY" container "$@"; }
+  # shellcheck disable=SC2329
+  docker() { python3 -c "$_CBOX_SETSID_PY" docker "$@"; }
+}
+
 _cbox_keeper_say() {
   echo "$(date '+%Y-%m-%d %H:%M:%S') $*"
 }
@@ -1235,6 +1248,7 @@ _cbox_session_detach() {
     local log; log=$(_cbox_keeper_log "$name")
     [[ ! -f "$log" ]] || { tail -n 200 "$log" > "$log.tmp" 2>/dev/null && mv "$log.tmp" "$log"; } || true
     exec >>"$log" 2>&1 </dev/null 3>&- 7>&- 8>&-
+    _cbox_keeper_isolate
     # Its own PID (no $BASHPID in macOS's bash 3.2): sh's parent is this subshell.
     # shellcheck disable=SC2030  # the keeper's own, on purpose
     _CBOX_MARK_PID=$(exec sh -c 'echo "$PPID"')
@@ -1242,7 +1256,8 @@ _cbox_session_detach() {
     _cbox_awake_start "$_CBOX_MARK_PID"
     local why=""
     while sleep "$_CBOX_KEEP_POLL"; do
-      _cbox_running "$name" || { why="the container is not running"; break; }
+      # Twice: one failed check is no stopped container.
+      _cbox_running "$name" || { sleep 2; _cbox_running "$name"; } || { why="the container is not running"; break; }
       [[ "$(_cbox_session_state "$name" "$sid")" != ended ]] || { why="the agent ended"; break; }
     done
     _cbox_keeper_say "session $sid: $why; closing it"

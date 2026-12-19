@@ -1966,6 +1966,23 @@ _dtach_session() {
   [[ "$output" != *$'\n'"detach ebox "* ]]
 }
 
+@test "_cbox_keeper_isolate: the keeper's runtime calls run in a session of their own" {
+  mkdir -p "$BATS_TMPDIR/iso-bin"
+  for rt in container docker; do
+    printf '#!/bin/sh\nexec python3 -c "import os; print(os.getsid(0), os.getpid())"\n' > "$BATS_TMPDIR/iso-bin/$rt"
+    chmod +x "$BATS_TMPDIR/iso-bin/$rt"
+  done
+  local mine; mine=$(python3 -c 'import os; print(os.getsid(0))')
+  run bash -c "PATH='$BATS_TMPDIR/iso-bin':\$PATH; source '$CBOX_SH'; _cbox_keeper_isolate; container ls; docker ps"
+  [ "${#lines[@]}" -eq 2 ]
+  local l sid pid
+  for l in "${lines[@]}"; do
+    read -r sid pid <<<"$l"
+    [ "$sid" = "$pid" ] && [ "$sid" != "$mine" ] || { echo "$l (test: $mine)"; false; }
+  done
+  rm -rf "$BATS_TMPDIR/iso-bin"
+}
+
 @test "_cbox_terminal_reset: turns the agent's terminal modes off, only on a terminal" {
   run _cbox_terminal_reset
   [ -z "$output" ]

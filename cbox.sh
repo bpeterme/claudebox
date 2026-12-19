@@ -76,6 +76,7 @@ EOF
       done
       cat <<'EOF'
   cbox resume                  continue a session: pick one (or <id>, --last)
+  cbox attach                  back into a running session, from any terminal
   cbox <agent> <words>         passes the words on: cbox claude --model <name>
   cbox safe shell              example: a zsh shell in a safe container
 
@@ -933,10 +934,22 @@ _cbox_resolve_path() {
 # session tracking (multi-instance safety)
 # ---------------------------------------------------------
 
+# One folder for every login of this user: on a Mac, an SSH login may lack
+# the desktop's TMPDIR, and would then not see the desktop's sessions (nor
+# they its own). getconf names the same per-user folder for both.
 _CBOX_SESSION_DIR="${TMPDIR:-/tmp}"
+if [[ "$OSTYPE" == darwin* ]]; then
+  _cbox_d=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null) && [[ -d "$_cbox_d" ]] && _CBOX_SESSION_DIR="${_cbox_d%/}"
+  unset _cbox_d
+fi
 
+# A session's marker: .cbox-active-<container>-<pid of the cbox process that
+# owns it>. It holds the session's id in the container (_sid; cbox attach
+# finds sessions by it) and, once the session runs on without a terminal, a
+# second line "detached". _CBOX_MARK_PID: the owner, when it is not this
+# process ($$) but its background keeper (_cbox_session_detach).
 _cbox_session_start() {
-  touch "$_CBOX_SESSION_DIR/.cbox-active-${1}-$$"
+  printf '%s\n' "${2:-}" > "$_CBOX_SESSION_DIR/.cbox-active-${1}-${_CBOX_MARK_PID:-$$}"
 }
 
 # Removes this session's marker, cleans stale markers (dead PIDs), and
@@ -944,7 +957,7 @@ _cbox_session_start() {
 # was the last one.
 _cbox_session_end() {
   local name="$1" f pid others=1
-  rm -f "$_CBOX_SESSION_DIR/.cbox-active-${name}-$$"
+  rm -f "$_CBOX_SESSION_DIR/.cbox-active-${name}-${_CBOX_MARK_PID:-$$}"
   while IFS= read -r f; do
     pid="${f##*-}"
     if ps -p "$pid" >/dev/null 2>&1; then
@@ -999,6 +1012,149 @@ _cbox_session_pidfile() {
   echo "/tmp/cbox-session-$1.pid"
 }
 
+# The session's dtach socket: the agent runs under dtach, so a terminal can
+# leave it (detach) and another come back to it (cbox attach).
+_cbox_session_sock() {
+  echo "/tmp/cbox-session-$1.sock"
+}
+
+# How long a background keeper waits between its checks of a detached session.
+_CBOX_KEEP_POLL="${_CBOX_KEEP_POLL:-20}"
+
+# The container's helper for detachable sessions (written at each session
+# start, see _cbox_session_py): the host's checks and /cbox:detach use it.
+_CBOX_SESSION_HELPER="/home/claude/.cache/cbox/cbox-session"
+
+_cbox_session_py() {
+  cat <<'PYEOF2'
+#!/usr/bin/env python3
+"""cbox-session: detachable cbox sessions (dtach) inside the container.
+
+  alive <id>          prints detached (runs under dtach), plain (runs without
+                      dtach: a container from an older image) or ended (its
+                      files are removed)
+  detach <id>         ends the terminals attached to the session (dtach's
+                      clients); the session runs on
+  hook                Claude Code's UserPromptSubmit hook: /detach and
+                      /cbox:detach detach this session (CBOX_SESSION_ID)
+"""
+import json, os, re, signal, sys
+
+
+def files(sid):
+    return f"/tmp/cbox-session-{sid}.pid", f"/tmp/cbox-session-{sid}.sock"
+
+
+def valid(sid):
+    return re.fullmatch(r"[0-9]+-[0-9]+", sid or "") is not None
+
+
+def session_pid(sid):
+    """The session's first process, if it still runs: checked by its
+    environment, so a PID reused after a container restart never counts."""
+    try:
+        pid = int(open(files(sid)[0]).read().strip())
+        env = open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
+    except (OSError, ValueError):
+        return None
+    return pid if f"CBOX_SESSION_ID={sid}".encode() in env else None
+
+
+def alive(sid):
+    if not valid(sid):
+        return "ended"
+    if session_pid(sid) is None:
+        for f in files(sid):
+            try:
+                os.unlink(f)
+            except OSError:
+                pass
+        return "ended"
+    return "detached" if os.path.exists(files(sid)[1]) else "plain"
+
+
+def parent(pid):
+    try:
+        return int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def detach(sid):
+    """Ends dtach's clients of the session's socket; its master (the parent
+    of the session's first process) and the session run on."""
+    pid = session_pid(sid) if valid(sid) else None
+    if pid is None:
+        return 0
+    master, sock, n = parent(pid), files(sid)[1].encode(), 0
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) == master:
+            continue
+        try:
+            argv = open(f"/proc/{d}/cmdline", "rb").read().split(b"\0")
+        except OSError:
+            continue
+        if os.path.basename(argv[0]) == b"dtach" and sock in argv:
+            try:
+                os.kill(int(d), signal.SIGTERM)
+                n += 1
+            except OSError:
+                pass
+    return n
+
+
+def hook():
+    try:
+        prompt = str(json.load(sys.stdin).get("prompt", "")).strip()
+    except (ValueError, AttributeError):
+        return
+    if prompt not in ("/detach", "/cbox:detach"):
+        return
+    sid = os.environ.get("CBOX_SESSION_ID", "")
+    if alive(sid) == "detached":
+        reason = "Detached: this session keeps running. Back: cbox attach"
+    else:
+        reason = ("This session cannot detach: its container was made from an older image. "
+                  "Run cbox rebuild, then cbox reset in the project.")
+        sid = ""
+    print(json.dumps({"decision": "block", "reason": reason}), flush=True)
+    if sid:
+        detach(sid)
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    arg = sys.argv[2] if len(sys.argv) > 2 else ""
+    if cmd == "alive":
+        print(alive(arg))
+    elif cmd == "detach":
+        print(detach(arg))
+    elif cmd == "hook":
+        hook()
+    else:
+        sys.exit(__doc__)
+PYEOF2
+}
+
+# Shell line (the session's zsh) that writes the helper before the agent starts.
+_cbox_session_helper_run() {
+  local b64
+  b64=$(_cbox_session_py | base64 | tr -d '\n')
+  printf '%s' "mkdir -p ${_CBOX_SESSION_HELPER%/*} && print -rn -- '$b64' | base64 -d >| $_CBOX_SESSION_HELPER && chmod 755 $_CBOX_SESSION_HELPER"
+}
+
+# The session's state in the container: detached (it runs under dtach, with or
+# without a terminal), plain (it runs without dtach), ended, or unknown (the
+# check failed). Always returns 0.
+_cbox_session_state() {
+  local out
+  out=$($_CBOX_CMD exec "$1" python3 "$_CBOX_SESSION_HELPER" alive "$2" 2>/dev/null) || out=""
+  case "$out" in
+    detached|plain|ended) echo "$out" ;;
+    *) echo unknown ;;
+  esac
+}
+
 # A closed terminal (e.g. a closed cmux pane) ends cbox and the runtime's exec
 # client, but the runtime keeps the exec'd process running in the container:
 # an agent left behind, holding memory. Ends the session's processes there
@@ -1012,11 +1168,170 @@ _cbox_session_hangup() {
     pkill -HUP -s "$p"; sleep 2; pkill -KILL -s "$p"; exit 0' sh "$(_cbox_session_pidfile "$2")" || true
 }
 
+# Running sessions cbox can attach to, from their markers: one line
+# "<container> <id> <state>" each, state "detached" (no terminal shows it) or
+# "attached". $1: only this container's.
+_cbox_sessions() {
+  local f base pid name sid state
+  while IFS= read -r f; do
+    base="${f##*/.cbox-active-}"; pid="${base##*-}"; name="${base%-*}"
+    [[ "$pid" =~ ^[0-9]+$ && -n "$name" && "$base" == *-* ]] || continue
+    [[ -z "${1:-}" || "$name" == "$1" ]] || continue
+    ps -p "$pid" >/dev/null 2>&1 || continue
+    sid="" state=""
+    { IFS= read -r sid; IFS= read -r state; } < "$f" 2>/dev/null || true
+    [[ "$sid" =~ ^[0-9]+-[0-9]+$ ]] || continue
+    if [[ "$state" == detached ]] && ! _cbox_session_attached "$sid"; then
+      state=detached
+    else
+      state=attached
+    fi
+    echo "$name $sid $state"
+  done < <(find "$_CBOX_SESSION_DIR" -maxdepth 1 -name '.cbox-active-*' 2>/dev/null | sort)
+  return 0
+}
+
+# True while a cbox attach shows session $1 (its marker: .cbox-attach-<id>-<pid>).
+_cbox_session_attached() {
+  local f pid
+  while IFS= read -r f; do
+    pid="${f##*-}"
+    [[ "$pid" =~ ^[0-9]+$ ]] && ps -p "$pid" >/dev/null 2>&1 && return 0
+    rm -f "$f"
+  done < <(find "$_CBOX_SESSION_DIR" -maxdepth 1 -name ".cbox-attach-$1-*" 2>/dev/null)
+  return 1
+}
+
+_cbox_session_label() {
+  case "$1" in
+    detached) echo "detached" ;;
+    *) echo "in a terminal" ;;
+  esac
+}
+
+# The session runs on without a terminal (it was detached, or its terminal
+# closed). A background keeper takes over this process's part: the marker,
+# keep-awake, the mic grant, and the teardown once the agent ends
+# (_cbox_session_close, with the arguments after $2). This process returns at
+# once. The keeper ignores HUP, so a closed terminal or SSH login leaves it.
+_cbox_session_detach() {
+  local name="$1" sid="$2"
+  shift 2
+  (
+    trap '' HUP INT
+    # No terminal, and no pipe of the caller's held open.
+    exec >/dev/null 2>&1 </dev/null 3>&- 7>&- 8>&-
+    # Its own PID (no $BASHPID in macOS's bash 3.2): sh's parent is this subshell.
+    # shellcheck disable=SC2030  # the keeper's own, on purpose
+    _CBOX_MARK_PID=$(exec sh -c 'echo "$PPID"')
+    _cbox_awake_start "$_CBOX_MARK_PID"
+    while sleep "$_CBOX_KEEP_POLL"; do
+      _cbox_running "$name" || break
+      [[ "$(_cbox_session_state "$name" "$sid")" != ended ]] || break
+    done
+    _cbox_session_close "$name" "$@"
+    # --keep: the container's timer starts now (stop_on_exit is "no").
+    [[ "${4:-}" != no ]] || _cbox_keepalive "$name"
+  ) &
+  local keeper=$! grant
+  disown "$keeper" 2>/dev/null || true
+  # Before this process ends: another session's end must never find this
+  # session's marker stale (and stop the container under it).
+  printf '%s\ndetached\n' "$sid" > "$_CBOX_SESSION_DIR/.cbox-active-${name}-${keeper}"
+  rm -f "$_CBOX_SESSION_DIR/.cbox-active-${name}-$$"
+  grant=$(_cbox_mic_grant "$name" "$$")
+  [[ ! -e "$grant" ]] || mv "$grant" "$(_cbox_mic_grant "$name" "$keeper")"
+  return 0
+}
+
+# cbox attach [<container>]: back into a running session, from any terminal
+# (the Mac, an SSH login, another tab). Without a name: this project's
+# sessions, or else every container's. A session another terminal still shows
+# is taken over: that terminal detaches, and the session gets this one's size.
+_cbox_attach() {
+  local want="${1:-}" here="${2:-}" list n line choice i cname csid cstate
+  list=$(_cbox_sessions "${want:-$here}")
+  [[ -n "$list" || -n "$want" ]] || list=$(_cbox_sessions)
+  n=$(grep -c . <<<"$list" || true)
+  if (( n == 0 )); then
+    # shellcheck disable=SC2016  # the quotes are text; $want expands
+    echo "No running session${want:+ in '$want'} to attach to. Start one: cbox  (or continue an earlier one: cbox resume)"
+    return 1
+  fi
+  line=$(head -1 <<<"$list")
+  if (( n > 1 )); then
+    echo "Running sessions:"
+    i=0
+    while read -r cname csid cstate; do
+      i=$((i + 1))
+      printf '  %d  %s  (%s)\n' "$i" "$cname" "$(_cbox_session_label "$cstate")"
+    done <<<"$list"
+    if [[ ! -t 0 ]]; then
+      echo "✘ Pick one in a terminal."
+      return 1
+    fi
+    printf 'Attach to which one? [1-%d] ' "$n"
+    read -r choice || choice=""
+    if ! [[ "$choice" =~ ^[0-9]+$ ]] || (( choice < 1 || choice > n )); then
+      echo "Nothing attached."
+      return 1
+    fi
+    line=$(sed -n "${choice}p" <<<"$list")
+  fi
+  read -r cname csid cstate <<<"$line"
+  if _cbox_system_down; then
+    echo "✘ Apple's container system is not running, so cbox cannot attach."
+    return 1
+  fi
+  case "$(_cbox_session_state "$cname" "$csid")" in
+    ended)
+      echo "That session has just ended."
+      return 1 ;;
+    plain)
+      echo "✘ That session runs in a container made from an older image: it cannot be attached."
+      echo "  For later sessions: cbox rebuild, then cbox reset in the project."
+      return 1 ;;
+  esac
+  # Take it over from any other terminal.
+  $_CBOX_CMD exec "$cname" python3 "$_CBOX_SESSION_HELPER" detach "$csid" >/dev/null 2>&1 || true
+  local mark="$_CBOX_SESSION_DIR/.cbox-attach-$csid-$$"
+  : > "$mark"
+  $_CBOX_CMD exec -it "$cname" dtach -a "$(_cbox_session_sock "$csid")" -E -z -r winch || true
+  rm -f "$mark"
+  if [[ "$(_cbox_session_state "$cname" "$csid")" == ended ]]; then
+    echo "Session ended."
+  else
+    _cbox_detach_line_clear
+    echo "Detached: the session keeps running. Back: cbox attach"
+  fi
+}
+
+# dtach's client, ended by cbox-session detach, says "[got signal 15 - dying]":
+# cbox's own line replaces it.
+_cbox_detach_line_clear() {
+  [[ -t 1 ]] && printf '\033[1A\033[2K\r'
+  return 0
+}
+
+# For cbox list: the running sessions, if any.
+_cbox_sessions_show() {
+  local list cname csid cstate
+  list=$(_cbox_sessions)
+  [[ -n "$list" ]] || return 0
+  echo
+  echo "Sessions (back into one: cbox attach <name>):"
+  while read -r cname csid cstate; do
+    printf '  %-24s %s\n' "$cname" "$(_cbox_session_label "$cstate")"
+  done <<<"$list"
+}
+
 # Asks the container itself whether any exec session is still attached.
 # Exec'd processes run with PPID 0 (PID 1 is the runtime's init); the probe's
 # own `ps` and the command that keeps the container running (`tail`, also
 # with PPID 0 in containers without an init) are excluded, and so is the tunnel's
-# container side (cbox-tunnel serve: an exec too, but no session). Returns 0 if a session is active,
+# container side (cbox-tunnel serve: an exec too, but no session), and cbox's
+# own checks (cbox-session). A detached session's dtach (whose parent is init,
+# not the runtime) is a session. Returns 0 if a session is active,
 # 1 if none, 2 if the probe failed (caller must not treat that as "none").
 # Marker files alone can outlive their session (interrupted cbox in a
 # still-open shell, or macOS PID reuse), so this is the ground truth.
@@ -1024,7 +1339,8 @@ _cbox_container_has_sessions() {
   local out
   out=$($_CBOX_CMD exec "$1" ps -eo pid=,ppid=,comm=,args= 2>/dev/null) || return 2
   [[ -n "$out" ]] || return 2
-  awk '$2 == 0 && $1 != 1 && $3 != "ps" && $3 != "tail" && !/cbox-tunnel serve/ { found = 1 }
+  awk '$2 == 0 && $1 != 1 && $3 != "ps" && $3 != "tail" && !/cbox-tunnel serve/ && !/cbox-session (alive|detach)/ { found = 1 }
+       $3 == "dtach" { found = 1 }
        END { exit !found }' <<<"$out"
 }
 
@@ -1194,7 +1510,8 @@ _cbox_mic_build() {
 # input runs: one file per session, named after its cbox process (a crashed
 # session's file grants nothing).
 _cbox_mic_grant() {
-  echo "$CBOX_DATA_DIR/.tunnel-$1.mic-${2-$$}"
+  # shellcheck disable=SC2031  # set in the keeper, read there
+  echo "$CBOX_DATA_DIR/.tunnel-$1.mic-${2-${_CBOX_MARK_PID:-$$}}"
 }
 
 # Voice input for this session: the grant, and cbox-rec as the container's
@@ -1387,7 +1704,7 @@ _cbox_awake_start() {
     # drops it on battery and takes it up again when plugged back in.
     local flag=-i
     [[ "$want" == "ac" ]] && flag=-s
-    caffeinate "$flag" -w $$ >/dev/null 2>&1 </dev/null &
+    caffeinate "$flag" -w "${1:-$$}" >/dev/null 2>&1 </dev/null &
     _CBOX_AWAKE_PID=$!
     # Out of the job list: macOS's bash 3.2 would print "Terminated" when
     # _cbox_awake_stop ends it.
@@ -1407,7 +1724,7 @@ _cbox_awake_start() {
     fi
     # shellcheck disable=SC2016  # expanded by the helper's sh
     systemd-inhibit --what=idle:sleep --who=cbox --why="cbox session" --mode=block \
-      sh -c 'while kill -0 "$1" 2>/dev/null; do sleep 5; done' sh $$ >/dev/null 2>&1 </dev/null &
+      sh -c 'while kill -0 "$1" 2>/dev/null; do sleep 5; done' sh "${1:-$$}" >/dev/null 2>&1 </dev/null &
     _CBOX_AWAKE_PID=$!
     disown "$_CBOX_AWAKE_PID" 2>/dev/null || true
     # Refused (no logind, or polkit says no): the helper is gone at once.
@@ -5108,6 +5425,7 @@ PYEOF
 # cbox-mail-watch); $2 non-empty: spoken replies (see cbox-say); $3 non-empty:
 # on a cbox account, /account (see cbox-account); $4 non-empty: voice input on
 # a cbox account, whose proxy is the claude process's only (_cbox_voice_route).
+# Always: /cbox:detach (see cbox-session).
 _cbox_hooks_json() {
   local dir="${_CBOX_MCP_RELAY%/*}" start=() stop=() prompt=() arm
   if [[ -n "$1" ]]; then
@@ -5126,6 +5444,8 @@ _cbox_hooks_json() {
   # Claude Code runs CLAUDE_ENV_FILE before each Bash command.
   # shellcheck disable=SC2016  # expanded by the hook's shell
   [[ -z "${4:-}" ]] || start+=('{"type":"command","command":"[ -z \"$CLAUDE_ENV_FILE\" ] || echo unset HTTPS_PROXY https_proxy NO_PROXY no_proxy NODE_EXTRA_CA_CERTS >> \"$CLAUDE_ENV_FILE\"","timeout":10}')
+  # /cbox:detach: in every session that gets these hooks.
+  prompt+=("{\"type\":\"command\",\"command\":\"$_CBOX_SESSION_HELPER hook\",\"timeout\":10}")
   local out="" ev
   for ev in SessionStart Stop UserPromptSubmit; do
     local -a hooks=()
@@ -5142,9 +5462,10 @@ _cbox_hooks_json() {
 
 # Shell lines (the session's zsh) that write cbox's Claude Code plugin to
 # _CBOX_PLUGIN, so its commands autocomplete and a key can run them
-# ("command:cbox:quiet"). $1 non-empty: /cbox:quiet, /cbox:mute and
-# /cbox:unmute (spoken replies); $2 non-empty: /cbox:account. Their text never
-# reaches Claude: cbox-say quiet and cbox-account block it.
+# ("command:cbox:quiet"). Always: /cbox:detach. $1 non-empty: /cbox:quiet,
+# /cbox:mute and /cbox:unmute (spoken replies); $2 non-empty: /cbox:account.
+# Their text never reaches Claude: cbox-session hook, cbox-say quiet and
+# cbox-account block it.
 _cbox_plugin_run() {
   local manifest name text hint body
   manifest=$(printf '{"name":"cbox","description":"cbox session commands"}\n' | base64 | tr -d '\n')
@@ -5152,6 +5473,7 @@ _cbox_plugin_run() {
     " && print -rn -- '$manifest' | base64 -d >| $_CBOX_PLUGIN/.claude-plugin/plugin.json"
   while IFS='|' read -r name text hint; do
     case "$name" in
+      detach) ;;
       account) [[ -n "${2:-}" ]] || continue ;;
       *) [[ -n "${1:-}" ]] || continue ;;
     esac
@@ -5163,6 +5485,7 @@ quiet|Stop reading the current reply aloud|
 mute|Stop reading aloud for the rest of this session|
 unmute|Read replies aloud again in this session|
 account|Show the Claude account, or switch to another|[name]
+detach|Leave this session running and return to the terminal|
 CMDS
 }
 
@@ -9295,7 +9618,7 @@ agent.builtin=true
 agent.mac=~/.claude'
 
 # Words an agent folder may not take: cbox's commands and start words.
-_CBOX_AGENT_RESERVED=" claude safe shell keepalive resume list stop reset prune rebuild update doctor mcp warden account version help cdot flux "
+_CBOX_AGENT_RESERVED=" claude safe shell keepalive resume attach list stop reset prune rebuild update doctor mcp warden account version help cdot flux "
 
 # The agents' names, claude first; a folder with a reserved or odd name is
 # left out with a warning.
@@ -9569,15 +9892,16 @@ _cbox_agent_claude_start() {
   # Claude Code takes one --settings: cbox's settings for this session go into
   # one file. Safe sessions: WebFetch without Claude Code's question; a host
   # not on the allow list is asked about on the host instead. Mail (normal
-  # only) wakes the idle agent, spoken replies read the closing message aloud:
-  # hooks next to (not in) the user's settings.json.
+  # only) wakes the idle agent, spoken replies read the closing message aloud,
+  # /cbox:detach (every normal session) leaves it running: hooks next to (not
+  # in) the user's settings.json.
   local _json="" _file="" _account=""
   # /account: in every normal session on a cbox account (it also says how to
   # switch when this session connects directly).
   [[ "$mode" != "safe" && -n "${_CBOX_ACCOUNT_ALIAS:-}" ]] && _account=1
   if [[ "$mode" == "safe" ]]; then
     _json=$(_cbox_safe_settings_json); _file=$_CBOX_SAFE_SETTINGS
-  elif [[ -n "$_warden_mail$_warden_say$_account" ]]; then
+  else
     _json=$(_cbox_hooks_json "$_warden_mail" "$_warden_say" "$_account" "${_CBOX_VOICE_ROUTE:-}"); _file=$_CBOX_HOOKS
     # Spoken replies: the hook's helper (cbox-say), next to the MCP relay.
     if [[ -n "$_warden_say" ]] && ! _cbox_say_py | _cbox_put "$name" "${_CBOX_MCP_RELAY%/*}/cbox-say"; then
@@ -9600,7 +9924,7 @@ _cbox_agent_claude_start() {
     _json=$(printf '%s\n' "$_json" | base64 | tr -d '\n')
     _run="mkdir -p ${_file%/*} && print -rn -- '$_json' | base64 -d >| $_file; $_run --settings $_file"
   fi
-  [[ -n "$_warden_say$_account" && "$mode" != "safe" ]] &&
+  [[ "$mode" != "safe" ]] &&
     _run="$(_cbox_plugin_run "$_warden_say" "$_account"); $_run --plugin-dir $_CBOX_PLUGIN"
   [[ -z "${_worktree:-}" ]] || _run+=" --worktree"
   return 0
@@ -12283,7 +12607,10 @@ _cbox_enter() {
 
   # CBOX_CONTAINER tells tools such as flux they run in a claudebox container
   # rather than on a host, which on Linux they cannot tell from the OS alone.
-  local _exec_args=(-it -w "/Workspace/$name" -e "CBOX_CONTAINER=$name")
+  # CBOX_SESSION_ID: the session's id in the container (its PID and dtach
+  # files, /cbox:detach).
+  local _sid="$$-$RANDOM"
+  local _exec_args=(-it -w "/Workspace/$name" -e "CBOX_CONTAINER=$name" -e "CBOX_SESSION_ID=$_sid")
   # Which terminal window this session runs in, for host MCP servers (relay).
   _exec_args+=(-e "CBOX_SESSION_TERM=$(_cbox_session_term)")
   # The agent's own start command (agents/<name>/agent.conf), e.g. Codex's
@@ -12303,6 +12630,9 @@ _cbox_enter() {
   [[ -n "$_g" ]] && _exec_args+=(-e "TZ=$_g")
   _cbox_mask_check "$name" "$mode"
   _cbox_ports_check "$name" "$mode"
+  if _cbox_sessions "$name" | grep -q ' detached$'; then
+    echo "ℹ  A detached session runs in this project: cbox attach"
+  fi
   _cbox_memory_check "$name"
   if [[ -n "${_CBOX_ACCOUNT_ONCE:-}" ]] && ! _cbox_agent_can "$agent_bin" account; then
     echo "ℹ  --account applies to Claude Code only; $(_cbox_agent_conf "$agent_bin" title) keeps its own login."
@@ -12418,21 +12748,56 @@ _cbox_enter() {
   _cbox_git_guard_start "$name" || true
   _cbox_awake_start
   _cbox_on_start "$name" "${_exec_args[@]}"
-  _cbox_session_start "$name"
+  _cbox_session_start "$name" "$_sid"
   _cbox_busy_end
 
-  # The session's PID, for _cbox_session_hangup when the terminal closes. It
-  # is also the session's id in the container: the runtime starts each exec in
-  # a session of its own. Nothing runs after $_run, so zsh still execs into
-  # the agent; the hangup removes the file, the container's restart the rest.
-  local _sid="$$-$RANDOM"
-  _run="print \$\$ >| $(_cbox_session_pidfile "$_sid"); $_run"
-  trap '_cbox_session_hangup "$name" "$_sid"' HUP TERM
+  # The session's PID, for _cbox_session_hangup and cbox-session. It is also
+  # the session's id in the container: the runtime starts each exec in a
+  # session of its own (dtach's master does the same for the agent). Nothing
+  # runs after $_run, so zsh still execs into the agent; the session's end
+  # removes the file, the container's restart the rest.
+  _run="$(_cbox_session_helper_run); print \$\$ >| $(_cbox_session_pidfile "$_sid"); $_run"
+  # A closed terminal (or SSH login) detaches: the agent runs on under dtach.
+  # Without dtach (a container from an older image), it ends the session, as
+  # TERM does (_cbox_session_hangup).
+  local _hup=""
+  trap '_hup=1; exec >/dev/null 2>&1 </dev/null' HUP
+  trap '_cbox_session_hangup "$name" "$_sid"' TERM
 
   # The agent's exit status is irrelevant here, but under the script's
   # `set -e` a non-zero one would skip every teardown step below —
   # including stopping the container.
-  CLAUDE_CODE_OAUTH_TOKEN="${_CBOX_ACCOUNT_TOKEN:-}" $_CBOX_CMD exec "${_exec_args[@]}" "$name" zsh -ic "$_run" || true
+  # shellcheck disable=SC2016  # expanded by the container's zsh
+  CLAUDE_CODE_OAUTH_TOKEN="${_CBOX_ACCOUNT_TOKEN:-}" $_CBOX_CMD exec "${_exec_args[@]}" "$name" zsh -c \
+    'command -v dtach >/dev/null && exec dtach -c "$1" -E -z -r winch zsh -ic "$2"; exec zsh -ic "$2"' \
+    zsh "$(_cbox_session_sock "$_sid")" "$_run" || true
+
+  case "$(_cbox_session_state "$name" "$_sid")" in
+    detached)
+      trap - HUP TERM
+      if [[ -z "$_hup" ]]; then
+        _cbox_busy_end
+        local _who="The shell"
+        [[ "$command" == "zsh" ]] || _who=$(_cbox_agent_conf "$agent_bin" title || echo "$agent_bin")
+        _cbox_detach_line_clear
+        echo "Detached: $_who keeps running. Back: cbox attach"
+      fi
+      _cbox_session_detach "$name" "$_sid" "$command" "$mode" "$agent_bin" "$stop_on_exit" "$_audio"
+      _CBOX_DETACHED=1
+      return 0 ;;
+    ended) ;;
+    # Runs without dtach, or the check failed: a closed terminal ends it.
+    *) [[ -z "$_hup" ]] || _cbox_session_hangup "$name" "$_sid" ;;
+  esac
+  _cbox_session_close "$name" "$command" "$mode" "$agent_bin" "$stop_on_exit" "$_audio"
+}
+
+# The end of a session (_cbox_enter), right after its agent, or later in a
+# detached session's keeper (_cbox_session_detach): notes, cdot's push, and
+# when it was the container's last session, the container's stop and the
+# host side's teardown.
+_cbox_session_close() {
+  local name="$1" command="$2" mode="$3" agent_bin="$4" stop_on_exit="$5" _audio="$6" _a
   [[ -z "${_CBOX_ACCOUNT_ALIAS:-}" ]] || _cbox_account_age_check "$_CBOX_ACCOUNT_ALIAS"
   _cbox_account_live_end "$name"
   # After the session: what each agent in the image would tell you.
@@ -12817,7 +13182,7 @@ cbox() {
   name=$(_cbox_name)
 
   case "$subcommand" in
-    ""|stop|reset|rebuild|update|list|prune)
+    ""|attach|stop|reset|rebuild|update|list|prune)
       _cbox_require_runtime || return 1 ;;
   esac
 
@@ -12923,6 +13288,11 @@ cbox() {
       else
         docker ps -a --filter "label=$CBOX_LABEL"
       fi
+      _cbox_sessions_show
+      ;;
+
+    attach)
+      _cbox_attach "${2:-}" "$name"
       ;;
 
     prune)
@@ -12961,7 +13331,8 @@ cbox() {
       _cbox_ensure "$name" "$_mode" || return 1
       if [[ -n "$_keep" ]]; then
         _cbox_enter "$name" "$_run" "no"
-        _cbox_keepalive "$name"
+        # A detached session's keeper starts the timer when the agent ends.
+        [[ -n "${_CBOX_DETACHED:-}" ]] || _cbox_keepalive "$name"
       else
         _cbox_enter "$name" "$_run"
       fi
@@ -13067,11 +13438,12 @@ _cbox_complete() {
   fi
   case "$*" in
     "")
-      printf '%s\n' -v --verbose --awake --no-awake --account --keep safe shell resume ${words[@]+"${words[@]}"} list stop reset \
+      printf '%s\n' -v --verbose --awake --no-awake --account --keep safe shell resume ${words[@]+"${words[@]}"} attach list stop reset \
         prune rebuild update doctor mcp warden account version help
       ;;
     help)                           printf '%s\n' warden account mcp ;;
     stop|reset)                     _cbox_system_down || _cbox_list_names ;;
+    attach)                         _cbox_sessions | awk '{ print $1 }' | sort -u ;;
     mcp)                            printf '%s\n' list import help ;;
     account)                        printf '%s\n' list add use remove help ;;
     "account use"|"account remove") _cbox_account_names ;;

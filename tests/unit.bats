@@ -1715,6 +1715,275 @@ _share_setup() {
   [ ! -e "$BATS_TMPDIR/ran" ]
 }
 
+# ---------------------------------------------------------------------------
+# Detachable sessions (dtach): cbox-session, the keeper, cbox attach
+# ---------------------------------------------------------------------------
+
+# A session as cbox starts it, without a terminal: dtach's master runs a shell
+# with the session's id that writes its PID, as the session's zsh does.
+_dtach_session() {
+  local sid="$1"
+  rm -f "/tmp/cbox-session-$sid.pid" "/tmp/cbox-session-$sid.sock"
+  CBOX_SESSION_ID=$sid dtach -n "/tmp/cbox-session-$sid.sock" -E sh -c 'echo $$ > "$0"; exec sleep 300' \
+    "/tmp/cbox-session-$sid.pid" </dev/null >/dev/null 2>&1 3>&-
+  for _ in $(seq 50); do [ -s "/tmp/cbox-session-$sid.pid" ] && break; sleep 0.1; done
+}
+
+@test "cbox-session: alive tells a dtach session from one without dtach and from an ended one" {
+  [[ "$(/usr/bin/uname)" != "Darwin" ]] || skip "runs in the Linux container (/proc)"
+  command -v dtach >/dev/null || skip "needs dtach"
+  _cbox_session_py > "$BATS_TMPDIR/cbox-session"
+  local h="$BATS_TMPDIR/cbox-session" sid="1$$-11"
+  _dtach_session "$sid"
+  [ "$(python3 "$h" alive "$sid")" = detached ]
+  # Without dtach: the process runs, no socket.
+  local plain="1$$-12"
+  CBOX_SESSION_ID=$plain sh -c 'echo $$ > "$0"; exec sleep 300' "/tmp/cbox-session-$plain.pid" </dev/null >/dev/null 2>&1 3>&- &
+  local pp=$!
+  for _ in $(seq 50); do [ -s "/tmp/cbox-session-$plain.pid" ] && break; sleep 0.1; done
+  [ "$(python3 "$h" alive "$plain")" = plain ]
+  kill "$pp"; wait "$pp" 2>/dev/null || true
+  # A PID that now belongs to another process (container restart) is no session.
+  echo $$ > "/tmp/cbox-session-1$$-13.pid"
+  [ "$(python3 "$h" alive "1$$-13")" = ended ]
+  [ ! -e "/tmp/cbox-session-1$$-13.pid" ]
+  [ "$(python3 "$h" alive "../x")" = ended ]
+  # The agent ends: so does the session, and its files go.
+  kill "$(cat "/tmp/cbox-session-$sid.pid")"
+  for _ in $(seq 50); do [ -e "/tmp/cbox-session-$sid.sock" ] || break; sleep 0.1; done
+  [ "$(python3 "$h" alive "$sid")" = ended ]
+  [ ! -e "/tmp/cbox-session-$sid.pid" ]
+}
+
+@test "cbox-session: detach and /cbox:detach end the attached terminals, never the session" {
+  [[ "$(/usr/bin/uname)" != "Darwin" ]] || skip "runs in the Linux container (/proc)"
+  command -v dtach >/dev/null || skip "needs dtach"
+  command -v script >/dev/null || skip "needs script"
+  _cbox_session_py > "$BATS_TMPDIR/cbox-session"
+  local h="$BATS_TMPDIR/cbox-session" sid="1$$-21"
+  _dtach_session "$sid"
+  local sock="/tmp/cbox-session-$sid.sock" agent; agent=$(cat "/tmp/cbox-session-$sid.pid")
+  # Two terminals attached.
+  script -qfc "dtach -a $sock -E" /dev/null </dev/null >/dev/null 2>&1 3>&- & local t1=$!
+  script -qfc "dtach -a $sock -E" /dev/null </dev/null >/dev/null 2>&1 3>&- & local t2=$!
+  for _ in $(seq 50); do [ "$(pgrep -fc "dtach -a $sock")" -ge 2 ] && break; sleep 0.1; done
+  [ "$(python3 "$h" detach "$sid")" = 2 ]
+  for _ in $(seq 50); do pgrep -f "dtach -a $sock" >/dev/null || break; sleep 0.1; done
+  ! pgrep -f "dtach -a $sock" >/dev/null
+  kill -0 "$agent"
+  [ "$(python3 "$h" alive "$sid")" = detached ]
+  wait "$t1" "$t2" 2>/dev/null || true
+  # The hook: other prompts pass untouched; /cbox:detach is blocked and detaches.
+  script -qfc "dtach -a $sock -E" /dev/null </dev/null >/dev/null 2>&1 3>&- & t1=$!
+  for _ in $(seq 50); do pgrep -f "dtach -a $sock" >/dev/null && break; sleep 0.1; done
+  run env CBOX_SESSION_ID="$sid" python3 "$h" hook <<<'{"prompt": "fix the bug"}'
+  [ -z "$output" ]
+  pgrep -f "dtach -a $sock" >/dev/null
+  run env CBOX_SESSION_ID="$sid" python3 "$h" hook <<<'{"prompt": " /cbox:detach "}'
+  [ "$output" = '{"decision": "block", "reason": "Detached: this session keeps running. Back: cbox attach"}' ]
+  for _ in $(seq 50); do pgrep -f "dtach -a $sock" >/dev/null || break; sleep 0.1; done
+  ! pgrep -f "dtach -a $sock" >/dev/null
+  kill -0 "$agent"
+  wait "$t1" 2>/dev/null || true
+  # Without dtach it says what to do, and ends nothing.
+  run env CBOX_SESSION_ID="1$$-99" python3 "$h" hook <<<'{"prompt": "/detach"}'
+  [[ "$output" == *'"decision": "block"'*"cannot detach"*"cbox rebuild, then cbox reset"* ]]
+  kill "$agent"
+}
+
+@test "_cbox_container_has_sessions: a detached session's dtach counts; cbox's own checks do not" {
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '    1     0 init  /sbin/init\n   50     1 dtach  dtach -c /tmp/cbox-session-1-2.sock -E -z -r winch zsh -ic x\n  900     0 ps  ps -eo\n'; }
+  run _cbox_container_has_sessions "myproject"
+  [ "$status" -eq 0 ]
+  _fake_runtime() { printf '    1     0 init  /sbin/init\n   60     0 python3  python3 %s alive 1-2\n  900     0 ps  ps -eo\n' "$_CBOX_SESSION_HELPER"; }
+  run _cbox_container_has_sessions "myproject"
+  [ "$status" -eq 1 ]
+}
+
+@test "_cbox_session_state: detached, plain, ended, else unknown" {
+  _CBOX_CMD=_fake_runtime
+  for st in detached plain ended; do
+    _fake_runtime() { [[ "$*" == "exec box python3 $_CBOX_SESSION_HELPER alive 1-2" ]] && echo "$st"; }
+    [ "$(_cbox_session_state box 1-2)" = "$st" ]
+  done
+  _fake_runtime() { echo "Error: XPC"; return 1; }
+  [ "$(_cbox_session_state box 1-2)" = unknown ]
+}
+
+@test "session markers: hold the session's id; _CBOX_MARK_PID names the owner" {
+  _CBOX_SESSION_DIR="$BATS_TMPDIR/marks"; rm -rf "$_CBOX_SESSION_DIR"; mkdir -p "$_CBOX_SESSION_DIR"
+  _cbox_session_start mbox "5-6"
+  [ "$(cat "$_CBOX_SESSION_DIR/.cbox-active-mbox-$$")" = "5-6" ]
+  _cbox_session_end mbox || true
+  [ ! -e "$_CBOX_SESSION_DIR/.cbox-active-mbox-$$" ]
+  _CBOX_MARK_PID=4242 _cbox_session_start mbox "5-7"
+  [ -e "$_CBOX_SESSION_DIR/.cbox-active-mbox-4242" ]
+  _CBOX_MARK_PID=4242 _cbox_session_end mbox || true
+  [ ! -e "$_CBOX_SESSION_DIR/.cbox-active-mbox-4242" ]
+}
+
+@test "_cbox_sessions: live sessions with an id, detached unless cbox attach shows them" {
+  _CBOX_SESSION_DIR="$BATS_TMPDIR/marks"; rm -rf "$_CBOX_SESSION_DIR"; mkdir -p "$_CBOX_SESSION_DIR"
+  sleep 300 >/dev/null 2>&1 3>&- & local a=$!
+  sleep 300 >/dev/null 2>&1 3>&- & local b=$!
+  printf '1-1\n' > "$_CBOX_SESSION_DIR/.cbox-active-my-box-$a"
+  printf '2-2\ndetached\n' > "$_CBOX_SESSION_DIR/.cbox-active-other-$b"
+  printf '3-3\ndetached\n' > "$_CBOX_SESSION_DIR/.cbox-active-gone-999999"
+  : > "$_CBOX_SESSION_DIR/.cbox-active-old-$a"           # an older cbox's marker: no id
+  run _cbox_sessions
+  [ "$output" = $'my-box 1-1 attached\nother 2-2 detached' ]
+  run _cbox_sessions other
+  [ "$output" = "other 2-2 detached" ]
+  : > "$_CBOX_SESSION_DIR/.cbox-attach-2-2-$a"
+  run _cbox_sessions other
+  [ "$output" = "other 2-2 attached" ]
+  : > "$_CBOX_SESSION_DIR/.cbox-attach-2-2-$a"; rm -f "$_CBOX_SESSION_DIR/.cbox-attach-2-2-$a"
+  : > "$_CBOX_SESSION_DIR/.cbox-attach-2-2-999999"
+  run _cbox_sessions other
+  [ "$output" = "other 2-2 detached" ]
+  [ ! -e "$_CBOX_SESSION_DIR/.cbox-attach-2-2-999999" ]
+  # cbox list shows them.
+  run _cbox_sessions_show
+  [[ "$output" == *"Sessions (back into one: cbox attach <name>):"*"my-box"*"in a terminal"*"other"*"detached"* ]]
+  rm -f "$_CBOX_SESSION_DIR"/.cbox-active-*
+  run _cbox_sessions_show
+  [ -z "$output" ]
+  kill "$a" "$b"; wait "$a" "$b" 2>/dev/null || true
+}
+
+@test "_cbox_attach: takes the session over, then says how it ended; one to pick, none, or too old" {
+  _CBOX_SESSION_DIR="$BATS_TMPDIR/marks"; rm -rf "$_CBOX_SESSION_DIR"; mkdir -p "$_CBOX_SESSION_DIR"
+  _CBOX_RUNTIME=docker _CBOX_CMD=_fake_runtime
+  local log="$BATS_TMPDIR/attach-log"; rm -f "$log"
+  _fake_runtime() {
+    echo "$*" >> "$log"
+    [[ "$*" != *"cbox-session alive"* ]] || cat "$BATS_TMPDIR/attach-state"
+  }
+  echo detached > "$BATS_TMPDIR/attach-state"
+  run _cbox_attach "" here
+  [ "$status" -eq 1 ]
+  [[ "$output" == "No running session to attach to. Start one: cbox"* ]]
+  sleep 300 >/dev/null 2>&1 3>&- & local a=$!
+  printf '7-7\ndetached\n' > "$_CBOX_SESSION_DIR/.cbox-active-box-$a"
+  # Elsewhere: no session in this project, so every container's.
+  run _cbox_attach "" here
+  [ "$status" -eq 0 ]
+  [ "$output" = "Detached: the session keeps running. Back: cbox attach" ]
+  [ "$(sed -n 2p "$log")" = "exec box python3 $_CBOX_SESSION_HELPER detach 7-7" ]
+  [ "$(sed -n 3p "$log")" = "exec -it box dtach -a /tmp/cbox-session-7-7.sock -E -z -r winch" ]
+  ls "$_CBOX_SESSION_DIR"/.cbox-attach-* 2>/dev/null && false
+  # The session ends while attached.
+  _fake_runtime() {
+    echo "$*" >> "$log"
+    [[ "$*" != *"dtach -a"* ]] || echo ended > "$BATS_TMPDIR/attach-state"
+    [[ "$*" != *"cbox-session alive"* ]] || cat "$BATS_TMPDIR/attach-state"
+  }
+  echo detached > "$BATS_TMPDIR/attach-state"
+  run _cbox_attach box here
+  [ "$output" = "Session ended." ]
+  run _cbox_attach nobox here
+  [[ "$output" == "No running session in 'nobox' to attach to."* ]]
+  # A container from an older image: no dtach to attach to.
+  echo plain > "$BATS_TMPDIR/attach-state"; rm -f "$log"
+  run _cbox_attach box here
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"older image"*"cbox rebuild, then cbox reset"* ]]
+  ! grep -q 'dtach -a' "$log"
+  # Two: a terminal picks.
+  sleep 300 >/dev/null 2>&1 3>&- & local b=$!
+  printf '8-8\n' > "$_CBOX_SESSION_DIR/.cbox-active-box2-$b"
+  run _cbox_attach "" here </dev/null
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"1  box  (detached)"*"2  box2  (in a terminal)"*"Pick one in a terminal."* ]]
+  kill "$a" "$b"; wait "$a" "$b" 2>/dev/null || true
+}
+
+@test "_cbox_session_detach: a keeper owns the marker, then closes the session when the agent ends" {
+  _CBOX_SESSION_DIR="$BATS_TMPDIR/marks"; rm -rf "$_CBOX_SESSION_DIR"; mkdir -p "$_CBOX_SESSION_DIR"
+  CBOX_DATA_DIR="$BATS_TMPDIR/data"; mkdir -p "$CBOX_DATA_DIR"
+  local st="$BATS_TMPDIR/keep-state" got="$BATS_TMPDIR/keep-closed"; rm -f "$got"
+  echo detached > "$st"
+  _CBOX_KEEP_POLL=0.1
+  _cbox_running() { true; }
+  _cbox_session_state() { cat "$st"; }
+  _cbox_awake_start() { echo "awake $1" >> "$got.awake"; }
+  _cbox_session_close() { echo "$* mark=$_CBOX_MARK_PID" > "$got"; }
+  _cbox_keepalive() { echo "keep $1" > "$got.keep"; }
+  _cbox_session_start kbox "9-9"
+  : > "$(_cbox_mic_grant kbox)"
+  _cbox_session_detach kbox "9-9" claude normal claude yes 0
+  local m; m=$(ls "$_CBOX_SESSION_DIR"/.cbox-active-kbox-*)
+  local keeper="${m##*-}"
+  [ "$keeper" != "$$" ]
+  kill -0 "$keeper"
+  [ "$(cat "$m")" = $'9-9\ndetached' ]
+  [ -e "$(_cbox_mic_grant kbox "$keeper")" ] && [ ! -e "$(_cbox_mic_grant kbox "$$")" ]
+  sleep 0.5
+  [ ! -e "$got" ]
+  echo ended > "$st"
+  for _ in $(seq 50); do [ -s "$got" ] && break; sleep 0.1; done
+  [ "$(cat "$got")" = "kbox claude normal claude yes 0 mark=$keeper" ]
+  [ "$(cat "$got.awake")" = "awake $keeper" ]
+  [ ! -e "$got.keep" ]
+  rm -f "$got" "$got.awake" "$m" "$(_cbox_mic_grant kbox "$keeper")"
+  # --keep (stop_on_exit no): the container's timer starts when the agent ends.
+  echo ended > "$st"
+  _cbox_session_start kbox "9-8"
+  _cbox_session_detach kbox "9-8" claude normal claude no 0
+  for _ in $(seq 50); do [ -s "$got.keep" ] && break; sleep 0.1; done
+  [ "$(cat "$got.keep")" = "keep kbox" ]
+  rm -f "$got" "$got.awake" "$got.keep" "$_CBOX_SESSION_DIR"/.cbox-active-kbox-*
+}
+
+@test "_cbox_enter: a detached session says how to come back; a closed terminal detaches quietly" {
+  _cbox_session_detach() { echo "detach $*" >> "$BATS_TMPDIR/enter-egress"; }
+  MODE=normal EGRESS="" LOGIN="" STATE=detached
+  run _enter_safe
+  [[ "$output" == *"Detached: The shell keeps running. Back: cbox attach"* ]]
+  run cat "$BATS_TMPDIR/enter-egress"
+  [[ "$output" == *"exec -it "*"-e CBOX_SESSION_ID="*" ebox zsh -c command -v dtach >/dev/null && exec dtach -c \"\$1\" -E -z -r winch zsh -ic \"\$2\"; exec zsh -ic \"\$2\" zsh /tmp/cbox-session-"*".sock "* ]]
+  [[ "$output" == *$'\n'"detach ebox "*" zsh normal "*" no 0" ]]
+  [[ "$output" != *"exec ebox sh -c"* ]]   # no hangup
+  HUP=1 run _enter_safe
+  [[ "$output" != *"Detached:"* ]]
+  run cat "$BATS_TMPDIR/enter-egress"
+  [[ "$output" == *$'\n'"detach ebox "* ]]
+  [[ "$output" != *"exec ebox sh -c"* ]]
+  # Ended: the session closes as before, right away.
+  STATE=ended run _enter_safe
+  [[ "$output" != *"Detached:"* ]]
+  run cat "$BATS_TMPDIR/enter-egress"
+  [[ "$output" != *$'\n'"detach ebox "* ]]
+}
+
+@test "_cbox_enter: the session's helper is written before the agent starts" {
+  MODE=normal EGRESS="" LOGIN="" CMD=zsh
+  run _enter_safe
+  run cat "$BATS_TMPDIR/enter-egress"
+  [[ "$output" == *"$(_cbox_session_helper_run); print \$\$ >| /tmp/cbox-session-"* ]]
+  local d="$BATS_TMPDIR/helper-home"; rm -rf "$d"
+  zsh -c "$(_CBOX_SESSION_HELPER=$d/cbox-session _cbox_session_helper_run)"
+  [ -x "$d/cbox-session" ]
+  run python3 "$d/cbox-session" alive "x"
+  [ "$output" = ended ]
+}
+
+@test "Claude start: every normal session gets /cbox:detach (hook and command); safe sessions do not" {
+  run _claude_start_run normal "" ""
+  [[ "${lines[0]}" == *"; claude --settings $_CBOX_HOOKS --plugin-dir $_CBOX_PLUGIN" ]]
+  run python3 -c 'import json, sys
+h = json.loads(sys.argv[1])["hooks"]
+print(sorted(h), [c["command"] for c in h["UserPromptSubmit"][0]["hooks"]])' "${lines[1]}"
+  [ "$output" = "['UserPromptSubmit'] ['$_CBOX_SESSION_HELPER hook']" ]
+  P="$BATS_TMPDIR/plugin"; rm -rf "$P"
+  zsh -c "$(_CBOX_PLUGIN=$P _cbox_plugin_run "" "")"
+  grep -qx 'description: Leave this session running and return to the terminal (cbox)' "$P/commands/detach.md"
+  [ ! -e "$P/commands/quiet.md" ] && [ ! -e "$P/commands/account.md" ]
+  run _claude_start_run safe "" ""
+  [[ "$output" != *cbox-session* && "$output" != *--plugin-dir* ]]
+}
+
 @test "_cbox_container_has_sessions: returns 1 when only PID 1 and the probe run with PPID 0" {
   _CBOX_CMD=_fake_runtime
   _fake_runtime() { printf '    1     0 tail\n   61     1 dbus-daemon\n  900     0 ps\n'; }
@@ -5627,6 +5896,8 @@ _enter_safe() {
     # MISSING=1: the session's agent is not in the container.
     [[ -n "${MISSING:-}" && "$*" == *"command -v"* ]] && return 1
     [[ -z "${EXEC_MARK:-}" || "$1" != exec ]] || echo "EXEC-RAN"
+    # STATE: the session's state after the agent's exec (cbox-session alive).
+    [[ "$*" != *"cbox-session alive"* ]] || echo "${STATE:-}"
     # HUP=1: the terminal closes under the session (e.g. its cmux pane is closed).
     # (No $BASHPID in macOS's bash 3.2: a child signals its parent, this shell.)
     if [[ -n "${HUP:-}" && "$1 $2" == "exec -it" ]]; then sh -c 'kill -HUP $PPID'; fi
@@ -5924,7 +6195,7 @@ _update_script() {
   [[ "$output" == *"✘ CBOX_AGENT=pi is not an agent cbox knows: claude, codex, opencode."$'\n'"  Change it in "*"cbox.env"* ]]
   CBOX_AGENT=claude run _enter_safe
   [ "$status" -eq 0 ]
-  run grep -c 'command -v' "$BATS_TMPDIR/enter-egress"
+  run grep -c 'command -v claude' "$BATS_TMPDIR/enter-egress"
   [ "$output" = "0" ]
 }
 
@@ -6037,17 +6308,22 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()' "$co
   run _enter_safe
   [[ "$output" != *"created by an older cbox"* ]]
   run cat "$BATS_TMPDIR/enter-egress"
-  [[ "$output" == *"zsh -ic print \$\$ >| /tmp/cbox-session-"*".pid; "*"mkdir -p -m 700 $_CBOX_SESSIONS_LOCAL; "* ]]
+  [[ "$output" == *"; print \$\$ >| /tmp/cbox-session-"*".pid; "*"mkdir -p -m 700 $_CBOX_SESSIONS_LOCAL; "* ]]
   [ "$(readlink "$CBOX_CLAUDE_DIR/sessions")" = "$_CBOX_SESSIONS_LOCAL" ]
 }
 
-@test "_cbox_enter: a closed terminal ends the session's processes in the container" {
-  MODE=normal EGRESS="" LOGIN="" HUP=1
+@test "_cbox_enter: without dtach (older image), a closed terminal ends the session's processes in the container" {
+  MODE=normal EGRESS="" LOGIN="" HUP=1 STATE=plain
   run _enter_safe
   run cat "$BATS_TMPDIR/enter-egress"
   local pidfile; pidfile=$(grep -o '/tmp/cbox-session-[0-9]*-[0-9]*\.pid' <<<"$output" | head -1)
   [ -n "$pidfile" ]
-  [[ "$output" == *"exec -it "*"zsh -ic print \$\$ >| $pidfile; "*$'\n'"exec ebox sh -c "*" sh $pidfile"* ]]
+  [[ "$output" == *"exec -it "*"; print \$\$ >| $pidfile; "*$'\n'"exec ebox python3 $_CBOX_SESSION_HELPER alive "*$'\n'"exec ebox sh -c "*" sh $pidfile"* ]]
+  # The same when the check fails.
+  STATE="" run _enter_safe
+  run cat "$BATS_TMPDIR/enter-egress"
+  pidfile=$(grep -o '/tmp/cbox-session-[0-9]*-[0-9]*\.pid' <<<"$output" | head -1)
+  [[ "$output" == *$'\n'"exec ebox sh -c "*" sh $pidfile"* ]]
 }
 
 @test "_cbox_enter: a normal container made with a sessions mount gets a reset hint" {
@@ -6382,20 +6658,21 @@ _claude_start_run() {
 
 @test "Claude start: a worktree session gets --worktree from the checked-out branch, in one settings file" {
   run _claude_start_run normal "" 1
-  [[ "${lines[0]}" == *"; claude --settings $_CBOX_WORKTREE_SETTINGS --worktree" ]]
-  [ "${lines[1]}" = '{"worktree":{"baseRef":"head"}}' ]
+  [[ "${lines[0]}" == *"; claude --settings ${_CBOX_HOOKS%.json}-worktree.json --plugin-dir $_CBOX_PLUGIN --worktree" ]]
+  python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["worktree"] == {"baseRef": "head"} and "UserPromptSubmit" in d["hooks"]' "${lines[1]}"
   run _claude_start_run safe "" 1
   [[ "${lines[0]}" == *"; claude --settings ${_CBOX_SAFE_SETTINGS%.json}-worktree.json --worktree" ]]
   [ "$(grep -o -- '--settings' <<<"${lines[0]}" | wc -l)" -eq 1 ]
   python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["worktree"] == {"baseRef": "head"} and d["permissions"]["allow"] == ["WebFetch"]' "${lines[1]}"
   run _claude_start_run normal team 1
-  [[ "${lines[0]}" == *"; claude --settings ${_CBOX_HOOKS%.json}-worktree.json --worktree" ]]
+  [[ "${lines[0]}" == *"; claude --settings ${_CBOX_HOOKS%.json}-worktree.json --plugin-dir $_CBOX_PLUGIN --worktree" ]]
   python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["worktree"] == {"baseRef": "head"} and "Stop" in d["hooks"]' "${lines[1]}"
   # Without: as before.
   run _claude_start_run normal "" ""
-  [ "$output" = "rm -f $_CBOX_ACCOUNT_MARK; claude" ]
+  [[ "${lines[0]}" == *"; claude --settings $_CBOX_HOOKS --plugin-dir $_CBOX_PLUGIN" ]]
+  [ "${lines[1]}" = "$(_cbox_hooks_json "" "")" ]
   run _claude_start_run normal team ""
-  [[ "${lines[0]}" == *"; claude --settings $_CBOX_HOOKS" ]]
+  [[ "${lines[0]}" == *"; claude --settings $_CBOX_HOOKS --plugin-dir $_CBOX_PLUGIN" ]]
   [ "${lines[1]}" = "$(_cbox_hooks_json team "")" ]
 }
 
@@ -6479,7 +6756,7 @@ SH
   rm -f "$BATS_TMPDIR/wt-asked"
   MODE=normal EGRESS="" LOGIN="" CMD=claude
   run _enter_safe
-  run grep -- "claude --settings $_CBOX_WORKTREE_SETTINGS --worktree" "$BATS_TMPDIR/enter-egress"
+  run grep -- "claude --settings ${_CBOX_HOOKS%.json}-worktree.json --plugin-dir $_CBOX_PLUGIN --worktree" "$BATS_TMPDIR/enter-egress"
   [ "$status" -eq 0 ]
   [ "$(cat "$BATS_TMPDIR/wt-asked")" = asked ]
   rm -f "$BATS_TMPDIR/wt-asked"
@@ -8130,7 +8407,7 @@ for ev in ("SessionStart", "Stop", "UserPromptSubmit"):
   run python3 -c 'import json, sys
 h = json.load(sys.stdin)["hooks"]
 print([c["command"].split("/")[-1] for ev in sorted(h) for c in h[ev][0]["hooks"]])' <<<"$(set -u; _cbox_hooks_json "" on)"
-  [ "$output" = "['cbox-say note', 'cbox-say', 'cbox-say quiet']" ]
+  [ "$output" = "['cbox-say note', 'cbox-say', 'cbox-say quiet', 'cbox-session hook']" ]
   # macOS /bin/bash 3.2 treats "${arr[@]}" on an empty array as unbound under
   # `set -u`; newer bash (and this test runner) does not, so check statically.
   ! grep -nE '(^|[^+])"\$\{(start|stop|prompt)\[@\]\}"' "$CBOX_SH"
@@ -10224,11 +10501,9 @@ print(sorted(h), [c["command"].split("/")[-1] for c in h["Stop"][0]["hooks"]], h
   run python3 -c 'import json, sys
 h = json.loads(sys.argv[1])["hooks"]
 print([c["command"].split("/")[-1] for ev in ("SessionStart", "Stop", "UserPromptSubmit") for c in h[ev][0]["hooks"]])' "${lines[1]}"
-  [ "$output" = "['cbox-mail-watch arm', 'cbox-say note', 'cbox-mail-watch arm', 'cbox-say', 'cbox-mail-watch disarm', 'cbox-say quiet']" ]
+  [ "$output" = "['cbox-mail-watch arm', 'cbox-say note', 'cbox-mail-watch arm', 'cbox-say', 'cbox-mail-watch disarm', 'cbox-say quiet', 'cbox-session hook']" ]
   run _claude_start_run safe "" "" say
   [[ "${lines[1]}" != *cbox-say* ]]
-  [[ "${lines[0]}" != *--plugin-dir* ]]
-  run _claude_start_run normal team ""
   [[ "${lines[0]}" != *--plugin-dir* ]]
 }
 
@@ -10488,7 +10763,7 @@ assert d["body"] == "{\"m\":1}"' "$output"
   run python3 -c 'import json, sys
 h = json.loads(sys.argv[1])["hooks"]
 print(sorted(h), [(c["command"].split("/")[-1], c["timeout"]) for c in h["UserPromptSubmit"][0]["hooks"]])' "${lines[1]}"
-  [ "$output" = "['UserPromptSubmit'] [('cbox-account', 120)]" ]
+  [ "$output" = "['UserPromptSubmit'] [('cbox-account', 120), ('cbox-session hook', 10)]" ]
   run _claude_start_run safe "" ""
   [[ "$output" != *cbox-account* && "$output" != *--plugin-dir* ]]
   P="$BATS_TMPDIR/plugin"; rm -rf "$P"

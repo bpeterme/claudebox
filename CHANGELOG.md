@@ -4,6 +4,7 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-20
 
+- **Leave a session running, and come back to it from any terminal:** closing the window, losing the SSH connection or typing `/cbox:detach` in Claude Code no longer ends the session: the agent keeps working in the container. `cbox attach` brings you back to it, from the Mac, an SSH login or another tab, and takes it over from a terminal that still shows it. `cbox list` shows the running sessions. `/exit` or `cbox stop` ends a session. Run `cbox rebuild`, then `cbox reset` in a project, to get it there (the image now has `dtach`).
 - **cbox works over SSH:** in an SSH login on the Mac, `cbox list`, `cbox stop`, `cbox resume` and new sessions no longer claim the container system is not running while it is. cbox now also counts it as running when `container ls` works.
 
 ## 2026-12-17

@@ -69,8 +69,8 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Install bats and zsh (completion tests)
-        run: sudo apt-get install -y bats zsh
+      - name: Install bats, zsh (completion tests) and dtach (detachable sessions)
+        run: sudo apt-get install -y bats zsh dtach
       - name: Run unit tests
         run: bats tests/unit.bats
 

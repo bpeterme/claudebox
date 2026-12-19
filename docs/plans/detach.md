@@ -1,6 +1,6 @@
 # Plan: detachable sessions (leave Claude running, come back from any terminal)
 
-Status: planned 2026-12-20, not built. Follows the SSH fix of the same day (cbox now sees a running container system from an SSH login).
+Status: built 2026-12-20 on dev; waits for the Mac check (dev branch test). Follows the SSH fix of the same day (cbox now sees a running container system from an SSH login).
 
 ## Goals
 
@@ -15,6 +15,14 @@ Not in this plan: sharing one session between two people; reattaching after the 
 - Every session is detachable, no flag (user, 2026-12-20).
 - A detached session runs until Claude exits or `cbox stop`; no time limit (user, 2026-12-20). `cbox list` shows it as detached.
 - Detaching is a slash command, `/cbox:detach`, not a dtach key (user, 2026-12-20). dtach's own key is off (`-E`), so no key is taken from Claude Code. Whoever wants a key binds `"command:cbox:detach"` in `~/.claude/keybindings.json`, as for `/cbox:quiet`.
+
+## Built differently from the first draft
+
+- **The keeper is cbox itself.** No separate process at start: when the agent outlives its terminal, the session's `cbox` process hands its part (marker, keep-awake, mic grant, teardown) to a background copy of itself (`_cbox_session_detach`) and returns. Nothing changes for sessions that end in their terminal.
+- **`cbox attach` takes over.** A session another terminal still shows is detached from there first, so two terminals never share one screen size.
+- **Safe sessions** detach by closing the terminal; `/cbox:detach` is for normal sessions (safe ones get no cbox hooks or plugin).
+- **SSH logins on a Mac** use the desktop's per-user temp folder for session markers (`getconf DARWIN_USER_TEMP_DIR`), so both see each other's sessions.
+- **Mac checks still open:** that Apple's runtime keeps dtach's master when the exec that started it ends, and whether a `/cbox:detach` typed while Claude works waits for the turn.
 
 ## How it works
 

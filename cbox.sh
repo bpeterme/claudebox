@@ -1209,6 +1209,17 @@ _cbox_session_label() {
   esac
 }
 
+# A detached session's keeper writes here (one file per container, the last
+# 200 lines kept): when it took over, why it closed the session, and what the
+# close printed.
+_cbox_keeper_log() {
+  echo "$CBOX_DATA_DIR/.keeper-$1.log"
+}
+
+_cbox_keeper_say() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S') $*"
+}
+
 # The session runs on without a terminal (it was detached, or its terminal
 # closed). A background keeper takes over this process's part: the marker,
 # keep-awake, the mic grant, and the teardown once the agent ends
@@ -1219,19 +1230,26 @@ _cbox_session_detach() {
   shift 2
   (
     trap '' HUP INT
-    # No terminal, and no pipe of the caller's held open.
-    exec >/dev/null 2>&1 </dev/null 3>&- 7>&- 8>&-
+    # No terminal, and no pipe of the caller's held open. What the keeper and
+    # the session's close print goes to its log.
+    local log; log=$(_cbox_keeper_log "$name")
+    [[ ! -f "$log" ]] || { tail -n 200 "$log" > "$log.tmp" 2>/dev/null && mv "$log.tmp" "$log"; } || true
+    exec >>"$log" 2>&1 </dev/null 3>&- 7>&- 8>&-
     # Its own PID (no $BASHPID in macOS's bash 3.2): sh's parent is this subshell.
     # shellcheck disable=SC2030  # the keeper's own, on purpose
     _CBOX_MARK_PID=$(exec sh -c 'echo "$PPID"')
+    _cbox_keeper_say "session $sid detached; keeper $_CBOX_MARK_PID waits for it to end"
     _cbox_awake_start "$_CBOX_MARK_PID"
+    local why=""
     while sleep "$_CBOX_KEEP_POLL"; do
-      _cbox_running "$name" || break
-      [[ "$(_cbox_session_state "$name" "$sid")" != ended ]] || break
+      _cbox_running "$name" || { why="the container is not running"; break; }
+      [[ "$(_cbox_session_state "$name" "$sid")" != ended ]] || { why="the agent ended"; break; }
     done
+    _cbox_keeper_say "session $sid: $why; closing it"
     _cbox_session_close "$name" "$@"
     # --keep: the container's timer starts now (stop_on_exit is "no").
     [[ "${4:-}" != no ]] || _cbox_keepalive "$name"
+    _cbox_keeper_say "session $sid closed"
   ) &
   local keeper=$! grant
   disown "$keeper" 2>/dev/null || true
@@ -1301,15 +1319,22 @@ _cbox_attach() {
   if [[ "$(_cbox_session_state "$cname" "$csid")" == ended ]]; then
     echo "Session ended."
   else
-    _cbox_detach_line_clear
+    _cbox_terminal_reset
     echo "Detached: the session keeps running. Back: cbox attach"
   fi
 }
 
-# dtach's client, ended by cbox-session detach, says "[got signal 15 - dying]":
-# cbox's own line replaces it.
-_cbox_detach_line_clear() {
-  [[ -t 1 ]] && printf '\033[1A\033[2K\r'
+# After a detach, the terminal is the user's again. The agent turned on
+# terminal modes it would turn off at its own exit: mouse and focus reports,
+# bracketed paste, extended keys (kitty's protocol, xterm's modifyOtherKeys).
+# Left on, each key or focus change prints codes. Turns them off, shows the
+# cursor, and replaces dtach's last line ("[got signal 15 - dying]", from
+# cbox-session detach) with cbox's own.
+_cbox_terminal_reset() {
+  [[ -t 1 ]] || return 0
+  printf '\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l\033[?1004l\033[?2004l'
+  printf '\033[<99u\033[>4;0m\033[?25h'
+  printf '\033[1A\033[2K\r'
   return 0
 }
 
@@ -12779,7 +12804,7 @@ _cbox_enter() {
         _cbox_busy_end
         local _who="The shell"
         [[ "$command" == "zsh" ]] || _who=$(_cbox_agent_conf "$agent_bin" title || echo "$agent_bin")
-        _cbox_detach_line_clear
+        _cbox_terminal_reset
         echo "Detached: $_who keeps running. Back: cbox attach"
       fi
       _cbox_session_detach "$name" "$_sid" "$command" "$mode" "$agent_bin" "$stop_on_exit" "$_audio"

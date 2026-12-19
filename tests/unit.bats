@@ -1926,6 +1926,11 @@ _dtach_session() {
   [ "$(cat "$got")" = "kbox claude normal claude yes 0 mark=$keeper" ]
   [ "$(cat "$got.awake")" = "awake $keeper" ]
   [ ! -e "$got.keep" ]
+  # Its log says when it took over and why it closed the session.
+  run cat "$(_cbox_keeper_log kbox)"
+  [[ "${lines[0]}" == *" session 9-9 detached; keeper $keeper waits for it to end" ]]
+  [[ "${lines[1]}" == *" session 9-9: the agent ended; closing it" ]]
+  [[ "${lines[2]}" == *" session 9-9 closed" ]]
   rm -f "$got" "$got.awake" "$m" "$(_cbox_mic_grant kbox "$keeper")"
   # --keep (stop_on_exit no): the container's timer starts when the agent ends.
   echo ended > "$st"
@@ -1933,6 +1938,8 @@ _dtach_session() {
   _cbox_session_detach kbox "9-8" claude normal claude no 0
   for _ in $(seq 50); do [ -s "$got.keep" ] && break; sleep 0.1; done
   [ "$(cat "$got.keep")" = "keep kbox" ]
+  for _ in $(seq 50); do grep -q 'session 9-8 closed' "$(_cbox_keeper_log kbox)" && break; sleep 0.1; done
+  rm -f "$(_cbox_keeper_log kbox)"
   rm -f "$got" "$got.awake" "$got.keep" "$_CBOX_SESSION_DIR"/.cbox-active-kbox-*
 }
 
@@ -1957,6 +1964,18 @@ _dtach_session() {
   [[ "$output" != *"Detached:"* ]]
   run cat "$BATS_TMPDIR/enter-egress"
   [[ "$output" != *$'\n'"detach ebox "* ]]
+}
+
+@test "_cbox_terminal_reset: turns the agent's terminal modes off, only on a terminal" {
+  run _cbox_terminal_reset
+  [ -z "$output" ]
+  printf 'source "%s"\n_cbox_terminal_reset; echo END\n' "$CBOX_SH" > "$BATS_TMPDIR/treset.sh"
+  run _in_pty "$BATS_TMPDIR/treset.sh" ""
+  local esc=$'\033'
+  for m in "[?1000l" "[?1004l" "[?2004l" "[<99u" "[>4;0m" "[?25h" "[1A"; do
+    [[ "$output" == *"$esc$m"* ]] || { echo "missing $m"; false; }
+  done
+  [[ "$output" == *END* ]]
 }
 
 @test "_cbox_enter: the session's helper is written before the agent starts" {

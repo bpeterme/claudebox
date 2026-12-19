@@ -22,7 +22,7 @@
 | `cbox attach <name>` | Back into that container's session |
 | `/exit` (or `cbox stop`) | End the session; `cbox stop` ends every session of the container |
 
-A session still shown in another terminal is taken over: that terminal detaches and returns to its prompt. `cbox list` shows the running sessions and whether one is detached. A detached session runs until it ends or `cbox stop`; meanwhile cbox keeps its part on the Mac going in the background (MCP servers, warden, keep-awake) and closes the session as usual once the agent ends. Containers made before claudebox had this (no `dtach` in the image) end the session when the terminal closes, as before: run `cbox rebuild`, then `cbox reset` in the project.
+A session still shown in another terminal is taken over: that terminal detaches and returns to its prompt. `cbox list` shows the running sessions and whether one is detached. A detached session runs until it ends or `cbox stop`; meanwhile cbox keeps its part on the Mac going in the background (MCP servers, warden, keep-awake) and closes the session as usual once the agent ends; its log, `$CBOX_DATA_DIR/.keeper-<name>.log`, says when and why. Containers made before claudebox had this (no `dtach` in the image) end the session when the terminal closes, as before: run `cbox rebuild`, then `cbox reset` in the project.
 
 opencode has no list to pick from at its start: start it with `cbox oc` and pick one with `/sessions`. Safe containers keep their own sessions, so `cbox safe resume` lists only that project's safe ones.
 

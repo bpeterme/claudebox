@@ -24,6 +24,8 @@
 
 A session still shown in another terminal is taken over: that terminal detaches and returns to its prompt. `cbox list` shows the running sessions and whether one is detached. A detached session runs until it ends or `cbox stop`; meanwhile cbox keeps its part on the Mac going in the background (MCP servers, warden, keep-awake) and closes the session as usual once the agent ends; its log, `$CBOX_DATA_DIR/.keeper-<name>.log`, says when and why. Containers made before claudebox had this (no `dtach` in the image) end the session when the terminal closes, as before: run `cbox rebuild`, then `cbox reset` in the project.
 
+**Starting cbox in an SSH login on the Mac.** If cdot syncs your Claude config, its pull needs your git login, and in an SSH login macOS keeps the keychain locked, with your SSH key's passphrase in it. The session then starts with the local config, after "⚠ Sync pull failed". Run `security unlock-keychain` once per SSH login, or add `[[ -n "$SSH_CONNECTION" ]] && security unlock-keychain` to `~/.zprofile`. For a key whose passphrase is not in the keychain yet, add `UseKeychain yes` under `Host *` in `~/.ssh/config`, then run `eval "$(ssh-agent -s)"` and `ssh-add --apple-use-keychain ~/.ssh/<key>` once.
+
 opencode has no list to pick from at its start: start it with `cbox oc` and pick one with `/sessions`. Safe containers keep their own sessions, so `cbox safe resume` lists only that project's safe ones.
 
 **Words for the agent.** After an agent's name, the first word that is not one of cbox's goes to the agent, with everything after it: `cbox claude --model opus`, `cbox codex exec "…"`. Put cbox's words first (`cbox safe codex …`); for a word cbox would take itself, such as `-v` or `resume`, use `--`: `cbox codex -- -v`.

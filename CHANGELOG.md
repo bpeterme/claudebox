@@ -4,6 +4,10 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-20
 
+- **No more endless "syncing config..." in an SSH login:** when the config sync could not log in to git, for example because macOS keeps the keychain with your SSH key's passphrase locked in an SSH login, cbox waited for a passphrase prompt you could not see. Now the session starts within seconds with your local config and says what to do: `security unlock-keychain` in an SSH login, `ssh-add` elsewhere. Any other failed pull at the start is shown too, instead of hidden. Needs the cdot of the same day. See "Starting cbox in an SSH login" in the commands docs.
+
+## 2026-12-20
+
 - **Leave a session running, and come back to it from any terminal:** closing the window, losing the SSH connection or typing `/cbox:detach` in Claude Code no longer ends the session: the agent keeps working in the container. `cbox attach` brings you back to it, from the Mac, an SSH login or another tab, and takes it over from a terminal that still shows it. `cbox list` shows the running sessions. `/exit` or `cbox stop` ends a session. Run `cbox rebuild`, then `cbox reset` in a project, to get it there (the image now has `dtach`).
 - **cbox works over SSH:** in an SSH login on the Mac, `cbox list`, `cbox stop`, `cbox resume` and new sessions no longer claim the container system is not running while it is. cbox now also counts it as running when `container ls` works.
 

@@ -4138,6 +4138,28 @@ _guard_repo() {
   [ "$output" = "dir=$CBOX_CLAUDE_DIR args=_pull" ]
 }
 
+@test "_cbox_agent_claude_pull: a failed pull shows cdot's warning and hint, the session still starts" {
+  cdot() {
+    [[ "$1" == "_pull" ]] || return 0
+    echo "Pulling Claude config..."
+    echo "⚠  Sync pull failed — continuing with local state"
+    echo "   In an SSH login the macOS keychain is locked: run security unlock-keychain, then try again."
+    return 1
+  }
+  CBOX_VERBOSE=0 run _cbox_agent_claude_pull proj normal
+  [ "$status" -eq 0 ]
+  [[ "$output" == "⚠  Sync pull failed"* ]]
+  [[ "$output" == *"security unlock-keychain"* ]]
+  [[ "$output" != *"Pulling Claude config"* ]]
+}
+
+@test "_cbox_agent_claude_pull: a pull that works prints nothing" {
+  cdot() { echo "Pulling Claude config..."; echo "Already up to date."; }
+  CBOX_VERBOSE=0 run _cbox_agent_claude_pull proj normal
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
 # ---------------------------------------------------------------------------
 # tunnel and warden ssh
 # ---------------------------------------------------------------------------

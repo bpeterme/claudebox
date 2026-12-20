@@ -9985,7 +9985,10 @@ _cbox_agent_claude_pull() {
     _cbox_cdot _pull
     [[ "$mode" != "safe" ]] && _cbox_cdot _pull-history "$name"
   else
-    _cbox_cdot _pull >/dev/null 2>&1
+    # A failed pull says why and what to do (cdot's lines from its first ⚠);
+    # the session starts anyway, with the local config.
+    local _out
+    _out=$(_cbox_cdot _pull 2>&1) || echo "$_out" | sed -n '/^⚠/,$p'
     [[ "$mode" != "safe" ]] && _cbox_cdot _pull-history "$name" >/dev/null 2>&1
   fi
   return 0

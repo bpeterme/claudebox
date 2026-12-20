@@ -1333,9 +1333,12 @@ _cbox_attach() {
   # (a size signal alone left Claude Code's screen half drawn, Mac test
   # 2026-12-20). The session's own start keeps -r winch: its terminal has
   # the screen already.
+  _cbox_screen_keep
   $_CBOX_CMD exec -it "$cname" dtach -a "$(_cbox_session_sock "$csid")" -E -z -r ctrl_l || true
   rm -f "$mark"
   if [[ "$(_cbox_session_state "$cname" "$csid")" == ended ]]; then
+    # Which agent ran is not known here: dtach's line goes, the screen stays.
+    _cbox_screen_after_end zsh
     echo "Session ended."
   else
     _cbox_terminal_reset
@@ -1355,6 +1358,46 @@ _cbox_terminal_reset() {
   printf '\033[<99u\033[>4;0m\033[?25h'
   printf '\033[1A\033[2K\r'
   return 0
+}
+
+# dtach clears the screen when a terminal attaches (ESC[H ESC[J), and at its
+# end it jumps to the screen's last row for its own line ("[EOF - dtach
+# terminating]"). Before dtach: one screen of new lines moves what the screen
+# shows (cbox's start output, or the shell's for cbox attach) into the
+# scrollback, so dtach's clear wipes only empty lines.
+_cbox_screen_keep() {
+  [[ -t 1 ]] || return 0
+  local rows
+  # stty, not tput: tput needs a known TERM.
+  rows=$(stty size 2>/dev/null </dev/tty) || rows=""
+  rows=${rows%% *}
+  [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=50
+  printf '%*s' "$rows" '' | tr ' ' '\n'
+}
+
+# After a session's end under dtach: dtach's line goes. When the agent's view
+# took the alternate screen, the screen is empty, so the prompt goes back to
+# its top, right below cbox's start output in the scrollback. Otherwise (a
+# shell, Claude Code's inline view) the screen holds the session's last
+# output, which stays. $1: the agent's name, or "zsh" for cbox shell.
+_cbox_screen_after_end() {
+  [[ -t 1 ]] || return 0
+  if [[ "$1" != zsh ]] && _cbox_agent_fullscreen "$1"; then
+    printf '\033[H\033[J'
+  else
+    printf '\033[1A\033[2K\r'
+  fi
+  return 0
+}
+
+# Whether agent $1's view takes the alternate screen: `screen = full` in its
+# agent.conf; for Claude Code, "tui": "fullscreen" in its settings.json.
+_cbox_agent_fullscreen() {
+  if [[ "$1" == claude ]]; then
+    grep -Eq '"tui"[[:space:]]*:[[:space:]]*"fullscreen"' "$CBOX_CLAUDE_DIR/settings.json" 2>/dev/null
+  else
+    [[ "$(_cbox_agent_conf "$1" screen 2>/dev/null)" == full ]]
+  fi
 }
 
 # For cbox list: the running sessions, if any.
@@ -12811,6 +12854,8 @@ _cbox_enter() {
   local _hup=""
   trap '_hup=1; exec >/dev/null 2>&1 </dev/null' HUP TERM
 
+  _cbox_screen_keep
+
   # The agent's exit status is irrelevant here, but under the script's
   # `set -e` a non-zero one would skip every teardown step below —
   # including stopping the container.
@@ -12832,7 +12877,10 @@ _cbox_enter() {
       _cbox_session_detach "$name" "$_sid" "$command" "$mode" "$agent_bin" "$stop_on_exit" "$_audio"
       _CBOX_DETACHED=1
       return 0 ;;
-    ended) ;;
+    ended)
+      if [[ -z "$_hup" ]]; then
+        if [[ "$command" == "zsh" ]]; then _cbox_screen_after_end zsh; else _cbox_screen_after_end "$agent_bin"; fi
+      fi ;;
     # Runs without dtach, or the check failed: a closed terminal (HUP, TERM) ends it.
     *) [[ -z "$_hup" ]] || _cbox_session_hangup "$name" "$_sid" ;;
   esac

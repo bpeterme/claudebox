@@ -4,6 +4,9 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-20
 
+- **cbox's start output stays, and the prompt is back at the top:** since sessions run detachable, cbox's start output was gone during the session, and after it ended the prompt sat at the bottom of an empty screen below `[EOF - dtach terminating]`. Now the start output is in the scrollback, one scroll up, and that line is gone. After a full-screen agent (Claude Code with `"tui": "fullscreen"`, Codex, opencode) the prompt starts at the top; after `cbox shell` or Claude Code's inline view, their last output stays on the screen.
+
+
 - **No more endless "syncing config..." in an SSH login:** when the config sync could not log in to git, for example because macOS keeps the keychain with your SSH key's passphrase locked in an SSH login, cbox waited for a passphrase prompt you could not see. Now the session starts within seconds with your local config and says what to do: `security unlock-keychain` in an SSH login, `ssh-add` elsewhere. Any other failed pull at the start is shown too, instead of hidden. Needs the cdot of the same day. See "Starting cbox in an SSH login" in the commands docs.
 
 ## 2026-12-20

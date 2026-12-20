@@ -1368,7 +1368,9 @@ _cbox_terminal_reset() {
 _cbox_screen_keep() {
   [[ -t 1 ]] || return 0
   local rows
-  rows=$(tput lines 2>/dev/null) || rows=""
+  # stty, not tput: tput needs a known TERM.
+  rows=$(stty size 2>/dev/null </dev/tty) || rows=""
+  rows=${rows%% *}
   [[ "$rows" =~ ^[1-9][0-9]*$ ]] || rows=50
   printf '%*s' "$rows" '' | tr ' ' '\n'
 }

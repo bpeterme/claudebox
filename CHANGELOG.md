@@ -4,6 +4,10 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-20
 
+- **Codex can save its config again when `config.toml` links into your dotfiles:** trusting a folder failed with "failed to persist config.toml", because only the file reached the container, not its folder. Now a file linked from an agent's folder brings its dotfiles folder along, if that folder holds nothing else: never your keys, a `.git` or other files. Otherwise cbox says after the session what to move. Run `cbox reset` in a project to get it there.
+
+## 2026-12-20
+
 - **cbox's start output stays, and the prompt is back at the top:** since sessions run detachable, cbox's start output was gone during the session, and after it ended the prompt sat at the bottom of an empty screen below `[EOF - dtach terminating]`. Now the start output is in the scrollback, one scroll up, and that line is gone. After a full-screen agent (Claude Code with `"tui": "fullscreen"`, Codex, opencode) the prompt starts at the top; after `cbox shell` or Claude Code's inline view, their last output stays on the screen.
 
 

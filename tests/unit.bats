@@ -3733,6 +3733,60 @@ _cbox_agent_claude_start
   [[ "$safe" != *"$dots/opencode/opencode.jsonc:"* ]]
 }
 
+@test "_cbox_only_linked: only folders that hold nothing but linked files" {
+  local d="$BATS_TMPDIR/only-linked"
+  rm -rf "$d"; mkdir -p "$d/a"
+  echo x > "$d/a/config.toml"
+  _cbox_only_linked "$d/a" "$d/a/config.toml"
+  touch "$d/a/.DS_Store"                         # the Finder's file does not count
+  _cbox_only_linked "$d/a" "$d/a/config.toml"
+  ! _cbox_only_linked "$d/a" ""                  # nothing linked from it
+  ! _cbox_only_linked "$d/missing" "$d/missing/x"
+  ! _cbox_only_linked "$HOME" "$HOME/x"
+  echo k > "$d/a/id_ed25519"                     # any other file, hidden ones too
+  ! _cbox_only_linked "$d/a" "$d/a/config.toml"
+  rm "$d/a/id_ed25519"; echo k > "$d/a/.secret"
+  ! _cbox_only_linked "$d/a" "$d/a/config.toml"
+  rm "$d/a/.secret"; mkdir "$d/a/.git"
+  ! _cbox_only_linked "$d/a" "$d/a/config.toml"
+  rmdir "$d/a/.git"; ln -s /etc "$d/a/etc"       # a link, even a listed one
+  ! _cbox_only_linked "$d/a" "$d/a/config.toml"$'\n'"$d/a/etc"
+  rm -rf "$d"
+}
+
+@test "_cbox_create: an agent's linked file brings its folder along when the folder holds only that" {
+  local capture="$BATS_TMPDIR/create-agent-file-args" dots="$BATS_TMPDIR/agent-file-dots" cfg="$HOME/.config/claudebox"
+  rm -rf "$capture" "$dots" "$cfg/.codex" "$CBOX_DATA_DIR/.filemount-cbox-unit-agent-file"
+  mkdir -p "$dots/codex" "$dots/opencode" "$cfg/.codex"
+  echo 'model = "x"' > "$dots/codex/config.toml"
+  echo k > "$dots/opencode/key"; echo "{}" > "$dots/opencode/opencode.jsonc"
+  ln -s "$dots/codex/config.toml" "$cfg/.codex/config.toml"
+  ln -s "$dots/opencode/opencode.jsonc" "$cfg/.codex/other.jsonc"
+  echo "codex" > "$(_cbox_agents_file)"
+  mkdir -p "$BATS_TMPDIR/agent-file-project"; cd "$BATS_TMPDIR/agent-file-project"
+  CBOX_PLAYWRIGHT_DIR="$BATS_TMPDIR/pw-agent-file"
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
+
+  _cbox_create "cbox-unit-agent-file" "normal"
+  run cat "$capture"
+  # Only the linked file in it: the folder, so Codex can save config.toml.
+  [[ "$output" == *$'\n'"$dots/codex:$dots/codex"$'\n'* ]]
+  [[ "$output" != *"$dots/codex/config.toml:"* ]]
+  # A key next to it: the file alone, and a note after the session.
+  [[ "$output" == *$'\n'"$dots/opencode/opencode.jsonc:$dots/opencode/opencode.jsonc"$'\n'* ]]
+  [[ "$output" != *"$dots/opencode:"* ]]
+  run _cbox_readonly_note cbox-unit-agent-file
+  [ "${#lines[@]}" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == "ℹ  The agent can't save "*".codex/other.jsonc: its folder "*"agent-file-dots/opencode holds other files too."* ]]
+
+  # Safe mode never mounts the folder.
+  rm -f "$capture"; _cbox_create "cbox-unit-agent-file" "safe"
+  run cat "$capture"
+  [[ "$output" != *"$dots/codex:"* ]]
+  rm -rf "$cfg/.codex" "$dots" "$CBOX_DATA_DIR/.filemount-cbox-unit-agent-file" "$CBOX_DATA_DIR/safe-codex/cbox-unit-agent-file"
+}
+
 @test "_cbox_create: never mounts a symlink target that holds the Mac's config" {
   local capture="$BATS_TMPDIR/create-host-config-link-args"
   rm -f "$capture" "$CBOX_HOST_CONFIG_DIR/claudebox-real" "$CBOX_CLAUDE_DIR/host-claude"

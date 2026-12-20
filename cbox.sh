@@ -10155,15 +10155,38 @@ _cbox_mac_owner() {
   return 1
 }
 
+# True when folder $1 holds only paths listed in $2 (one per line: what the
+# links of cbox's folders point to), and at least one; the Finder's .DS_Store
+# does not count. A link inside it, a .git, keys or any other file fail it.
+_cbox_only_linked() {
+  local e n=0
+  [[ -d "$1" && "$1" != / && "$1" != "$HOME" ]] || return 1
+  for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [[ -e "$e" || -L "$e" ]] || continue
+    [[ "${e##*/}" == .DS_Store ]] && continue
+    [[ ! -L "$e" ]] && grep -qxF -- "$e" <<<"$2" || return 1
+    n=$((n + 1))
+  done
+  (( n > 0 ))
+}
+
 # After the first session of a container: what it got read-only because an
-# agent on the Mac uses it too (written by _cbox_create).
+# agent on the Mac uses it too, and the agents' linked files mounted on their
+# own, which the agent cannot save (written by _cbox_create).
 _cbox_readonly_note() {
-  local f="$CBOX_DATA_DIR/.readonly-$1" line
-  [[ -f "$f" ]] || return 0
-  while IFS= read -r line; do
-    [[ -n "$line" ]] && echo "ℹ  Read-only in containers, because your Mac's ${line##*|} uses it too: $(_cbox_shown "${line%|*}")"
-  done < "$f"
-  rm -f "$f"
+  local f="$CBOX_DATA_DIR/.readonly-$1" g="$CBOX_DATA_DIR/.filemount-$1" line
+  if [[ -f "$f" ]]; then
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && echo "ℹ  Read-only in containers, because your Mac's ${line##*|} uses it too: $(_cbox_shown "${line%|*}")"
+    done < "$f"
+    rm -f "$f"
+  fi
+  if [[ -f "$g" ]]; then
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && echo "ℹ  The agent can't save $(_cbox_shown "${line%|*}"): its folder $(_cbox_shown "${line##*|}") holds other files too. Keep only linked files there, then cbox reset."
+    done < "$g"
+    rm -f "$g"
+  fi
 }
 
 # First use of the container's Claude folder: copy your settings, instructions
@@ -11737,18 +11760,40 @@ _cbox_create() {
   # alone and the rest of the directory disappears. Sorting puts a parent
   # before its children.
   local _ro="" _link _target _kept _nested _scan_dirs=("$CBOX_CLAUDE_DIR")
-  local _targets=() _mounted=()
+  local _targets=() _mounted=() _agent_dirs=() _all _d _single _filenote=()
   [[ "$mode" == "safe" ]] && _ro=":ro"
   [[ "$mode" == "normal" ]] && _scan_dirs+=("$CBOX_HOST_CONFIG_DIR")
   # The agents' own folders, e.g. opencode/opencode.jsonc into your dotfiles;
   # in safe mode only what it copies of them (_cbox_safe_share), and .agents.
   # Resolved: a folder that is itself a link is mounted as the folder.
   while IFS= read -r _link; do
-    [[ -d "$_link" ]] && _scan_dirs+=("$(_cbox_resolve_path "$_link")")
+    [[ -d "$_link" ]] || continue
+    _d=$(_cbox_resolve_path "$_link")
+    _scan_dirs+=("$_d")
+    [[ "$mode" == "normal" ]] && _agent_dirs+=("$_d")
   done < <(if [[ "$mode" == "normal" ]]; then _cbox_agent_home_dirs; else _cbox_safe_share_dirs; fi)
+  # An agent saves its config by writing a new file next to it and renaming
+  # it over the old one (Codex: config.toml). That needs the folder: a link
+  # to a file from an agent's folder brings its whole folder along, but only
+  # when the folder holds nothing but files linked here (_cbox_only_linked),
+  # so never your keys, a .git or anything else you did not share.
+  _all=$(find "${_scan_dirs[@]}" -maxdepth 2 -type l 2>/dev/null |
+    while IFS= read -r _link; do _cbox_resolve_path "$_link"; done)
   while IFS= read -r _link; do
     _target=$(_cbox_resolve_path "$_link")
     [[ -e "$_target" ]] || continue
+    _single=""
+    if [[ -f "$_target" ]]; then
+      for _d in ${_agent_dirs[@]+"${_agent_dirs[@]}"}; do
+        [[ "$_link" == "$_d/"* ]] || continue
+        if _cbox_only_linked "${_target%/*}" "$_all"; then
+          _target=${_target%/*}
+        else
+          _single="$_link"
+        fi
+        break
+      done
+    fi
     [[ "$_target" == "$CBOX_CLAUDE_DIR"* ]] && continue
     [[ "$mode" == "normal" && ( "$_target" == "$CBOX_HOST_CONFIG_DIR" || "$_target" == "$CBOX_HOST_CONFIG_DIR/"* ) ]] && continue
     [[ "$mode" == "normal" && ( "$_target" == "$_CBOX_CONFIG_DIR/."* ) ]] && continue
@@ -11757,6 +11802,7 @@ _cbox_create() {
       echo "⚠  $_link points to $_target, which holds config that runs on this Mac — not mounted." >&2
       continue
     fi
+    [[ -n "$_single" ]] && _filenote+=("$_single|${_target%/*}")
     _targets+=("$_target")
   done < <(find "${_scan_dirs[@]}" -maxdepth 2 -type l 2>/dev/null)
   while IFS= read -r _target; do
@@ -11774,7 +11820,10 @@ _cbox_create() {
       args+=(-v "$_target:$_target$_ro")
     fi
   done < <(printf '%s\n' ${_targets[@]+"${_targets[@]}"} | LC_ALL=C sort)
-  unset _ro _link _target _kept _nested _scan_dirs _targets _mounted
+  if (( ${#_filenote[@]} )); then
+    printf '%s\n' "${_filenote[@]}" | sort -u > "$CBOX_DATA_DIR/.filemount-$name"
+  fi
+  unset _ro _link _target _kept _nested _scan_dirs _targets _mounted _agent_dirs _all _d _single _filenote
   if (( ${#_ronote[@]} )); then
     printf '%s\n' "${_ronote[@]}" | sort -u > "$CBOX_DATA_DIR/.readonly-$name"
   fi

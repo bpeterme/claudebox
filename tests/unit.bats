@@ -1899,6 +1899,42 @@ _dtach_session() {
   kill "$a" "$b"; wait "$a" "$b" 2>/dev/null || true
 }
 
+@test "_cbox_agent_fullscreen: Claude Code's tui setting, the others' screen key" {
+  _agents_copy; rm -f "$CBOX_CLAUDE_DIR/settings.json"
+  ! _cbox_agent_fullscreen claude
+  printf '{\n  "tui": "default"\n}\n' > "$CBOX_CLAUDE_DIR/settings.json"
+  ! _cbox_agent_fullscreen claude
+  printf '{\n  "model": "x",\n  "tui" : "fullscreen"\n}\n' > "$CBOX_CLAUDE_DIR/settings.json"
+  _cbox_agent_fullscreen claude
+  _cbox_agent_fullscreen codex
+  _cbox_agent_fullscreen opencode
+  mkdir "$AGENTS/pi"; printf '[agent]\n\tcommand = pi\n' > "$AGENTS/pi/agent.conf"
+  ! _cbox_agent_fullscreen pi
+  rm -f "$CBOX_CLAUDE_DIR/settings.json"
+}
+
+@test "_cbox_screen_keep, _cbox_screen_after_end: scrollback kept, dtach's line gone, prompt at the top" {
+  # Without a terminal: nothing.
+  [ -z "$(_cbox_screen_keep; _cbox_screen_after_end codex)" ]
+  [[ "$(/usr/bin/uname)" != "Darwin" ]] || skip "script's options differ in macOS"
+  command -v script >/dev/null || skip "needs script"
+  _agents_copy; rm -f "$CBOX_CLAUDE_DIR/settings.json"
+  local out="$BATS_TMPDIR/screen-out" sh="$BATS_TMPDIR/screen.sh"
+  { declare -f _cbox_screen_keep _cbox_screen_after_end _cbox_agent_fullscreen _cbox_agent_conf _cbox_agents_dir
+    declare -p _CBOX_AGENTS_DIR CBOX_CLAUDE_DIR
+    echo '"$@"'; } > "$sh"
+  # One screen of new lines (here 7 rows) before dtach.
+  SHELL=/bin/bash script -qfc "stty rows 7; bash $sh _cbox_screen_keep" /dev/null > "$out"
+  [ "$(tr -d '\r' < "$out" | wc -l)" -eq 7 ]
+  # A full-screen agent: the screen's top; any other, a shell: only dtach's line goes.
+  SHELL=/bin/bash script -qfc "bash $sh _cbox_screen_after_end codex" /dev/null > "$out"
+  [ "$(cat -v "$out")" = '^[[H^[[J' ]
+  SHELL=/bin/bash script -qfc "bash $sh _cbox_screen_after_end claude" /dev/null > "$out"
+  [ "$(cat -v "$out")" = '^[[1A^[[2K^M' ]
+  SHELL=/bin/bash script -qfc "bash $sh _cbox_screen_after_end zsh" /dev/null > "$out"
+  [ "$(cat -v "$out")" = '^[[1A^[[2K^M' ]
+}
+
 @test "_cbox_session_detach: a keeper owns the marker, then closes the session when the agent ends" {
   _CBOX_SESSION_DIR="$BATS_TMPDIR/marks"; rm -rf "$_CBOX_SESSION_DIR"; mkdir -p "$_CBOX_SESSION_DIR"
   CBOX_DATA_DIR="$BATS_TMPDIR/data"; mkdir -p "$CBOX_DATA_DIR"

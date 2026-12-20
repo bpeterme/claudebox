@@ -30,6 +30,7 @@ git-config format, like `.cbox`:
 	resume-id    = -s                     # cbox oc resume <id> → opencode -s <id>
 	resume-last  = -c                     # cbox oc resume --last → opencode -c
 	resume-hint  = /sessions in opencode  # where to pick when it has no list at start
+	screen       = full                   # its view takes the alternate screen, see below
 ```
 
 `cbox <agent> resume [<id>|--last]` is the same for every agent; these keys
@@ -42,6 +43,12 @@ names `cbox <agent> -- …` for its own words.
 cbox keeps it in `~/.config/claudebox/.<agent>` on the computer, or in the
 subfolder named after the colon, shared by all normal containers. Claude
 Code's own folder (`.claude`) is cbox's core, not a `home` line.
+
+`screen = full` says the agent's view takes the terminal's alternate screen,
+so the screen is empty when it ends: cbox then puts the prompt back at the
+top, right below cbox's start output. Without it, the agent's last output
+stays on the screen. For Claude Code, cbox reads `"tui": "fullscreen"` in its
+settings.json instead.
 
 `safe-share` lists entries of the agent's first `home` that safe mode gets:
 a safe container has a folder of its own there

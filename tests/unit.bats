@@ -6104,18 +6104,27 @@ _enter_safe() {
 }
 
 # _cbox_maybe_update for container ubox in $MODE; READY decides whether the
-# proxy comes up; SESSIONS=1, another session runs in the container. Runtime
-# calls and tunnel starts land in $capture; npm notes whether npm was open.
+# proxy comes up; SESSIONS=1, another session runs in the container. Each
+# action of the update script lands in $capture as "<exec args> | <action>
+# <args>" (download also notes whether npm was open); INSTALL_RC, CHECK_RC and
+# DOWNLOAD_RC are their exit codes.
 _update() {
   capture="$BATS_TMPDIR/update-egress"; rm -f "$capture"
-  export TMPDIR="$BATS_TMPDIR/update-tmp"; rm -rf "$TMPDIR"; mkdir -p "$TMPDIR"
   CBOX_WARDEN_DIR="$BATS_TMPDIR/update-warden"; rm -rf "$CBOX_WARDEN_DIR"
   _CBOX_CMD=_fake_runtime
   _fake_runtime() {
     [[ "$*" == *" ps "* ]] && { printf '1 0 sleep\n40 0 python3 python3 /home/claude/.local/bin/cbox-tunnel serve egress=tcp:127.0.0.1:3128\n'
                                 [[ "${SESSIONS:-}" == 1 ]] && printf '42 0 zsh zsh\n'; return 0; }
-    echo "$*" >> "$capture"
-    [[ "$*" == *"npm update"* ]] && echo "window: $(cat "$CBOX_WARDEN_DIR/egress-update/ubox" 2>/dev/null)" >> "$capture"
+    local a=("$@") i
+    for ((i = 0; i < ${#a[@]}; i++)); do [[ "${a[i]}" == "-c" ]] && break; done
+    local act="${a[i+3]:-}"
+    echo "${a[*]:0:i-1} | $act ${a[*]:i+4}" >> "$capture"
+    [[ "$act" == download ]] && echo "window: $(cat "$CBOX_WARDEN_DIR/egress-update/ubox" 2>/dev/null)" >> "$capture"
+    case "$act" in
+      install) return "${INSTALL_RC:-0}" ;;
+      check) return "${CHECK_RC:-0}" ;;
+      download) return "${DOWNLOAD_RC:-0}" ;;
+    esac
     return 0
   }
   _cbox_tunnel_start() { echo "tunnel $*" >> "$capture"; }
@@ -6123,42 +6132,82 @@ _update() {
   _cbox_maybe_update ubox "$MODE"
 }
 
-@test "_cbox_maybe_update: in safe mode npm goes through the proxy, started first" {
-  MODE=safe READY=1
+_PKGS="@anthropic-ai/claude-code @openai/codex opencode-ai"
+
+@test "_cbox_maybe_update: normal, nothing due: installs what is downloaded, no download" {
+  MODE=normal READY=0 INSTALL_RC=0
   run _update
+  [ "$(cat "$BATS_TMPDIR/update-egress")" = "exec --user root ubox | install " ]
+}
+
+@test "_cbox_maybe_update: normal, a download due: it runs in the background, without a proxy" {
+  MODE=normal READY=0 INSTALL_RC=3
+  run _update
+  [ "$status" -eq 0 ] && [ -z "$output" ]
+  [ "$(cat "$BATS_TMPDIR/update-egress")" = "exec --user root ubox | install "$'\n'"exec --user root ubox | background $_PKGS" ]
+}
+
+@test "_cbox_maybe_update: with another session in the container, nothing is installed under its agent" {
+  MODE=normal READY=0 SESSIONS=1 CHECK_RC=3
+  run _update
+  [ "$(cat "$BATS_TMPDIR/update-egress")" = "exec --user root ubox | check "$'\n'"exec --user root ubox | background $_PKGS" ]
+}
+
+@test "_cbox_maybe_update: a failed install says how to retry, and downloads again" {
+  MODE=normal READY=0 INSTALL_RC=4
+  run _update
+  [[ "$output" == *"The claude update did not install. Try again: cbox update"* ]]
+  [[ "$(cat "$BATS_TMPDIR/update-egress")" == *"| background $_PKGS" ]]
+}
+
+@test "_cbox_maybe_update: safe, a download due: through the proxy, npm open only meanwhile, within 20 s, then installed" {
+  MODE=safe READY=1 INSTALL_RC=3
+  run _update
+  [ "$status" -eq 0 ] && [ -z "$output" ]
   run cat "$BATS_TMPDIR/update-egress"
-  [[ "$output" == "tunnel ubox on"*"exec --user root -e HTTPS_PROXY=http://127.0.0.1:3128 "*"ubox sh -c "*"npm update"* ]]
-  # npm is open for this container while the update runs, and closed after.
-  [[ "$output" == *"window: registry.npmjs.org" ]]
+  [ "${lines[0]}" = "exec --user root ubox | install " ]
+  [ "${lines[1]}" = "tunnel ubox on" ]
+  [[ "${lines[2]}" == "exec --user root -e HTTPS_PROXY=http://127.0.0.1:3128 "*" ubox | download 20 $_PKGS" ]]
+  [ "${lines[3]}" = "window: registry.npmjs.org" ]
+  [[ "${lines[4]}" == *" ubox | install " ]]
+  [ "${#lines[@]}" -eq 5 ]
   [ ! -e "$CBOX_WARDEN_DIR/egress-update/ubox" ]
 }
 
-@test "_cbox_maybe_update: safe, with another session running: no update, no question, tried again next start" {
-  MODE=safe READY=1 SESSIONS=1
+@test "_cbox_maybe_update: safe, today's download is there: installed from the cache, npm stays closed" {
+  MODE=safe READY=1 INSTALL_RC=0
   run _update
-  run grep -c "npm update" "$BATS_TMPDIR/update-egress"
-  [ "$output" = "0" ]
-  [ ! -e "$BATS_TMPDIR/update-warden/egress-update/ubox" ]
-  [ -z "$(ls "$BATS_TMPDIR/update-tmp")" ]
+  [ "$(cat "$BATS_TMPDIR/update-egress")" = "exec --user root ubox | install " ]
 }
 
-@test "_cbox_maybe_update: without the proxy a safe container skips the update instead of hanging" {
-  MODE=safe READY=0
+@test "_cbox_maybe_update: safe, a slow connection: the download stops at the limit and the session starts" {
+  MODE=safe READY=1 INSTALL_RC=3 DOWNLOAD_RC=124
   run _update
-  [[ "$output" == *"Skipped the claude update"* ]]
-  run grep -c "npm update" "$BATS_TMPDIR/update-egress"
-  [ "$output" = "0" ]
-  [ -z "$(ls "$BATS_TMPDIR/update-tmp")" ]   # tried again next session
+  [[ "$output" == *"Skipped the claude update: slow connection — tried again next start"* ]]
+  run grep -c "| install" "$BATS_TMPDIR/update-egress"
+  [ "$output" = "1" ]                         # nothing new to install
+  [ ! -e "$CBOX_WARDEN_DIR/egress-update/ubox" ]
 }
 
-@test "_cbox_maybe_update: once a day per container, not once a day per Mac" {
-  MODE=normal READY=0
-  _update
-  _cbox_maybe_update ubox normal          # same container, same day: no second update
-  _cbox_maybe_update vbox normal          # another container: its own update
-  run grep -c "npm update" "$capture"
-  [ "$output" = "2" ]
-  [[ "$(cat "$capture")" == *"vbox sh -c "* ]]
+@test "_cbox_maybe_update: safe, with another session running: no download, no question" {
+  MODE=safe READY=1 SESSIONS=1 CHECK_RC=3
+  run _update
+  [ "$(cat "$BATS_TMPDIR/update-egress")" = "exec --user root ubox | check " ]
+  [ ! -e "$CBOX_WARDEN_DIR/egress-update/ubox" ]
+}
+
+@test "_cbox_maybe_update: without the proxy a safe container skips the download instead of hanging" {
+  MODE=safe READY=0 INSTALL_RC=3
+  run _update
+  [[ "$output" == *"Skipped the claude update: the container cannot reach npm this session"* ]]
+  ! grep -q "| download" "$BATS_TMPDIR/update-egress"
+}
+
+@test "_cbox_maybe_update: CBOX_UPDATE_TIMEOUT sets the limit; 0 = none, nonsense = 20" {
+  MODE=safe READY=1 INSTALL_RC=3
+  CBOX_UPDATE_TIMEOUT=0; _update; grep -q "| download 0 " "$capture"
+  CBOX_UPDATE_TIMEOUT=45; _update; grep -q "| download 45 " "$capture"
+  CBOX_UPDATE_TIMEOUT=soon; _update; grep -q "| download 20 " "$capture"
 }
 
 # Holds the update lock as another session would: a live process ($holder)
@@ -6170,22 +6219,12 @@ _hold_update_lock() {
   echo "$holder" > "$_CBOX_UPDATE_LOCK/pid"
 }
 
-@test "_cbox_maybe_update: a second session in the same container waits, then skips the update" {
-  MODE=normal READY=0
-  capture="$BATS_TMPDIR/update-egress"; rm -f "$capture"
-  export TMPDIR="$BATS_TMPDIR/update-tmp"; rm -rf "$TMPDIR"; mkdir -p "$TMPDIR"
-  _hold_update_lock 1 'touch "$TMPDIR/.cbox-update-ubox-claude-$(date +%Y-%m-%d)"'
-  _update
-  [ "$(cat "$capture")" = "released" ]   # waited for it, then no npm of its own
-  [ ! -e "$_CBOX_UPDATE_LOCK" ]
-}
-
-@test "_cbox_maybe_update: another container waits for the running update, then uses the shared cache" {
+@test "_cbox_maybe_update: a second session waits for the running update, then installs from it" {
   MODE=normal READY=0
   capture="$BATS_TMPDIR/update-egress"; rm -f "$capture"
   _hold_update_lock 1 ':'
   _update
-  [[ "$(cat "$capture")" == "released"$'\n'"exec --user root ubox sh -c "*"npm update"* ]]
+  [ "$(cat "$capture")" = "released"$'\n'"exec --user root ubox | install " ]
   [ ! -e "$_CBOX_UPDATE_LOCK" ]
 }
 
@@ -6194,8 +6233,7 @@ _hold_update_lock() {
   sleep 0 & local gone=$!; wait "$gone"
   mkdir -p "$_CBOX_UPDATE_LOCK"; echo "$gone" > "$_CBOX_UPDATE_LOCK/pid"
   _update
-  run grep -c "npm update" "$capture"
-  [ "$output" = "1" ]
+  [ "$(cat "$capture")" = "exec --user root ubox | install " ]
   [ ! -e "$_CBOX_UPDATE_LOCK" ]
 }
 
@@ -6206,75 +6244,184 @@ _hold_update_lock() {
   run _update
   kill "$holder" 2>/dev/null; rm -rf "$_CBOX_UPDATE_LOCK"
   [[ "$output" == *"Skipped the claude update: another session's update is still running"* ]]
-  ! grep -q "npm update" "$capture" 2>/dev/null
-  [ -z "$(ls "$BATS_TMPDIR/update-tmp")" ]   # tried again next session
+  ! grep -q "| install" "$capture" 2>/dev/null
 }
 
 @test "_cbox_maybe_update: the lock is let go on every way out" {
-  MODE=safe READY=0; run _update; [ ! -e "$_CBOX_UPDATE_LOCK" ]          # no proxy
-  MODE=safe READY=1 SESSIONS=1; run _update; [ ! -e "$_CBOX_UPDATE_LOCK" ]   # another session
+  MODE=safe READY=0 INSTALL_RC=3; run _update; [ ! -e "$_CBOX_UPDATE_LOCK" ]                # no proxy
+  MODE=safe READY=1 SESSIONS=1 CHECK_RC=3; run _update; [ ! -e "$_CBOX_UPDATE_LOCK" ]       # another session
+  MODE=safe READY=1 INSTALL_RC=3 DOWNLOAD_RC=124; run _update; [ ! -e "$_CBOX_UPDATE_LOCK" ] # too slow
+  MODE=normal READY=0 INSTALL_RC=4; run _update; [ ! -e "$_CBOX_UPDATE_LOCK" ]              # failed install
 }
 
-@test "_cbox_create: a new container updates its agents at the first start, even if its name did today" {
-  local capture="$BATS_TMPDIR/create-update-stamp"
-  cd "$BATS_TMPDIR"; rm -f "$capture"
-  export TMPDIR="$BATS_TMPDIR/create-update-tmp"; rm -rf "$TMPDIR"; mkdir -p "$TMPDIR"
-  _CBOX_CMD=_fake_runtime
-  _fake_runtime() { printf '%s\n' "$@" >> "$capture"; }
-  touch "$TMPDIR/.cbox-update-cbox-unit-us-claude-2026-01-01" "$TMPDIR/.cbox-update-other-claude-2026-01-01"
-  _cbox_create "cbox-unit-us" "normal"
-  [ ! -e "$TMPDIR/.cbox-update-cbox-unit-us-claude-2026-01-01" ]
-  [ -e "$TMPDIR/.cbox-update-other-claude-2026-01-01" ]   # other containers keep theirs
+# The update script, run with sh for real. Stubs: npm records its cache and
+# arguments in npm-log, installs into $t/root (offline, OFF_RC) or a scratch
+# prefix (version NEWV, exit DL_RC); node reads a package.json's version;
+# timeout notes its limit; setsid just runs. /opt/npm-cache, /root/.npm, the
+# install marker and /var/tmp are folders under $t.
+_upd_setup() {
+  t="$BATS_TMPDIR/upd"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf "$t"
+  mkdir -p "$t/bin" "$t/shared" "$t/root" "$t/tmp"
+  cat > "$t/bin/npm" <<'SH'
+#!/bin/sh
+t=${0%/bin/npm}
+echo "cache=${npm_config_cache:-none} $*" >> "$t/npm-log"
+[ "$1 $2" = "root -g" ] && { echo "$t/root"; exit 0; }
+[ "$1" = update ] && exit "${UP_RC:-0}"
+prefix="" offline=""
+for a; do
+  case $a in --prefix) prefix=next ;; --offline) offline=1 ;; -*|install) ;;
+    *) [ "$prefix" = next ] && { prefix=$a; continue; }
+       if [ -n "$offline" ]; then
+         [ "${OFF_RC:-0}" = 0 ] || exit "$OFF_RC"
+         p=${a%@*}; mkdir -p "$t/root/$p"; echo "{\"version\": \"${a##*@}\"}" > "$t/root/$p/package.json"
+       elif [ -n "$prefix" ]; then
+         mkdir -p "$prefix/lib/node_modules/$a"; echo "{\"version\": \"${NEWV:-2.0.0}\"}" > "$prefix/lib/node_modules/$a/package.json"
+       fi ;;
+  esac
+done
+exit "${DL_RC:-0}"
+SH
+  printf '#!/bin/sh\nsed -n '\''s/.*"version": "\\([^"]*\\)".*/\\1/p'\'' "$3"\n' > "$t/bin/node"
+  printf '#!/bin/sh\necho "$1" > "%s/timeout"; shift; exec "$@"\n' "$t" > "$t/bin/timeout"
+  printf '#!/bin/sh\nexec "$@"\n' > "$t/bin/setsid"
+  chmod +x "$t/bin/"*
 }
 
-@test "_cbox_maybe_update: normal mode needs no proxy" {
-  MODE=normal READY=0
-  run _update
-  run cat "$BATS_TMPDIR/update-egress"
-  [[ "$output" == "exec --user root ubox sh -c "* ]]
-  # Every agent: npm skips those not in the container.
-  [[ "$output" == *"exit \$rc sh @anthropic-ai/claude-code @openai/codex opencode-ai"$'\n'"window: " ]]
+# Puts package $1 at version $2 into the stub's global root.
+_upd_installed() { mkdir -p "$t/root/$1"; echo "{\"version\": \"$2\"}" > "$t/root/$1/package.json"; }
+
+# Writes the ready list in $1 (shared|own) for day $2, with "pkg version" lines after.
+_upd_ready() {
+  local where="$1" day="$2"; shift 2
+  mkdir -p "$t/$where/.cbox"; { echo "$day"; printf '%s\n' "$@"; } > "$t/$where/.cbox/ready"
 }
 
-# The update script, run with sh for real: npm is a stub that records its cache
-# and arguments; /opt/npm-cache and /root/.npm are folders under $BATS_TMPDIR.
-_update_script() {
-  local t="$BATS_TMPDIR/upd"
-  local s="${_CBOX_UPDATE_SCRIPT//\/opt\/npm-cache/$t/shared}"
-  s="${s//\/root\/.npm/$t/own}"
-  mkdir -p "$t/bin"
-  printf '#!/bin/sh\necho "cache=${npm_config_cache:-own} $*" > "%s/npm-ran"\n' "$t" > "$t/bin/npm"
-  chmod +x "$t/bin/npm"
-  chown() { :; }
-  PATH="$t/bin:$PATH" sh -c "$s" sh "$@"
+_upd_script() {
+  local s="$_CBOX_UPDATE_SCRIPT"
+  s="${s//\/opt\/npm-cache/$t/shared}"; s="${s//\/root\/.npm/$t/own}"
+  s="${s//\/root\/.cbox-update-installing/$t/mark}"; s="${s//\/var\/tmp/$t/tmp}"
+  PATH="$t/bin:$PATH" sh -c "$s" "$s" "$@"
 }
 
-@test "update script: normal containers use the shared cache, without what is two days old" {
-  local t="$BATS_TMPDIR/upd"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf "$t"; mkdir -p "$t/shared/_cacache/old" "$t/shared/_cacache/new"
-  touch -t 202001010000 "$t/shared/_cacache/old/pkg"
-  touch "$t/shared/_cacache/new/pkg"
-  _update_script @anthropic-ai/claude-code
-  [ "$(cat "$t/npm-ran")" = "cache=$t/shared update -g --no-fund @anthropic-ai/claude-code" ]
-  [ ! -e "$t/shared/_cacache/old" ]          # file and its emptied folder
+@test "update script: download fetches the installed agents only, into a scratch folder, and lists them" {
+  _upd_setup
+  _upd_installed @anthropic-ai/claude-code 1.0.0
+  NEWV=1.1.0 run _upd_script download 20 @anthropic-ai/claude-code opencode-ai
+  [ "$status" -eq 0 ]
+  [ "$(cat "$t/timeout")" = 20 ]
+  grep -q "^cache=$t/shared install -g --prefix $t/tmp/cbox-update\.[^ ]* --no-fund --no-audit --ignore-scripts @anthropic-ai/claude-code$" "$t/npm-log"
+  [ "$(cat "$t/shared/.cbox/ready")" = "$(date -u +%F)"$'\n'"@anthropic-ai/claude-code 1.1.0" ]
+  [ -z "$(ls "$t/tmp")" ]                                     # scratch removed
+  [ "$(cat "$t/root/@anthropic-ai/claude-code/package.json")" = '{"version": "1.0.0"}' ]   # agent untouched
+}
+
+@test "update script: a download cut off (time limit) keeps the last list" {
+  _upd_setup
+  _upd_installed opencode-ai 1.0.0
+  _upd_ready shared 2000-01-01 "opencode-ai 1.0.0"
+  DL_RC=124 run _upd_script download 20 opencode-ai
+  [ "$status" -eq 124 ]
+  [ "$(head -n 1 "$t/shared/.cbox/ready")" = 2000-01-01 ]
+  [ -z "$(ls "$t/tmp")" ]
+}
+
+@test "update script: download clears what is two days old, never its own list" {
+  _upd_setup
+  mkdir -p "$t/shared/_cacache/old" "$t/shared/_cacache/new"
+  touch -t 202001010000 "$t/shared/_cacache/old/pkg"; touch "$t/shared/_cacache/new/pkg"
+  _upd_ready shared 2000-01-01 "opencode-ai 1.0.0"; touch -t 202001010000 "$t/shared/.cbox/ready"
+  run _upd_script download 20 opencode-ai
+  [ ! -e "$t/shared/_cacache/old" ]
   [ -f "$t/shared/_cacache/new/pkg" ]
+  [ -f "$t/shared/.cbox/ready" ]
 }
 
-@test "update script: a read-only shared cache (safe mode) is copied, never written" {
-  local t="$BATS_TMPDIR/upd"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf "$t"; mkdir -p "$t/shared/_cacache"
-  echo pkg > "$t/shared/_cacache/pkg"
+@test "update script: install takes newer versions only, offline, for installed agents" {
+  _upd_setup
+  _upd_installed @anthropic-ai/claude-code 1.0.9
+  _upd_installed opencode-ai 2.0.0
+  _upd_ready shared "$(date -u +%F)" "@anthropic-ai/claude-code 1.0.10" "opencode-ai 1.9.0" "@openai/codex 5.0.0"
+  run _upd_script install
+  [ "$status" -eq 0 ]
+  [ "$(grep -c " install " "$t/npm-log")" = 1 ]
+  grep -qx "cache=$t/shared install -g --offline --no-fund --no-audit @anthropic-ai/claude-code@1.0.10" "$t/npm-log"
+  [ ! -e "$t/mark" ]
+  [ ! -e "$t/root/@openai/codex" ]
+  # Up to date: no npm install at all.
+  : > "$t/npm-log"; run _upd_script install
+  ! grep -q " install " "$t/npm-log"
+}
+
+@test "update script: install says when today's download is still due" {
+  _upd_setup
+  run _upd_script install; [ "$status" -eq 3 ]                  # never downloaded
+  _upd_ready shared 2000-01-01; run _upd_script install; [ "$status" -eq 3 ]
+  run _upd_script check; [ "$status" -eq 3 ]
+  _upd_ready shared "$(date -u +%F)"; run _upd_script check; [ "$status" -eq 0 ]
+}
+
+@test "update script: an install cut off is repeated at the next start; a failed one keeps its marker" {
+  _upd_setup
+  _upd_installed opencode-ai 1.0.0
+  _upd_ready shared "$(date -u +%F)" "opencode-ai 1.1.0"
+  OFF_RC=1 run _upd_script install
+  [ "$status" -eq 4 ]
+  [ -e "$t/mark" ]
+  _upd_installed opencode-ai 1.1.0                              # its files were already in place
+  : > "$t/npm-log"; run _upd_script install
+  [ "$status" -eq 0 ]
+  grep -q "install -g --offline --no-fund --no-audit opencode-ai@1.1.0" "$t/npm-log"
+  [ ! -e "$t/mark" ]
+}
+
+@test "update script: safe mode copies a newer shared download into its own cache, never writes the shared one" {
+  _upd_setup
+  _upd_installed opencode-ai 1.0.0
+  _upd_ready shared "$(date -u +%F)" "opencode-ai 1.1.0"
+  echo pkg > "$t/shared/pkg"
   chmod -R a-w "$t/shared"
-  _update_script @anthropic-ai/claude-code
+  run _upd_script install
+  [ "$status" -eq 0 ]
+  grep -qx "cache=$t/own install -g --offline --no-fund --no-audit opencode-ai@1.1.0" "$t/npm-log"
+  [ "$(cat "$t/own/pkg")" = pkg ]
+  # Its own download, newer than the shared list: kept, not overwritten.
+  echo own > "$t/own/pkg"; _upd_ready own 2999-01-01 "opencode-ai 1.2.0"
+  run _upd_script check
+  [ "$(cat "$t/own/pkg")" = own ]
   chmod -R u+w "$t/shared"
-  [ "$(cat "$t/npm-ran")" = "cache=own update -g --no-fund @anthropic-ai/claude-code" ]
-  [ "$(cat "$t/own/_cacache/pkg")" = pkg ]
-  [ "$(ls "$t/shared/_cacache")" = pkg ]
+  [ "$(ls "$t/shared")" = pkg ]
 }
 
-@test "update script: a container from before the shared cache keeps its own, and npm's exit code" {
-  local t="$BATS_TMPDIR/upd"; chmod -R u+w "$t" 2>/dev/null || true; rm -rf "$t"; mkdir -p "$t/bin"
-  printf '#!/bin/sh\nexit 3\n' > "$t/bin/npm"; chmod +x "$t/bin/npm"
-  run sh -c "PATH=$t/bin:\$PATH; ${_CBOX_UPDATE_SCRIPT//\/root\/.npm/$t/own}" sh x
+@test "update script: background downloads once, behind a lock, and not when today's is there" {
+  _upd_setup
+  _upd_installed opencode-ai 1.0.0
+  mkdir -p "$t/shared/.cbox/download.lock"                       # another container downloads
+  run _upd_script background opencode-ai; sleep 0.3
+  [ ! -e "$t/shared/.cbox/ready" ]
+  touch -t 202001010000 "$t/shared/.cbox/download.lock"         # ...or did, and stopped
+  run _upd_script background opencode-ai
+  local i; for i in 1 2 3 4 5 6 7 8 9 10; do [ -f "$t/shared/.cbox/ready" ] && [ ! -e "$t/shared/.cbox/download.lock" ] && break; sleep 0.3; done
+  [ "$(tail -n 1 "$t/shared/.cbox/ready")" = "opencode-ai 2.0.0" ]
+  [ "$(cat "$t/timeout")" = 3600 ]
+  [ ! -e "$t/shared/.cbox/download.lock" ]
+  : > "$t/npm-log"; run _upd_script background opencode-ai; sleep 0.3
+  ! grep -q " install " "$t/npm-log"
+  [ ! -e "$t/shared/.cbox/download.lock" ]
+}
+
+@test "update script: cbox update runs npm update in the shared cache, with npm's exit code" {
+  _upd_setup
+  UP_RC=3 run _upd_script update @anthropic-ai/claude-code
   [ "$status" -eq 3 ]
+  grep -qx "cache=$t/shared update -g --no-fund @anthropic-ai/claude-code" "$t/npm-log"
+}
+
+@test "update script: a container from before the shared cache keeps its own" {
+  _upd_setup
+  rmdir "$t/shared"
+  run _upd_script update x
+  grep -qx "cache=$t/own update -g --no-fund x" "$t/npm-log"
   [ ! -e "$t/shared" ]
 }
 

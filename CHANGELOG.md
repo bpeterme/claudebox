@@ -4,6 +4,7 @@ What changed for you in each release. Newest first; releases are named by date.
 
 ## 2026-12-20
 
+- **A slow connection no longer holds up the start:** on a phone hotspot, the day's first session waited for Claude Code's update (and Codex's or opencode's) to download. Now a normal session downloads it in the background while you work, and the next start installs it in a few seconds, without the network. A safe session still downloads at its start, but for at most 20 seconds (`CBOX_UPDATE_TIMEOUT`); slower, it starts without the update and says so. An install cut off halfway is repeated at the next start, and nothing is replaced under a running agent. `cbox update` still updates right away.
 - **Codex can save its config again when `config.toml` links into your dotfiles:** trusting a folder failed with "failed to persist config.toml", because only the file reached the container, not its folder. Now a file linked from an agent's folder brings its dotfiles folder along, if that folder holds nothing else: never your keys, a `.git` or other files. Otherwise cbox says after the session what to move. Run `cbox reset` in a project to get it there.
 
 ## 2026-12-20

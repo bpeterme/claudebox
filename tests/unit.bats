@@ -2994,6 +2994,13 @@ _cbox_agent_claude_start
   [ "$(CBOX_AGENT=codex _cbox_agent_egress)" = "$codex" ]   # once, as the session's agent
   echo "opencode" > "$(_cbox_agents_file)"
   [ -z "$(CBOX_AGENT=claude _cbox_agent_egress)" ]
+  # No hosts at all is no error: macOS /bin/bash 3.2 treats an empty array as
+  # unbound under `set -u`; newer bash does not, so check statically too.
+  run bash -c 'set -u; source "$1"; _cbox_image_has() { return 1; }; CBOX_AGENT=claude _cbox_agent_egress' _ "$CBOX_SH"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run grep -nE '(^|[^+])"\$\{hosts\[[*@]\]\}"' "$CBOX_SH"
+  [ "$status" -eq 1 ]
   # A change of these hosts replaces a running tunnel.
   local before; before=$(_cbox_tunnel_id box)
   echo "codex" > "$(_cbox_agents_file)"

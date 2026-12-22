@@ -10001,7 +10001,7 @@ _cbox_agent_egress() {
       hosts+=(${more[@]+"${more[@]}"})
     fi
   done
-  echo "${hosts[*]}"
+  echo "${hosts[*]+"${hosts[*]}"}"  # empty is fine: bash 3.2 calls it unbound
 }
 
 # The agent a word names (its name or alias), e.g. oc -> opencode.

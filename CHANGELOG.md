@@ -7,7 +7,7 @@ What changed for you in each release. Newest first; releases are named by date.
 - **No more "hosts[*]: unbound variable" when a session ends:** on macOS, cbox printed this line when no agent needed internet hosts of its own, for example without Codex in the image. It was harmless; now it is gone.
 - **`cbox --keep` no longer stops a session you started since:** its 10-minute timer stopped the container even when you were working in it again. Now a new session ends the timer, and it never stops a container that is in use.
 - **Git warnings of a detached session reach you:** when a session ended without a terminal, a warning about new git settings that would run commands on your Mac went only to a log. Now the project's next `cbox` shows it, with the offer to restore, before the container starts.
-- **`cbox doctor` checks everything without a library folder too:** it stopped halfway, without a word, when `~/.config/claudebox/library` did not exist.
+- **`cbox doctor` checks everything even when something is missing:** it stopped halfway, without a word, when `~/.config/claudebox/library` did not exist or, on a Mac, Apple's container tool was not installed.
 - **`cbox update` in safe mode no longer quits without a word:** it did when another session was open. And when npm fails or you press Ctrl+C, it now says so and closes npm's way out of the safe container right away.
 
 ## 2026-12-20

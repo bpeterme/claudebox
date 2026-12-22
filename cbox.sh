@@ -13220,13 +13220,14 @@ PYEOF
 
 _cbox_runtime_currency() {
   local installed counts newer security latest
-  installed=$(container --version 2>/dev/null | sed -nE 's/.*version ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p')
+  # Not installed, or no answer: must not end cbox doctor under set -e.
+  installed=$(container --version 2>/dev/null | sed -nE 's/.*version ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p') || installed=""
   if [[ -z "$installed" ]]; then
     echo "ℹ Apple container version unknown"
     return 0
   fi
   echo "ℹ checking for newer Apple container releases ($_CBOX_RUNTIME_RELEASES_URL)"
-  counts=$(python3 -c "$(_cbox_runtime_releases_py)" "$installed" "$_CBOX_RUNTIME_RELEASES_URL" 2>/dev/null)
+  counts=$(python3 -c "$(_cbox_runtime_releases_py)" "$installed" "$_CBOX_RUNTIME_RELEASES_URL" 2>/dev/null) || counts=""
   if [[ -z "$counts" ]]; then
     echo "ℹ Apple container $installed — could not check for updates"
     return 0

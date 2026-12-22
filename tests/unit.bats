@@ -8423,12 +8423,13 @@ _start_fakes() {
   rm -rf "$dir"
 }
 
-@test "doctor: goes on without a library folder under set -e" {
+@test "doctor: goes on without a library folder or Apple's container tool under set -e" {
   rm -rf "$_CBOX_CONFIG_DIR/library"
-  run bash -c 'source "$1"; _cbox_rt_image_list() { :; }; _cbox_system_down() { return 1; }
+  run bash -c 'source "$1"; _CBOX_RUNTIME=apple _CBOX_CMD=container
+    container() { return 127; }; _cbox_system_running() { return 1; }
     set -euo pipefail; _cbox_doctor_inline; echo "went on"' _ "$CBOX_SH"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"your library (instructions for every agent): none"*"went on" ]]
+  [[ "$output" == *"Apple container version unknown"*"your library (instructions for every agent): none"*"went on" ]]
 }
 
 # ---------------------------------------------------------------------------

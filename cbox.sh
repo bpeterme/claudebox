@@ -990,13 +990,22 @@ _cbox_force_update() {
   _cbox_step "Updating ${agent_bin}..."
 
   # Safe: no question about npm unless another session runs (then it asks).
-  [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" open
-  _cbox_update_exec "$name" update "${pkgs[@]}"
-  [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" close
+  # A failed or interrupted (Ctrl+C) update still closes npm's window, the lock
+  # and the tunnel.
+  local rc=0
+  trap : INT TERM
+  if [[ "$mode" == "safe" ]]; then _cbox_update_npm_window "$name" open || true; fi
+  _cbox_update_exec "$name" update "${pkgs[@]}" || rc=$?
+  if [[ "$mode" == "safe" ]]; then _cbox_update_npm_window "$name" close; fi
   _cbox_update_unlock
+  trap - INT TERM
   # A tunnel started just for this goes again; a session's stays.
   (( had_tunnel )) || _cbox_tunnel_stop "$name"
   _cbox_busy_end
+  if (( rc != 0 )); then
+    echo "✖ The ${agent_bin} update did not finish. Try again: cbox update"
+    return 1
+  fi
 }
 
 # Prints the network for safe containers, which have no way out of their own:
@@ -1351,6 +1360,8 @@ _cbox_session_detach() {
     [[ ! -f "$log" ]] || { tail -n 200 "$log" > "$log.tmp" 2>/dev/null && mv "$log.tmp" "$log"; } || true
     exec >>"$log" 2>&1 </dev/null 3>&- 7>&- 8>&-
     _cbox_keeper_isolate
+    # shellcheck disable=SC2030  # the keeper's own, on purpose
+    _CBOX_UNSEEN=1
     # Its own PID (no $BASHPID in macOS's bash 3.2): sh's parent is this subshell.
     # shellcheck disable=SC2030  # the keeper's own, on purpose
     _CBOX_MARK_PID=$(exec sh -c 'echo "$PPID"')
@@ -1389,6 +1400,7 @@ _cbox_attach() {
   [[ -n "$list" || -n "$want" ]] || list=$(_cbox_sessions)
   n=$(grep -c . <<<"$list" || true)
   if (( n == 0 )); then
+    [[ -z "$here" ]] || _cbox_git_guard_unseen "$here" || true
     # shellcheck disable=SC2016  # the quotes are text; $want expands
     echo "No running session${want:+ in '$want'} to attach to. Start one: cbox  (or continue an earlier one: cbox resume)"
     return 1
@@ -12554,18 +12566,53 @@ _cbox_git_guard_ask() {
   [[ "$answer" == [yY]* ]]
 }
 
+# Set while nobody sees what cbox prints: in a detached session's keeper, and
+# after the terminal closed.
+_CBOX_UNSEEN=""
+
 # Last session ended: warn about git settings that run commands and were not
-# there at the start, and offer to put .git/config and .git/hooks back.
+# there at the start, and offer to put .git/config and .git/hooks back. When
+# nobody sees it, the project's next cbox warns (_cbox_git_guard_unseen).
 _cbox_git_guard_check() {
   local name="$1"
   local dir="$CBOX_DATA_DIR/git-guard/$name"
   [[ -f "$dir/scan" ]] || return 0
-  local new line label kind detail restorable=0
+  local new keep
   new=$(_cbox_git_guard_scan "$PWD" "$name" | LC_ALL=C sort | LC_ALL=C comm -13 "$dir/scan" -)
   if [[ -z "$new" ]]; then
     rm -rf "$dir"
     return 0
   fi
+
+  keep="$CBOX_DATA_DIR/git-guard/$name-$(date +%Y%m%d-%H%M%S)"
+  mv "$dir" "$keep"
+  # shellcheck disable=SC2031  # set in the keeper, read there
+  if [[ -n "$_CBOX_UNSEEN" ]]; then
+    printf '%s\n' "$new" > "$keep/new"
+    printf '%s\n%s\n' "$PWD" "$keep" > "$CBOX_DATA_DIR/git-guard/$name.unseen"
+  fi
+  _cbox_git_guard_report "$name" "$keep" "$new"
+}
+
+# Shows what a session that ended without a terminal left behind, once: only
+# what is still there, and only in the folder it was found in.
+_cbox_git_guard_unseen() {
+  local name="$1" file="$CBOX_DATA_DIR/git-guard/$1.unseen" folder="" keep="" new
+  [[ -f "$file" ]] || return 0
+  { IFS= read -r folder; IFS= read -r keep; } < "$file" || true
+  [[ "$folder" -ef "$PWD" ]] || return 0
+  new=$(_cbox_git_guard_scan "$PWD" "$name" | LC_ALL=C sort | LC_ALL=C comm -12 "$keep/new" - 2>/dev/null) || new=""
+  if [[ -n "$new" ]]; then
+    echo "ℹ  Found when the last session ended without a terminal:"
+    _cbox_git_guard_report "$name" "$keep" "$new"
+  fi
+  rm -f "$file"
+}
+
+# Names the new settings $3 (lines of _cbox_git_guard_scan) of container $1 and
+# offers to restore from $2, the session-start copies.
+_cbox_git_guard_report() {
+  local name="$1" keep="$2" new="$3" line label kind detail restorable=0
 
   echo ""
   echo "⚠  New git settings in '$name' that would run commands on this Mac:"
@@ -12582,9 +12629,6 @@ _cbox_git_guard_check() {
   done <<<"$new"
   echo "   Code in the container made them. Do not run git there on the Mac until you have checked them."
 
-  local keep
-  keep="$CBOX_DATA_DIR/git-guard/$name-$(date +%Y%m%d-%H%M%S)"
-  mv "$dir" "$keep"
   if (( ! restorable )) || [[ ! -d "$PWD/.git" || -L "$PWD/.git" ]]; then
     echo "   Session-start copies: $keep"
     return 0
@@ -13006,7 +13050,7 @@ _cbox_enter() {
   # a closed cmux pane TERM; both detach. Without dtach (a container from an
   # older image), both end the session (_cbox_session_hangup).
   local _hup=""
-  trap '_hup=1; exec >/dev/null 2>&1 </dev/null' HUP TERM
+  trap '_hup=1 _CBOX_UNSEEN=1; exec >/dev/null 2>&1 </dev/null' HUP TERM
 
   _cbox_screen_keep
   local _began=$SECONDS
@@ -13108,18 +13152,32 @@ _cbox_session_close() {
 # keepalive
 # ---------------------------------------------------------
 
+# After a --keep session: stops container $1 once CBOX_KEEPALIVE_SECONDS have
+# passed and nothing uses it; while something does, it waits as long again. The
+# newest timer counts (its id is in the file), and a new session ends it
+# (_cbox_keepalive_cancel): that session's own end then stops the container.
+_cbox_keepalive_file() { echo "$CBOX_DATA_DIR/.keepalive-$1"; }
+_cbox_keepalive_cancel() { rm -f "$(_cbox_keepalive_file "$1")"; }
+
 _cbox_keepalive() {
-  local name="$1"
+  local name="$1" file id="$$-$RANDOM"
+  file=$(_cbox_keepalive_file "$name")
 
   echo "Keeping container alive for ${CBOX_KEEPALIVE_SECONDS} seconds..."
+  mkdir -p "$CBOX_DATA_DIR"
+  echo "$id" > "$file"
 
   (
-    sleep "$CBOX_KEEPALIVE_SECONDS"
-
-    if _cbox_running "$name"; then
-      echo "Auto-stopping container '$name'..."
-      $_CBOX_CMD stop "$name" >/dev/null 2>&1
-    fi
+    while sleep "$CBOX_KEEPALIVE_SECONDS"; do
+      [[ "$(cat "$file" 2>/dev/null)" == "$id" ]] || exit 0
+      _cbox_running "$name" || break
+      # 1 = no session; a failed check (2) is not that.
+      rc=0; _cbox_container_has_sessions "$name" || rc=$?
+      (( rc == 1 )) || continue
+      $_CBOX_CMD stop "$name" >/dev/null 2>&1 || true
+      break
+    done
+    rm -f "$file"
   ) >/dev/null 2>&1 &
 }
 
@@ -13231,7 +13289,8 @@ _cbox_doctor_inline() {
   fi
   # Your library (_cbox_library_mount): shown, so it is found.
   local _lib="$_CBOX_CONFIG_DIR/library" _n
-  _n=$(find -L "$_lib" -mindepth 1 -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')
+  # No folder: find fails, which must not end cbox under set -e.
+  _n=$({ find -L "$_lib" -mindepth 1 -maxdepth 1 -type f 2>/dev/null || true; } | wc -l | tr -d ' ')
   if (( _n > 0 )); then
     echo "ℹ your library (instructions for every agent): $(_cbox_shown "$_lib") ($_n file$( (( _n == 1 )) || echo s), read-only, normal mode)"
   else
@@ -13579,7 +13638,9 @@ cbox() {
       fi
       [[ -n "$_shell" ]] && _run=zsh
       _cbox_busy_begin "starting container..."
+      _cbox_git_guard_unseen "$name" || true
       _cbox_ensure "$name" "$_mode" || return 1
+      _cbox_keepalive_cancel "$name"
       if [[ -n "$_keep" ]]; then
         _cbox_enter "$name" "$_run" "no"
         # A detached session's keeper starts the timer when the agent ends.

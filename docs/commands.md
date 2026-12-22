@@ -46,7 +46,7 @@ opencode has no list to pick from at its start: start it with `cbox oc` and pick
 | Option | Description |
 |--------|-------------|
 | `-v`, `--verbose` | Show all output (updates, sync, relay status) |
-| `--keep` | Keep the container running 10 minutes (`CBOX_KEEPALIVE_SECONDS`) after you leave, e.g. for follow-up `exec` calls. The older `cbox keepalive` still works |
+| `--keep` | Keep the container running 10 minutes (`CBOX_KEEPALIVE_SECONDS`) after you leave, e.g. for follow-up `exec` calls; longer while something still runs in it, and a new session ends the timer. The older `cbox keepalive` still works |
 | `--account <name>` | Use this saved Claude account for this start (see [Several Claude accounts](accounts.md)) |
 | `--awake`, `--no-awake` | Keep this computer awake during the session, or not (default: `CBOX_AWAKE`) |
 

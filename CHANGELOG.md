@@ -2,6 +2,14 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## 2026-12-22
+
+- **No more "hosts[*]: unbound variable" when a session ends:** on macOS, cbox printed this line when no agent needed internet hosts of its own, for example without Codex in the image. It was harmless; now it is gone.
+- **`cbox --keep` no longer stops a session you started since:** its 10-minute timer stopped the container even when you were working in it again. Now a new session ends the timer, and it never stops a container that is in use.
+- **Git warnings of a detached session reach you:** when a session ended without a terminal, a warning about new git settings that would run commands on your Mac went only to a log. Now the project's next `cbox` shows it, with the offer to restore, before the container starts.
+- **`cbox doctor` checks everything even when something is missing:** it stopped halfway, without a word, when `~/.config/claudebox/library` did not exist or, on a Mac, Apple's container tool was not installed.
+- **`cbox update` in safe mode no longer quits without a word:** it did when another session was open. And when npm fails or you press Ctrl+C, it now says so and closes npm's way out of the safe container right away.
+
 ## 2026-12-20
 
 - **A slow connection no longer holds up the start:** on a phone hotspot, the day's first session waited for Claude Code's update (and Codex's or opencode's) to download. Now a normal session downloads it in the background while you work, and the next start installs it in a few seconds, without the network. A safe session still downloads at its start, but for at most 20 seconds (`CBOX_UPDATE_TIMEOUT`); slower, it starts without the update and says so. An install cut off halfway is repeated at the next start, and nothing is replaced under a running agent. `cbox update` still updates right away.

@@ -1949,7 +1949,7 @@ _dtach_session() {
   _cbox_running() { true; }
   _cbox_session_state() { cat "$st"; }
   _cbox_awake_start() { echo "awake $1" >> "$got.awake"; }
-  _cbox_session_close() { echo "$* mark=$_CBOX_MARK_PID" > "$got"; }
+  _cbox_session_close() { echo "$* mark=$_CBOX_MARK_PID" > "$got"; echo "$_CBOX_UNSEEN" > "$got.unseen"; }
   _cbox_keepalive() { echo "keep $1" > "$got.keep"; }
   _cbox_session_start kbox "9-9"
   : > "$(_cbox_mic_grant kbox)"
@@ -1966,6 +1966,9 @@ _dtach_session() {
   for _ in $(seq 50); do [ -s "$got" ] && break; sleep 0.1; done
   [ "$(cat "$got")" = "kbox claude normal claude yes 0 mark=$keeper" ]
   [ "$(cat "$got.awake")" = "awake $keeper" ]
+  # Nobody sees what the close prints; this process's own output is seen.
+  [ "$(cat "$got.unseen")" = 1 ] && [ -z "$_CBOX_UNSEEN" ]
+  rm -f "$got.unseen"
   [ ! -e "$got.keep" ]
   # Its log says when it took over and why it closed the session.
   run cat "$(_cbox_keeper_log kbox)"
@@ -1982,6 +1985,37 @@ _dtach_session() {
   for _ in $(seq 50); do grep -q 'session 9-8 closed' "$(_cbox_keeper_log kbox)" && break; sleep 0.1; done
   rm -f "$(_cbox_keeper_log kbox)"
   rm -f "$got" "$got.awake" "$got.keep" "$_CBOX_SESSION_DIR"/.cbox-active-kbox-*
+}
+
+@test "_cbox_keepalive: stops the container only when nothing uses it, and never after a new session" {
+  local st="$BATS_TMPDIR/ka-state" got="$BATS_TMPDIR/ka-stopped"; rm -f "$got"
+  CBOX_KEEPALIVE_SECONDS=0.3
+  _CBOX_CMD=_fake_runtime
+  _fake_runtime() { echo "$*" >> "$got"; }
+  _cbox_running() { true; }
+  _cbox_container_has_sessions() { return "$(cat "$st")"; }
+  # In use (0), then a failed check (2): kept. Free (1): stopped.
+  echo 0 > "$st"; _cbox_keepalive kbox
+  sleep 0.8; [ ! -e "$got" ]
+  echo 2 > "$st"; sleep 0.8; [ ! -e "$got" ]
+  echo 1 > "$st"
+  for _ in $(seq 50); do [ -s "$got" ] && break; sleep 0.1; done
+  [ "$(cat "$got")" = "stop kbox" ]
+  for _ in $(seq 50); do [ -e "$(_cbox_keepalive_file kbox)" ] || break; sleep 0.1; done
+  [ ! -e "$(_cbox_keepalive_file kbox)" ]
+  # A new session ends the timer.
+  rm -f "$got"; _cbox_keepalive kbox; _cbox_keepalive_cancel kbox
+  sleep 0.8; [ ! -e "$got" ]
+}
+
+@test "cbox: a start shows an unseen git warning first and ends an earlier --keep timer" {
+  _cbox_require_runtime() { :; }
+  _cbox_git_guard_unseen() { echo "unseen"; }
+  _cbox_ensure() { echo "ensure"; }
+  _cbox_keepalive_cancel() { echo "cancel"; }
+  _cbox_enter() { echo "enter"; }
+  run cbox
+  [ "$output" = $'unseen\nensure\ncancel\nenter' ]
 }
 
 @test "_cbox_enter: a detached session says how to come back; a closed terminal (HUP, TERM) detaches quietly" {
@@ -2994,6 +3028,13 @@ _cbox_agent_claude_start
   [ "$(CBOX_AGENT=codex _cbox_agent_egress)" = "$codex" ]   # once, as the session's agent
   echo "opencode" > "$(_cbox_agents_file)"
   [ -z "$(CBOX_AGENT=claude _cbox_agent_egress)" ]
+  # No hosts at all is no error: macOS /bin/bash 3.2 treats an empty array as
+  # unbound under `set -u`; newer bash does not, so check statically too.
+  run bash -c 'set -u; source "$1"; _cbox_image_has() { return 1; }; CBOX_AGENT=claude _cbox_agent_egress' _ "$CBOX_SH"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run grep -nE '(^|[^+])"\$\{hosts\[[*@]\]\}"' "$CBOX_SH"
+  [ "$status" -eq 1 ]
   # A change of these hosts replaces a running tunnel.
   local before; before=$(_cbox_tunnel_id box)
   echo "codex" > "$(_cbox_agents_file)"
@@ -3969,6 +4010,40 @@ _guard_repo() {
   [[ "$output" == *"Not restored"* ]]
   # Declined: nothing touched.
   [ "$(git config --get core.fsmonitor)" = "touch /tmp/x" ]
+}
+
+@test "git guard: what a session without a terminal left behind is shown at the next start, once" {
+  _guard_repo
+  _cbox_git_guard_start "gp"
+  git config core.fsmonitor evil
+  git -C lib config core.editor evil
+  _CBOX_UNSEEN=1 _cbox_git_guard_check "gp" >/dev/null
+  # Fixed by hand meanwhile: no longer named.
+  git -C lib config --unset core.editor
+  # Another folder with the same container name: not its business.
+  mkdir -p "$BATS_TMPDIR/other-gp"; cd "$BATS_TMPDIR/other-gp"
+  run _cbox_git_guard_unseen "gp"
+  [ -z "$output" ]
+  cd "$GUARD_PROJ"
+  _cbox_git_guard_ask() { return 0; }
+  run _cbox_git_guard_unseen "gp"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"ended without a terminal"*".git/config: core.fsmonitor=evil"*"✔ Restored"* ]]
+  [[ "$output" != *"core.editor"* ]]
+  run git config --get core.fsmonitor
+  [ -z "$output" ]
+  run _cbox_git_guard_unseen "gp"
+  [ -z "$output" ]
+}
+
+@test "git guard: a warning seen in the terminal is not repeated at the next start" {
+  _guard_repo
+  _cbox_git_guard_start "gp"
+  git config core.fsmonitor evil
+  run _cbox_git_guard_check "gp"
+  [[ "$output" == *"core.fsmonitor=evil"* ]]
+  run _cbox_git_guard_unseen "gp"
+  [ -z "$output" ]
 }
 
 @test "git guard: a .git replaced by a pointer elsewhere is reported" {
@@ -6194,6 +6269,30 @@ _PKGS="@anthropic-ai/claude-code @openai/codex opencode-ai"
   [[ "$out" == *"carried on" ]]
 }
 
+@test "cbox update: safe, another session or a failed npm: runs, cleans up and says so under set -e" {
+  local sh="$BATS_TMPDIR/force-update.sh" file="$CBOX_WARDEN_DIR/egress-update/kbox"
+  cat > "$sh" <<EOF
+source "$CBOX_SH"
+_cbox_system_start() { :; }; _cbox_exists() { :; }; _cbox_running() { :; }; _cbox_project_check() { :; }
+_cbox_mode() { echo safe; }
+_cbox_tunnel_pid() { return 1; }; _cbox_tunnel_stop() { echo "tunnel stopped"; }
+_cbox_update_args() { :; }
+_cbox_update_exec() { [[ ! -e "$file" ]] || echo "npm open"; echo "npm ran"; return \$NPM; }
+_cbox_container_has_sessions() { return "\$OTHERS"; }
+set -euo pipefail
+_cbox_force_update kbox
+echo "went on"
+EOF
+  # Another session (0): npm's window stays closed, the update still runs.
+  OTHERS=0 NPM=0 run bash "$sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"npm ran"*"tunnel stopped"*"went on"* && "$output" != *"npm open"* ]]
+  OTHERS=1 NPM=7 run bash "$sh"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"npm open"*"npm ran"*"tunnel stopped"*"✖ The claude update did not finish. Try again: cbox update"* ]]
+  [ ! -e "$file" ] && [ ! -e "$CBOX_DATA_DIR/update.lock" ]
+}
+
 @test "_cbox_maybe_update: safe, today's download is there: installed from the cache, npm stays closed" {
   MODE=safe READY=1 INSTALL_RC=0
   run _update
@@ -8322,6 +8421,15 @@ _start_fakes() {
   run _cbox_doctor_inline
   [[ "$output" == *"ℹ your library (instructions for every agent): ~/.config/claudebox/library (2 files, read-only, normal mode)"* ]]
   rm -rf "$dir"
+}
+
+@test "doctor: goes on without a library folder or Apple's container tool under set -e" {
+  rm -rf "$_CBOX_CONFIG_DIR/library"
+  run bash -c 'source "$1"; _CBOX_RUNTIME=apple _CBOX_CMD=container
+    container() { return 127; }; _cbox_system_running() { return 1; }
+    set -euo pipefail; _cbox_doctor_inline; echo "went on"' _ "$CBOX_SH"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Apple container version unknown"*"your library (instructions for every agent): none"*"went on" ]]
 }
 
 # ---------------------------------------------------------------------------

@@ -23,7 +23,7 @@ The login is kept in `~/.config/claudebox/.codex/login` and shared by all your c
 
 ## Updates
 
-cbox updates Codex once a day at the first session start, like Claude Code; `cbox update` updates both now. A rebuild installs the newest one.
+cbox updates Codex daily, like Claude Code (download in the background, install at the next start); `cbox update` updates both now. A rebuild installs the newest one.
 
 ## Start Codex yourself
 

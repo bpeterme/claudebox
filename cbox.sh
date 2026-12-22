@@ -716,33 +716,102 @@ _cbox_proxy_args() {
     -e "NODE_USE_ENV_PROXY=1"
 }
 
-# The agents' update, run as root in the container with the packages as
-# arguments. Normal containers write the shared cache (/opt/npm-cache) directly.
-# Safe ones have it read-only, and npm refuses a cache it cannot write: they
-# copy it into their own first. npm checks every package against the
-# registry's checksum, so a tampered cache costs a download, not a bad install.
-# Older than two days is deleted: by then a newer version replaced it. Older
-# containers have no /opt/npm-cache and keep their own cache.
+# The agents' update, run as root in the container: sh -c with this script as
+# $0 too (the background download starts it again), then an action and its
+# arguments. Downloading and installing are apart, so a slow connection never
+# holds up a session start, and nothing stops an install halfway:
+# - download [SECONDS] PKG...: fetches the newest version of each installed
+#   PKG into the npm cache, through a scratch install the agents never see
+#   (stopped after SECONDS, 0 = no limit), and lists them in .cbox/ready.
+# - background PKG...: the same in the background, one per computer, for
+#   normal containers: their session starts at once.
+# - install: replaces the agents from the cache, offline, by what .cbox/ready
+#   lists, never with an older version. A marker repeats an install that was
+#   cut off. Exit 4: it failed. Then, like check: exit 3 when today's
+#   download is still due.
+# - update PKG...: cbox update, a plain npm update.
+# Normal containers write the shared cache (/opt/npm-cache) directly. Safe
+# ones have it read-only, and npm refuses a cache it cannot write: they copy
+# it into their own when it has a newer download. npm checks every package
+# against the registry's checksum, so a tampered cache costs a download, not
+# a bad install. Older than two days is deleted: by then a newer version
+# replaced it. Older containers have no /opt/npm-cache and keep their own
+# cache.
 # shellcheck disable=SC2016  # expanded by the container's sh
-_CBOX_UPDATE_SCRIPT='c=/opt/npm-cache
-if [ -d "$c" ] && [ -w "$c" ]; then
-  export npm_config_cache="$c"
+_CBOX_UPDATE_SCRIPT='S=/opt/npm-cache O=/root/.npm M=/root/.cbox-update-installing T=/var/tmp
+a=$1; shift
+if [ -d "$S" ] && [ -w "$S" ]; then
+  C=$S
 else
-  [ -d "$c" ] && mkdir -p /root/.npm && cp -R "$c/." /root/.npm/ 2>/dev/null
-  c=/root/.npm
+  C=$O; mkdir -p "$C"
+  s=$(head -n 1 "$S/.cbox/ready" 2>/dev/null) o=$(head -n 1 "$C/.cbox/ready" 2>/dev/null)
+  if [ -d "$S" ] && { [ "$a" = update ] || { [ -n "$s" ] && [ "$s" != "$o" ] &&
+      [ "$(printf "%s\n%s\n" "$s" "$o" | sort | tail -n 1)" = "$s" ]; }; }; then
+    rm -rf "$C/.cbox"; cp -R "$S/." "$C/" 2>/dev/null; chmod -R u+w "$C" 2>/dev/null
+    rm -rf "$C/.cbox/download.lock"
+  fi
 fi
-find "$c" -type f -mtime +1 -delete 2>/dev/null
-find "$c" -mindepth 1 -type d -empty -delete 2>/dev/null
-npm update -g --no-fund "$@"; rc=$?
-[ "$c" = /root/.npm ] || chown -R claude:claude "$c" 2>/dev/null
-exit $rc'
+mkdir -p "$C/.cbox"
+export npm_config_cache="$C"
+R=$(npm root -g 2>/dev/null)
+ver() { node -p "require(process.argv[1]).version" "$1/$2/package.json" 2>/dev/null; }
+newer() { [ "$1" != "$2" ] && [ "$(printf "%s\n%s\n" "$1" "$2" | sort -V | tail -n 1)" = "$2" ]; }
+today() { [ "$(head -n 1 "$C/.cbox/ready" 2>/dev/null)" = "$(date -u +%F)" ]; }
+owner() { [ "$C" = "$O" ] || chown -R claude:claude "$C" 2>/dev/null; }
+clean() {
+  find "$C" -path "$C/.cbox" -prune -o -type f -mtime +1 -exec rm -f {} + 2>/dev/null
+  find "$C" -mindepth 1 -type d -empty ! -path "$C/.cbox" ! -path "$C/.cbox/*" -delete 2>/dev/null
+}
+case $a in
+  update)
+    clean; npm update -g --no-fund "$@"; rc=$?; owner; exit $rc ;;
+  install)
+    l=""
+    if [ -f "$C/.cbox/ready" ]; then
+      while read -r p v; do
+        [ -n "$v" ] && [ -f "$R/$p/package.json" ] || continue
+        if [ -e "$M" ] || newer "$(ver "$R" "$p")" "$v"; then l="$l $p@$v"; fi
+      done < "$C/.cbox/ready"
+    fi
+    if [ -n "$l" ]; then
+      touch "$M"
+      npm install -g --offline --no-fund --no-audit $l || exit 4
+      rm -f "$M"
+    fi
+    today || exit 3 ;;
+  check)
+    today || exit 3 ;;
+  download)
+    t=$1; shift
+    [ -n "${L:-}" ] && trap "rm -rf \"$L\"" EXIT
+    clean
+    l=""; for p; do [ -f "$R/$p/package.json" ] && l="$l $p"; done
+    [ -n "$l" ] || exit 0
+    d=$(mktemp -d "$T/cbox-update.XXXXXX") || exit 1
+    timeout "$t" npm install -g --prefix "$d" --no-fund --no-audit --ignore-scripts $l; rc=$?
+    if [ "$rc" = 0 ]; then
+      { date -u +%F; for p in $l; do echo "$p $(ver "$d/lib/node_modules" "$p")"; done; } > "$C/.cbox/ready.new" &&
+        mv "$C/.cbox/ready.new" "$C/.cbox/ready"
+    fi
+    rm -rf "$d"; owner; exit "$rc" ;;
+  background)
+    k="$C/.cbox/download.lock"
+    if ! mkdir "$k" 2>/dev/null; then
+      [ -n "$(find "$k" -maxdepth 0 -mmin +70 2>/dev/null)" ] || exit 0
+      rm -rf "$k"; mkdir "$k" 2>/dev/null || exit 0
+    fi
+    today && { rm -rf "$k"; exit 0; }
+    L=$k nohup setsid sh -c "$0" "$0" download 3600 "$@" > "$T/cbox-update.log" 2>&1 < /dev/null &
+    ;;
+esac
+exit 0'
 
-# Runs the agents' update in container $1 for the packages after it, with
-# _CBOX_UPDATE_ARGS (see _cbox_update_args).
+# Runs the update script's action $2 in container $1, with the arguments after
+# it and _CBOX_UPDATE_ARGS (see _cbox_update_args).
 _cbox_update_exec() {
   local name="$1"; shift
   $_CBOX_CMD exec --user root ${_CBOX_UPDATE_ARGS[@]+"${_CBOX_UPDATE_ARGS[@]}"} "$name" \
-    sh -c "$_CBOX_UPDATE_SCRIPT" sh "$@"
+    sh -c "$_CBOX_UPDATE_SCRIPT" "$_CBOX_UPDATE_SCRIPT" "$@"
 }
 
 # Fills _CBOX_UPDATE_ARGS with what an npm update in the container needs. A
@@ -800,50 +869,83 @@ _cbox_update_lock() {
 
 _cbox_update_unlock() { rm -rf "$_CBOX_UPDATE_LOCK"; }
 
-_cbox_maybe_update() {
-  local name="$1" mode="${2:-normal}"
+# The time limit of a download that holds up a start (safe mode), in seconds;
+# 0 = none.
+_cbox_update_timeout() {
+  local t="${CBOX_UPDATE_TIMEOUT:-20}"
+  [[ "$t" =~ ^[0-9]+$ ]] || t=20
+  echo "$t"
+}
 
-  # Once a day per container: each container has its own copy of the agents.
-  local stamp agent_bin
+# Runs an action of the update script (_CBOX_UPDATE_SCRIPT) in container $1;
+# its output only with CBOX_VERBOSE=1. Returns the script's exit code.
+_cbox_update_run() {
+  if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
+    _cbox_update_exec "$@"
+  else
+    _cbox_update_exec "$@" >/dev/null 2>&1
+  fi
+}
+
+# At a session start: installs a downloaded update, then gets the next one.
+# The install needs no network and never runs under an agent: only when no
+# other session uses the container. Normal containers then download in the
+# background, once a day per computer; safe ones, whose npm is closed while
+# their agent runs, download now, within CBOX_UPDATE_TIMEOUT.
+_cbox_maybe_update() {
+  local name="$1" mode="${2:-normal}" agent_bin pkgs others=0 rc=0
   agent_bin=$(_cbox_agent_bin)
-  stamp="${TMPDIR:-/tmp}/.cbox-update-${name}-${agent_bin}-$(date +%Y-%m-%d)"
-  [[ -f "$stamp" ]] && return 0
+  read -ra pkgs <<<"$(_cbox_agent_pkgs)"
 
   if ! _cbox_update_lock; then
     echo "⚠  Skipped the ${agent_bin} update: another session's update is still running"
     return 0
   fi
-  # Checked again: the session we waited for may have updated this container.
-  [[ -f "$stamp" ]] || _cbox_update_daily "$name" "$mode" "$stamp"
+  _CBOX_UPDATE_ARGS=()
+  _cbox_container_has_sessions "$name" || others=$?
+  if (( others == 1 )); then
+    _cbox_log "Installing downloaded updates..."
+    _cbox_update_run "$name" install || rc=$?
+  else
+    _cbox_update_run "$name" check || rc=$?
+  fi
+  (( rc == 4 )) && echo "⚠  The ${agent_bin} update did not install. Try again: cbox update"
+  if (( rc == 3 || rc == 4 )); then
+    if [[ "$mode" == "safe" ]]; then
+      _cbox_update_now "$name" "$others" "${pkgs[@]}"
+    else
+      _cbox_update_run "$name" background "${pkgs[@]}" || true
+    fi
+  fi
   _cbox_update_unlock
 }
 
-# The daily update of _cbox_maybe_update, under its lock; touches $3 when done.
-_cbox_update_daily() {
-  local name="$1" mode="$2" stamp="$3"
-
-  local agent_bin pkgs
+# Safe mode's download at the start, within the time limit, then its install.
+# $2: _cbox_container_has_sessions' answer (1 = no other session).
+_cbox_update_now() {
+  local name="$1" others="$2" agent_bin rc=0; shift 2
   agent_bin=$(_cbox_agent_bin)
-  read -ra pkgs <<<"$(_cbox_agent_pkgs)"
-
-  if ! _cbox_update_args "$name" "$mode"; then
-    echo "⚠  Skipped the ${agent_bin} update: the container cannot reach npm this session"
-    return 0
-  fi
-  # Safe and another session runs: no update without asking, so none now;
-  # the next start tries again.
-  if [[ "$mode" == "safe" ]] && ! _cbox_update_npm_window "$name" open; then
+  # Another session runs: no npm without asking, so none now; the next start
+  # tries again.
+  if (( others != 1 )); then
     _cbox_log "Skipped the ${agent_bin} update: another session uses the container"
     return 0
   fi
-  _cbox_log "Updating ${agent_bin}..."
-  if [[ "${CBOX_VERBOSE:-0}" == "1" ]]; then
-    _cbox_update_exec "$name" "${pkgs[@]}"
-  else
-    _cbox_update_exec "$name" "${pkgs[@]}" >/dev/null 2>&1
+  if ! _cbox_update_args "$name" safe; then
+    echo "⚠  Skipped the ${agent_bin} update: the container cannot reach npm this session"
+    return 0
   fi
-  [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" close
-  touch "$stamp"
+  _cbox_update_npm_window "$name" open || return 0
+  _cbox_busy_begin "downloading the ${agent_bin} update..."
+  _cbox_update_run "$name" download "$(_cbox_update_timeout)" "$@" || rc=$?
+  _cbox_update_npm_window "$name" close
+  if (( rc == 124 )); then
+    echo "⚠  Skipped the ${agent_bin} update: slow connection — tried again next start"
+  elif (( rc == 0 )); then
+    rc=0; _cbox_update_run "$name" install || rc=$?
+    (( rc == 4 )) && echo "⚠  The ${agent_bin} update did not install. Try again: cbox update"
+  fi
+  return 0
 }
 
 _cbox_force_update() {
@@ -889,7 +991,7 @@ _cbox_force_update() {
 
   # Safe: no question about npm unless another session runs (then it asks).
   [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" open
-  _cbox_update_exec "$name" "${pkgs[@]}"
+  _cbox_update_exec "$name" update "${pkgs[@]}"
   [[ "$mode" == "safe" ]] && _cbox_update_npm_window "$name" close
   _cbox_update_unlock
   # A tunnel started just for this goes again; a session's stays.
@@ -1379,10 +1481,16 @@ _cbox_screen_keep() {
 # took the alternate screen, the screen is empty, so the prompt goes back to
 # its top, right below cbox's start output in the scrollback. Otherwise (a
 # shell, Claude Code's inline view) the screen holds the session's last
-# output, which stays. $1: the agent's name, or "zsh" for cbox shell.
+# output, which stays. So does the screen of an agent that ended within
+# _CBOX_SCREEN_QUICK_END seconds of its start: it ended before its view, and
+# what it printed is why (the clear wiped it, Mac 2026-12-22). $1: the
+# agent's name, or "zsh" for cbox shell; $2: the session's length in seconds
+# (none: long).
+_CBOX_SCREEN_QUICK_END=5
 _cbox_screen_after_end() {
   [[ -t 1 ]] || return 0
-  if [[ "$1" != zsh ]] && _cbox_agent_fullscreen "$1"; then
+  if [[ "$1" != zsh ]] && ! { [[ -n "${2:-}" ]] && (( $2 < _CBOX_SCREEN_QUICK_END )); } &&
+      _cbox_agent_fullscreen "$1"; then
     printf '\033[H\033[J'
   else
     printf '\033[1A\033[2K\r'
@@ -10155,15 +10263,38 @@ _cbox_mac_owner() {
   return 1
 }
 
+# True when folder $1 holds only paths listed in $2 (one per line: what the
+# links of cbox's folders point to), and at least one; the Finder's .DS_Store
+# does not count. A link inside it, a .git, keys or any other file fail it.
+_cbox_only_linked() {
+  local e n=0
+  [[ -d "$1" && "$1" != / && "$1" != "$HOME" ]] || return 1
+  for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [[ -e "$e" || -L "$e" ]] || continue
+    [[ "${e##*/}" == .DS_Store ]] && continue
+    [[ ! -L "$e" ]] && grep -qxF -- "$e" <<<"$2" || return 1
+    n=$((n + 1))
+  done
+  (( n > 0 ))
+}
+
 # After the first session of a container: what it got read-only because an
-# agent on the Mac uses it too (written by _cbox_create).
+# agent on the Mac uses it too, and the agents' linked files mounted on their
+# own, which the agent cannot save (written by _cbox_create).
 _cbox_readonly_note() {
-  local f="$CBOX_DATA_DIR/.readonly-$1" line
-  [[ -f "$f" ]] || return 0
-  while IFS= read -r line; do
-    [[ -n "$line" ]] && echo "ℹ  Read-only in containers, because your Mac's ${line##*|} uses it too: $(_cbox_shown "${line%|*}")"
-  done < "$f"
-  rm -f "$f"
+  local f="$CBOX_DATA_DIR/.readonly-$1" g="$CBOX_DATA_DIR/.filemount-$1" line
+  if [[ -f "$f" ]]; then
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && echo "ℹ  Read-only in containers, because your Mac's ${line##*|} uses it too: $(_cbox_shown "${line%|*}")"
+    done < "$f"
+    rm -f "$f"
+  fi
+  if [[ -f "$g" ]]; then
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && echo "ℹ  The agent can't save $(_cbox_shown "${line%|*}"): its folder $(_cbox_shown "${line##*|}") holds other files too. Keep only linked files there, then cbox reset."
+    done < "$g"
+    rm -f "$g"
+  fi
 }
 
 # First use of the container's Claude folder: copy your settings, instructions
@@ -11464,9 +11595,6 @@ _cbox_create() {
 
   # A new container still has the image's flux.
   rm -f "$CBOX_DATA_DIR/.flux-installed-$name" "$CBOX_DATA_DIR/.claude-wrapper-$name" "$CBOX_DATA_DIR/.readonly-$name"
-  # ...and the image's agents: update them at the first start, even if this
-  # container's name was already updated today (cbox reset).
-  rm -f "${TMPDIR:-/tmp}/.cbox-update-${name}-"*
   # What an agent on the Mac also uses goes in read-only (see _cbox_mac_owner).
   local _macp="" _owner _ronote=()
 
@@ -11737,18 +11865,40 @@ _cbox_create() {
   # alone and the rest of the directory disappears. Sorting puts a parent
   # before its children.
   local _ro="" _link _target _kept _nested _scan_dirs=("$CBOX_CLAUDE_DIR")
-  local _targets=() _mounted=()
+  local _targets=() _mounted=() _agent_dirs=() _all _d _single _filenote=()
   [[ "$mode" == "safe" ]] && _ro=":ro"
   [[ "$mode" == "normal" ]] && _scan_dirs+=("$CBOX_HOST_CONFIG_DIR")
   # The agents' own folders, e.g. opencode/opencode.jsonc into your dotfiles;
   # in safe mode only what it copies of them (_cbox_safe_share), and .agents.
   # Resolved: a folder that is itself a link is mounted as the folder.
   while IFS= read -r _link; do
-    [[ -d "$_link" ]] && _scan_dirs+=("$(_cbox_resolve_path "$_link")")
+    [[ -d "$_link" ]] || continue
+    _d=$(_cbox_resolve_path "$_link")
+    _scan_dirs+=("$_d")
+    [[ "$mode" == "normal" ]] && _agent_dirs+=("$_d")
   done < <(if [[ "$mode" == "normal" ]]; then _cbox_agent_home_dirs; else _cbox_safe_share_dirs; fi)
+  # An agent saves its config by writing a new file next to it and renaming
+  # it over the old one (Codex: config.toml). That needs the folder: a link
+  # to a file from an agent's folder brings its whole folder along, but only
+  # when the folder holds nothing but files linked here (_cbox_only_linked),
+  # so never your keys, a .git or anything else you did not share.
+  _all=$(find "${_scan_dirs[@]}" -maxdepth 2 -type l 2>/dev/null |
+    while IFS= read -r _link; do _cbox_resolve_path "$_link"; done)
   while IFS= read -r _link; do
     _target=$(_cbox_resolve_path "$_link")
     [[ -e "$_target" ]] || continue
+    _single=""
+    if [[ -f "$_target" ]]; then
+      for _d in ${_agent_dirs[@]+"${_agent_dirs[@]}"}; do
+        [[ "$_link" == "$_d/"* ]] || continue
+        if _cbox_only_linked "${_target%/*}" "$_all"; then
+          _target=${_target%/*}
+        else
+          _single="$_link"
+        fi
+        break
+      done
+    fi
     [[ "$_target" == "$CBOX_CLAUDE_DIR"* ]] && continue
     [[ "$mode" == "normal" && ( "$_target" == "$CBOX_HOST_CONFIG_DIR" || "$_target" == "$CBOX_HOST_CONFIG_DIR/"* ) ]] && continue
     [[ "$mode" == "normal" && ( "$_target" == "$_CBOX_CONFIG_DIR/."* ) ]] && continue
@@ -11757,6 +11907,7 @@ _cbox_create() {
       echo "⚠  $_link points to $_target, which holds config that runs on this Mac — not mounted." >&2
       continue
     fi
+    [[ -n "$_single" ]] && _filenote+=("$_single|${_target%/*}")
     _targets+=("$_target")
   done < <(find "${_scan_dirs[@]}" -maxdepth 2 -type l 2>/dev/null)
   while IFS= read -r _target; do
@@ -11774,7 +11925,10 @@ _cbox_create() {
       args+=(-v "$_target:$_target$_ro")
     fi
   done < <(printf '%s\n' ${_targets[@]+"${_targets[@]}"} | LC_ALL=C sort)
-  unset _ro _link _target _kept _nested _scan_dirs _targets _mounted
+  if (( ${#_filenote[@]} )); then
+    printf '%s\n' "${_filenote[@]}" | sort -u > "$CBOX_DATA_DIR/.filemount-$name"
+  fi
+  unset _ro _link _target _kept _nested _scan_dirs _targets _mounted _agent_dirs _all _d _single _filenote
   if (( ${#_ronote[@]} )); then
     printf '%s\n' "${_ronote[@]}" | sort -u > "$CBOX_DATA_DIR/.readonly-$name"
   fi
@@ -12855,6 +13009,7 @@ _cbox_enter() {
   trap '_hup=1; exec >/dev/null 2>&1 </dev/null' HUP TERM
 
   _cbox_screen_keep
+  local _began=$SECONDS
 
   # The agent's exit status is irrelevant here, but under the script's
   # `set -e` a non-zero one would skip every teardown step below —
@@ -12879,7 +13034,8 @@ _cbox_enter() {
       return 0 ;;
     ended)
       if [[ -z "$_hup" ]]; then
-        if [[ "$command" == "zsh" ]]; then _cbox_screen_after_end zsh; else _cbox_screen_after_end "$agent_bin"; fi
+        if [[ "$command" == "zsh" ]]; then _cbox_screen_after_end zsh
+        else _cbox_screen_after_end "$agent_bin" "$((SECONDS - _began))"; fi
       fi ;;
     # Runs without dtach, or the check failed: a closed terminal (HUP, TERM) ends it.
     *) [[ -z "$_hup" ]] || _cbox_session_hangup "$name" "$_sid" ;;

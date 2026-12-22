@@ -1913,7 +1913,7 @@ _dtach_session() {
   rm -f "$CBOX_CLAUDE_DIR/settings.json"
 }
 
-@test "_cbox_screen_keep, _cbox_screen_after_end: scrollback kept, dtach's line gone, prompt at the top" {
+@test "_cbox_screen_keep, _cbox_screen_after_end: scrollback kept, dtach's line gone, prompt at the top unless it ended at once" {
   # Without a terminal: nothing.
   [ -z "$(_cbox_screen_keep; _cbox_screen_after_end codex)" ]
   [[ "$(/usr/bin/uname)" != "Darwin" ]] || skip "script's options differ in macOS"
@@ -1921,7 +1921,7 @@ _dtach_session() {
   _agents_copy; rm -f "$CBOX_CLAUDE_DIR/settings.json"
   local out="$BATS_TMPDIR/screen-out" sh="$BATS_TMPDIR/screen.sh"
   { declare -f _cbox_screen_keep _cbox_screen_after_end _cbox_agent_fullscreen _cbox_agent_conf _cbox_agents_dir
-    declare -p _CBOX_AGENTS_DIR CBOX_CLAUDE_DIR
+    declare -p _CBOX_AGENTS_DIR CBOX_CLAUDE_DIR _CBOX_SCREEN_QUICK_END
     echo '"$@"'; } > "$sh"
   # One screen of new lines (here 7 rows) before dtach.
   SHELL=/bin/bash script -qfc "stty rows 7; bash $sh _cbox_screen_keep" /dev/null > "$out"
@@ -1929,6 +1929,11 @@ _dtach_session() {
   # A full-screen agent: the screen's top; any other, a shell: only dtach's line goes.
   SHELL=/bin/bash script -qfc "bash $sh _cbox_screen_after_end codex" /dev/null > "$out"
   [ "$(cat -v "$out")" = '^[[H^[[J' ]
+  SHELL=/bin/bash script -qfc "bash $sh _cbox_screen_after_end codex 60" /dev/null > "$out"
+  [ "$(cat -v "$out")" = '^[[H^[[J' ]
+  # Ended right at its start: what it printed (its error) stays.
+  SHELL=/bin/bash script -qfc "bash $sh _cbox_screen_after_end codex 1" /dev/null > "$out"
+  [ "$(cat -v "$out")" = '^[[1A^[[2K^M' ]
   SHELL=/bin/bash script -qfc "bash $sh _cbox_screen_after_end claude" /dev/null > "$out"
   [ "$(cat -v "$out")" = '^[[1A^[[2K^M' ]
   SHELL=/bin/bash script -qfc "bash $sh _cbox_screen_after_end zsh" /dev/null > "$out"
@@ -6106,8 +6111,8 @@ _enter_safe() {
 # _cbox_maybe_update for container ubox in $MODE; READY decides whether the
 # proxy comes up; SESSIONS=1, another session runs in the container. Each
 # action of the update script lands in $capture as "<exec args> | <action>
-# <args>" (download also notes whether npm was open); INSTALL_RC, CHECK_RC and
-# DOWNLOAD_RC are their exit codes.
+# <args>" (download also notes whether npm was open); INSTALL_RC, CHECK_RC,
+# DOWNLOAD_RC and BACKGROUND_RC are their exit codes.
 _update() {
   capture="$BATS_TMPDIR/update-egress"; rm -f "$capture"
   CBOX_WARDEN_DIR="$BATS_TMPDIR/update-warden"; rm -rf "$CBOX_WARDEN_DIR"
@@ -6124,6 +6129,7 @@ _update() {
       install) return "${INSTALL_RC:-0}" ;;
       check) return "${CHECK_RC:-0}" ;;
       download) return "${DOWNLOAD_RC:-0}" ;;
+      background) return "${BACKGROUND_RC:-0}" ;;
     esac
     return 0
   }
@@ -6172,6 +6178,20 @@ _PKGS="@anthropic-ai/claude-code @openai/codex opencode-ai"
   [[ "${lines[4]}" == *" ubox | install " ]]
   [ "${#lines[@]}" -eq 5 ]
   [ ! -e "$CBOX_WARDEN_DIR/egress-update/ubox" ]
+}
+
+@test "_cbox_maybe_update: a failed update never ends cbox under set -e" {
+  # The released daily update ended cbox without a word when npm failed: the
+  # container ran, no session (Mac 2026-12-22).
+  local out
+  out=$(set -e; MODE=normal READY=0 INSTALL_RC=1; _update; echo "carried on")
+  [[ "$out" == *"carried on" ]]
+  out=$(set -e; MODE=normal READY=0 INSTALL_RC=3 BACKGROUND_RC=1; _update; echo "carried on")
+  [[ "$out" == *"carried on" ]]
+  out=$(set -e; MODE=normal READY=0 SESSIONS=1 CHECK_RC=1; _update; echo "carried on")
+  [[ "$out" == *"carried on" ]]
+  out=$(set -e; MODE=safe READY=1 INSTALL_RC=3 DOWNLOAD_RC=1; _update; echo "carried on")
+  [[ "$out" == *"carried on" ]]
 }
 
 @test "_cbox_maybe_update: safe, today's download is there: installed from the cache, npm stays closed" {

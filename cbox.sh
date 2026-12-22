@@ -1481,10 +1481,16 @@ _cbox_screen_keep() {
 # took the alternate screen, the screen is empty, so the prompt goes back to
 # its top, right below cbox's start output in the scrollback. Otherwise (a
 # shell, Claude Code's inline view) the screen holds the session's last
-# output, which stays. $1: the agent's name, or "zsh" for cbox shell.
+# output, which stays. So does the screen of an agent that ended within
+# _CBOX_SCREEN_QUICK_END seconds of its start: it ended before its view, and
+# what it printed is why (the clear wiped it, Mac 2026-12-22). $1: the
+# agent's name, or "zsh" for cbox shell; $2: the session's length in seconds
+# (none: long).
+_CBOX_SCREEN_QUICK_END=5
 _cbox_screen_after_end() {
   [[ -t 1 ]] || return 0
-  if [[ "$1" != zsh ]] && _cbox_agent_fullscreen "$1"; then
+  if [[ "$1" != zsh ]] && ! { [[ -n "${2:-}" ]] && (( $2 < _CBOX_SCREEN_QUICK_END )); } &&
+      _cbox_agent_fullscreen "$1"; then
     printf '\033[H\033[J'
   else
     printf '\033[1A\033[2K\r'
@@ -13003,6 +13009,7 @@ _cbox_enter() {
   trap '_hup=1; exec >/dev/null 2>&1 </dev/null' HUP TERM
 
   _cbox_screen_keep
+  local _began=$SECONDS
 
   # The agent's exit status is irrelevant here, but under the script's
   # `set -e` a non-zero one would skip every teardown step below —
@@ -13027,7 +13034,8 @@ _cbox_enter() {
       return 0 ;;
     ended)
       if [[ -z "$_hup" ]]; then
-        if [[ "$command" == "zsh" ]]; then _cbox_screen_after_end zsh; else _cbox_screen_after_end "$agent_bin"; fi
+        if [[ "$command" == "zsh" ]]; then _cbox_screen_after_end zsh
+        else _cbox_screen_after_end "$agent_bin" "$((SECONDS - _began))"; fi
       fi ;;
     # Runs without dtach, or the check failed: a closed terminal (HUP, TERM) ends it.
     *) [[ -z "$_hup" ]] || _cbox_session_hangup "$name" "$_sid" ;;

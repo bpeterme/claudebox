@@ -7454,8 +7454,9 @@ def say_session(headers):
 # Warden adds that account's token to each call, so /account switches it
 # between two calls, without a restart, and the token never enters the
 # container. A switch asks on the Mac first: code in the container can call
-# the switch too. When the upstream cannot be reached, the Mac shows one
-# notification per session, and the container's next start connects directly.
+# the switch too. When several calls in a row cannot reach the upstream, the
+# Mac shows one notification per session, and the container's next start
+# connects directly.
 
 CLAUDE_ROUTE = "claude"
 CLAUDE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
@@ -7474,7 +7475,9 @@ NOTIFY_SCRIPT = """on run argv
 display notification (item 2 of argv) with title (item 1 of argv)
 end run"""
 _account_one_dialog = threading.Lock()
+CLAUDE_LOST_AFTER = 3  # failed calls in a row; Claude Code retries a single one itself
 _claude_lost_lock = threading.Lock()
+_claude_failed = {}  # (box, key) -> (failed calls in a row, when the last one failed)
 
 
 def claude_upstream():
@@ -7544,14 +7547,29 @@ def notify(title, text):
         pass
 
 
-def claude_lost(d, box, key, project):
-    """The upstream failed on a session's route: the session's end says so,
-    the container's next start connects directly, and the host shows one
-    notification per session."""
+def claude_reached(box, key):
+    """The upstream answered on a session's route: earlier failures no longer count."""
+    with _claude_lost_lock:
+        _claude_failed.pop((box, key), None)
+
+
+def claude_lost(d, box, key, project, started):
+    """A call on a session's route failed. After CLAUDE_LOST_AFTER in a row the
+    session's end says so, the container's next start connects directly, and
+    the host shows one notification per session. Calls that ran at the same
+    time and broke off together count once: started is when this one began."""
     path = claude_key_path(d, box, key)
     with _claude_lost_lock:
         if not path or not os.path.exists(path) or os.path.exists(path + ".lost"):
             return
+        count, last = _claude_failed.get((box, key), (0, None))
+        if last is not None and started < last:
+            return
+        count += 1
+        if count < CLAUDE_LOST_AFTER:
+            _claude_failed[(box, key)] = (count, time.monotonic())
+            return
+        _claude_failed.pop((box, key), None)
         write_private(path + ".lost", datetime.datetime.now().isoformat(timespec="seconds") + "\n")
         write_private(claude_direct_path(d, box), "")
     log_line(d, f"{box} claude: upstream lost; the next start connects directly")
@@ -7676,10 +7694,11 @@ class Broker(http.server.BaseHTTPRequestHandler):
             return self.fail(502, str(e), who)
         return self.forward(who, name, r, rest, split, secret, key_id, body, filter_list)
 
-    def forward(self, who, name, r, rest, split, secret, key_id=None, body=None, filter_list=False, lost=None):
+    def forward(self, who, name, r, rest, split, secret, key_id=None, body=None, filter_list=False, lost=None,
+                reached=None):
         """Sends the request on to r's upstream with its auth applied, and
         streams the answer back. lost(): called when the upstream could not be
-        reached or the request broke off on the way."""
+        reached or the request broke off on the way; reached(): when it answered."""
         up = urlsplit(r["upstream"])
         scheme = r.get("auth", "")
         drop = {"authorization", "x-api-key", "api-key"}
@@ -7714,6 +7733,7 @@ class Broker(http.server.BaseHTTPRequestHandler):
             conn.close()
             lost and lost()
             return self.fail(502, f"upstream {up.netloc} unreachable: connected, then the request failed: {error_text(e)}", who)
+        reached and reached()
         log_line(self.d, f"{who} {self.command} {name}{rest[:120]} -> {resp.status}")
         if filter_list and resp.status == 200:
             data = resp.read(MCP_BODY_MAX + 1)
@@ -7765,8 +7785,10 @@ class Broker(http.server.BaseHTTPRequestHandler):
         except LookupError as e:
             return self.fail(502, str(e), who)
         r = {"upstream": claude_upstream(), "auth": "bearer"}
+        started = time.monotonic()
         return self.forward(who, f"{CLAUDE_ROUTE}:{alias}", r, tail, split, token,
-                            lost=lambda: claude_lost(self.d, box, key, sess.get("project", "")))
+                            lost=lambda: claude_lost(self.d, box, key, sess.get("project", ""), started),
+                            reached=lambda: claude_reached(box, key))
 
     def account(self, sess, who, key, alias):
         """GET: the session's account and the saved ones. POST {"account": name}:

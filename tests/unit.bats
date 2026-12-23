@@ -11051,12 +11051,63 @@ assert d["body"] == "{\"m\":1}"' "$output"
   [[ "$output" == *"this host has no dialog for it"*" 501" ]]
 }
 
-@test "warden claude: a lost upstream says so once, and the container's next start connects directly" {
+@test "warden claude: single failed calls between working ones are no lost connection" {
+  _live_setup
+  route=$(_live_route work)
+  codes=""
+  for step in down down up down down; do
+    # The same broker throughout; only its upstream goes away and comes back.
+    if [ "$step" = up ]; then
+      python3 "$WT/upstream.py" "$UP_PORT" 3>&- &
+      UP_PID=$!
+      for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$UP_PORT/" && break; sleep 0.1; done
+    else
+      kill "$UP_PID" 2>/dev/null || true
+      wait "$UP_PID" 2>/dev/null || true
+    fi
+    codes+="$(curl -s -o /dev/null -w '%{http_code}' "$route/v1/models") "
+  done
+  lost=$(ls "$CBOX_WARDEN_DIR/sessions/wbox.claude")
+  notified=no; [ -e "$WT/notified" ] && notified=yes
+  direct=no; [ -e "$CBOX_WARDEN_DIR/claude-direct/wbox" ] && direct=yes
+  _live_teardown
+  [ "$codes" = "502 502 200 502 502 " ]
+  [ "$lost" = "${route##*/}" ]
+  [ "$notified" = no ]
+  [ "$direct" = no ]
+}
+
+@test "warden claude: calls that break off together count as one failure" {
+  lib=$(_warden_lib)
+  run python3 - "$lib" "$BATS_TEST_TMPDIR" <<'PY'
+import os, runpy, sys, time
+m = runpy.run_path(sys.argv[1]); d = sys.argv[2]
+os.environ["CBOX_ACCOUNT_NOTIFY"] = "true"
+key = "k" * 20
+path = m["claude_key_path"](d, "wbox", key)
+os.makedirs(os.path.dirname(path))
+open(path, "w").write("work")
+together = time.monotonic()
+for _ in range(5):
+    m["claude_lost"](d, "wbox", key, "/p/proj", together)
+print(os.path.exists(path + ".lost"))
+for _ in range(2):
+    m["claude_lost"](d, "wbox", key, "/p/proj", time.monotonic())
+print(os.path.exists(path + ".lost"))
+PY
+  [ "$status" -eq 0 ]
+  [ "$output" = $'False\nTrue' ]
+}
+
+@test "warden claude: an upstream lost for three calls in a row says so once, and the container's next start connects directly" {
   _live_setup
   export CBOX_ACCOUNT_UPSTREAM="http://127.0.0.1:1"
   route=$(_live_route work)
   key=${route##*/}
   run curl -s -D - -o /dev/null "$route/v1/models"
+  curl -s -o /dev/null "$route/v1/models"
+  early=no; [ -e "$WT/notified" ] && early=yes
+  curl -s -o /dev/null "$route/v1/models"
   curl -s -o /dev/null "$route/v1/models"
   lost=$(ls "$CBOX_WARDEN_DIR/sessions/wbox.claude")
   notified=$(cat "$WT/notified")
@@ -11064,6 +11115,7 @@ assert d["body"] == "{\"m\":1}"' "$output"
   _live_teardown
   [[ "$output" == *"502"* ]]
   [[ "$output" == *"X-Warden-Error: 1"* ]]
+  [ "$early" = no ]
   [ "$lost" = "$key"$'\n'"$key.lost" ]
   [ "$notified" = "Claude in proj cannot reach Anthropic through warden. Quit, then run cbox resume: the next start connects directly." ]
   [ "$direct" = yes ]

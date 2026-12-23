@@ -11027,6 +11027,41 @@ _cbox_account_term_mine() {
   [[ "$(cat "$1.term" 2>/dev/null)" == "$$" ]]
 }
 
+# Asks $2 on the terminal and prints the line typed within $1 seconds, else
+# nothing. Right after the runtime's exec, bash's read cannot be trusted: the
+# terminal can still be non-blocking or in raw mode, and read then ends at once
+# without an answer. So this opens the terminal anew and sets its line mode.
+# Keys typed before the question, and the terminal's replies to queries the
+# container sent it, are no answer.
+_CBOX_TERM_ASK_PY='
+import os, select, sys, termios, time
+end = time.monotonic() + int(sys.argv[1])
+line = b""
+try:
+    fd = os.open(os.ttyname(0), os.O_RDWR | os.O_NOCTTY)
+    os.set_blocking(fd, True)
+    time.sleep(0.5)
+    t = termios.tcgetattr(fd)
+    t[0] = t[0] & ~(termios.INLCR | termios.IGNCR) | termios.ICRNL
+    t[1] |= termios.OPOST | termios.ONLCR
+    t[3] |= termios.ICANON | termios.ECHO | termios.ECHOE | termios.ISIG
+    t[6][termios.VEOF], t[6][termios.VEOL] = b"\x04", os.fpathconf(fd, "PC_VDISABLE").to_bytes(1, "little")
+    termios.tcsetattr(fd, termios.TCSAFLUSH, t)
+    os.write(fd, sys.argv[2].encode())
+    while not line.endswith(b"\n"):
+        left = end - time.monotonic()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            line = b""
+            break
+        got = os.read(fd, 1024)
+        if not got:
+            break
+        line += got
+except (OSError, termios.error, KeyboardInterrupt):
+    line = b""
+print(line.decode("utf-8", "replace").strip())
+'
+
 # Asks the question waiting for key file $2 (container $1); yes switches.
 _cbox_account_term_ask() {
   local name="$1" f="$2" ask old="" new="" reply=""
@@ -11036,18 +11071,16 @@ _cbox_account_term_ask() {
   # Out of the agent's screen, colors and scroll region: nothing the container
   # drew stays around the question.
   printf '\033[?1049l\033[r\033(B\033[0m\033[H\033[2J'
-  # Keys typed before the question, and the terminal's replies to queries the
-  # container sent it, are no answer.
-  sleep 0.5
-  python3 -c 'import termios; termios.tcflush(0, termios.TCIFLUSH)' 2>/dev/null || true
-  echo "cbox: switch the Claude account?"
-  echo
-  echo "  Project:  $name"
-  echo "  From:     $old"
-  echo "  To:       $new"
-  echo
-  printf 'Switch? No answer in %s seconds keeps %s. [y/N] ' "$_CBOX_ACCOUNT_ASK_SECONDS" "$old"
-  IFS= read -r -t "$_CBOX_ACCOUNT_ASK_SECONDS" reply || reply=""
+  # Ctrl+C is a no, not the end of cbox (the session still runs).
+  trap ':' INT
+  reply=$(python3 -c "$_CBOX_TERM_ASK_PY" "$_CBOX_ACCOUNT_ASK_SECONDS" "cbox: switch the Claude account?
+
+  Project:  $name
+  From:     $old
+  To:       $new
+
+Switch? No answer in $_CBOX_ACCOUNT_ASK_SECONDS seconds keeps $old. [y/N] ") || reply=""
+  trap - INT
   case "$reply" in
     y|Y|yes|Yes|YES)
       # Still the same question, for a session and an account that still exist.

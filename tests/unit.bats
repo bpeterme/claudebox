@@ -11306,6 +11306,9 @@ _rt() { echo "\$*" >> "$WT/rt"; }
 SSH_CONNECTION="a b c d"
 _cbox_account_term_on wbox 7-7
 for _ in \$(seq 100); do [[ ! -f "$f.ask" ]] || break; sleep 0.1; done
+# As a runtime's exec can leave the terminal: raw, returning at once, non-blocking.
+stty raw -echo min 0 time 0
+python3 -c 'import os; os.set_blocking(0, False)'
 _cbox_account_term_serve wbox 7-7
 SH
   _in_pty "$WT/term.sh" "$1" "[y/N] " > "$WT/term-out" 3>&- &

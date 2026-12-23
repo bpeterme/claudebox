@@ -11253,9 +11253,12 @@ print(sorted(h), [(c["command"].split("/")[-1], c["timeout"]) for c in h["UserPr
   run _claude_start_run safe "" ""
   [[ "$output" != *cbox-account* && "$output" != *--plugin-dir* ]]
   P="$BATS_TMPDIR/plugin"; rm -rf "$P"
+  mkdir -p "$CBOX_DATA_DIR/accounts/personal" "$CBOX_DATA_DIR/accounts/work"
+  : > "$CBOX_DATA_DIR/accounts/personal/token"; : > "$CBOX_DATA_DIR/accounts/work/token"
   zsh -c "$(_CBOX_PLUGIN=$P _cbox_plugin_run "" on)"
+  rm -rf "$CBOX_DATA_DIR/accounts"
   grep -qx 'description: Show the Claude account, or switch to another (cbox)' "$P/commands/account.md"
-  grep -qx 'argument-hint: \[name\]' "$P/commands/account.md"
+  grep -qx 'argument-hint: "\[personal | work\]"' "$P/commands/account.md"
   [ ! -e "$P/commands/quiet.md" ]
   _CBOX_ACCOUNT_ALIAS=""
 }

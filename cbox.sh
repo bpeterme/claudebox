@@ -5683,7 +5683,11 @@ _cbox_plugin_run() {
   while IFS='|' read -r name text hint; do
     case "$name" in
       detach) ;;
-      account) [[ -n "${2:-}" ]] || continue ;;
+      account)
+        [[ -n "${2:-}" ]] || continue
+        # The saved names show while the command is typed (quoted: YAML).
+        hint=$(_cbox_account_names | paste -sd'|' - | sed 's/|/ | /g')
+        hint="\"[${hint:-name}]\"" ;;
       *) [[ -n "${1:-}" ]] || continue ;;
     esac
     body=$(printf -- '---\ndescription: %s (cbox)\n%b---\n%s\n' "$text" "${hint:+argument-hint: $hint\n}" \
@@ -5693,7 +5697,7 @@ _cbox_plugin_run() {
 quiet|Stop reading the current reply aloud|
 mute|Stop reading aloud for the rest of this session|
 unmute|Read replies aloud again in this session|
-account|Show the Claude account, or switch to another|[name]
+account|Show the Claude account, or switch to another|
 detach|Leave this session running and return to the terminal|
 CMDS
 }

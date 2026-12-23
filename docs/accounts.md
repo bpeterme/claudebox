@@ -30,6 +30,8 @@ cbox account                 # list; * = default
 /cbox:account personal     switch to personal: the next reply already uses it
 ```
 
+Type `/cbox:account` and a space to see the names of your saved accounts next to it. An account you add during a session shows there from the next one.
+
 - Your Mac asks first ("cbox: switch the Claude account?"), because code in the container could ask for a switch too. Only that session switches; other sessions keep their account, and the pin stays.
 - In an SSH login, and on Linux, cbox asks in the terminal instead: the session makes way for the question, and comes back after your answer. Type `y` to switch; anything else, or no answer within 60 seconds, keeps the account. This applies to sessions started with this version of cbox or later.
 - It works because Claude Code's calls go through warden, cbox's broker on your Mac: the session holds a placeholder, and warden adds the token of the session's account to each call. You need no warden resources for this.

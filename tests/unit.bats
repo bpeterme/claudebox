@@ -10235,13 +10235,14 @@ SH
 
 # Runs bash script $1 in a pseudo-terminal, typing $2; prints what it shows.
 _in_pty() {
-  python3 - "$1" "$2" <<'PY'
+  python3 - "$1" "$2" "${3:-}" <<'PY'
 import os, pty, sys
-script, answer = sys.argv[1], sys.argv[2]
+script, answer, after = sys.argv[1], sys.argv[2], sys.argv[3].encode()
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp("bash", ["bash", script])
-os.write(fd, answer.encode())
+if not after:
+    os.write(fd, answer.encode())
 out = b""
 while True:
     try:
@@ -10251,6 +10252,9 @@ while True:
     if not d:
         break
     out += d
+    if after and after in out:
+        os.write(fd, answer.encode())
+        after = b""
 os.waitpid(pid, 0)
 sys.stdout.write(out.decode(errors="replace"))
 PY
@@ -11051,12 +11055,63 @@ assert d["body"] == "{\"m\":1}"' "$output"
   [[ "$output" == *"this host has no dialog for it"*" 501" ]]
 }
 
-@test "warden claude: a lost upstream says so once, and the container's next start connects directly" {
+@test "warden claude: single failed calls between working ones are no lost connection" {
+  _live_setup
+  route=$(_live_route work)
+  codes=""
+  for step in down down up down down; do
+    # The same broker throughout; only its upstream goes away and comes back.
+    if [ "$step" = up ]; then
+      python3 "$WT/upstream.py" "$UP_PORT" 3>&- &
+      UP_PID=$!
+      for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$UP_PORT/" && break; sleep 0.1; done
+    else
+      kill "$UP_PID" 2>/dev/null || true
+      wait "$UP_PID" 2>/dev/null || true
+    fi
+    codes+="$(curl -s -o /dev/null -w '%{http_code}' "$route/v1/models") "
+  done
+  lost=$(ls "$CBOX_WARDEN_DIR/sessions/wbox.claude")
+  notified=no; [ -e "$WT/notified" ] && notified=yes
+  direct=no; [ -e "$CBOX_WARDEN_DIR/claude-direct/wbox" ] && direct=yes
+  _live_teardown
+  [ "$codes" = "502 502 200 502 502 " ]
+  [ "$lost" = "${route##*/}" ]
+  [ "$notified" = no ]
+  [ "$direct" = no ]
+}
+
+@test "warden claude: calls that break off together count as one failure" {
+  lib=$(_warden_lib)
+  run python3 - "$lib" "$BATS_TEST_TMPDIR" <<'PY'
+import os, runpy, sys, time
+m = runpy.run_path(sys.argv[1]); d = sys.argv[2]
+os.environ["CBOX_ACCOUNT_NOTIFY"] = "true"
+key = "k" * 20
+path = m["claude_key_path"](d, "wbox", key)
+os.makedirs(os.path.dirname(path))
+open(path, "w").write("work")
+together = time.monotonic()
+for _ in range(5):
+    m["claude_lost"](d, "wbox", key, "/p/proj", together)
+print(os.path.exists(path + ".lost"))
+for _ in range(2):
+    m["claude_lost"](d, "wbox", key, "/p/proj", time.monotonic())
+print(os.path.exists(path + ".lost"))
+PY
+  [ "$status" -eq 0 ]
+  [ "$output" = $'False\nTrue' ]
+}
+
+@test "warden claude: an upstream lost for three calls in a row says so once, and the container's next start connects directly" {
   _live_setup
   export CBOX_ACCOUNT_UPSTREAM="http://127.0.0.1:1"
   route=$(_live_route work)
   key=${route##*/}
   run curl -s -D - -o /dev/null "$route/v1/models"
+  curl -s -o /dev/null "$route/v1/models"
+  early=no; [ -e "$WT/notified" ] && early=yes
+  curl -s -o /dev/null "$route/v1/models"
   curl -s -o /dev/null "$route/v1/models"
   lost=$(ls "$CBOX_WARDEN_DIR/sessions/wbox.claude")
   notified=$(cat "$WT/notified")
@@ -11064,6 +11119,7 @@ assert d["body"] == "{\"m\":1}"' "$output"
   _live_teardown
   [[ "$output" == *"502"* ]]
   [[ "$output" == *"X-Warden-Error: 1"* ]]
+  [ "$early" = no ]
   [ "$lost" = "$key"$'\n'"$key.lost" ]
   [ "$notified" = "Claude in proj cannot reach Anthropic through warden. Quit, then run cbox resume: the next start connects directly." ]
   [ "$direct" = yes ]
@@ -11197,9 +11253,12 @@ print(sorted(h), [(c["command"].split("/")[-1], c["timeout"]) for c in h["UserPr
   run _claude_start_run safe "" ""
   [[ "$output" != *cbox-account* && "$output" != *--plugin-dir* ]]
   P="$BATS_TMPDIR/plugin"; rm -rf "$P"
+  mkdir -p "$CBOX_DATA_DIR/accounts/personal" "$CBOX_DATA_DIR/accounts/work"
+  : > "$CBOX_DATA_DIR/accounts/personal/token"; : > "$CBOX_DATA_DIR/accounts/work/token"
   zsh -c "$(_CBOX_PLUGIN=$P _cbox_plugin_run "" on)"
+  rm -rf "$CBOX_DATA_DIR/accounts"
   grep -qx 'description: Show the Claude account, or switch to another (cbox)' "$P/commands/account.md"
-  grep -qx 'argument-hint: \[name\]' "$P/commands/account.md"
+  grep -qx 'argument-hint: "\[personal | work\]"' "$P/commands/account.md"
   [ ! -e "$P/commands/quiet.md" ]
   _CBOX_ACCOUNT_ALIAS=""
 }
@@ -11229,6 +11288,103 @@ _acct_hook() {
   [ "$switched" = '{"decision": "block", "reason": "Switched to personal: Claude'"'"'s next call uses it."}' ]
   [ "$refused" = '{"decision": "block", "reason": "Not switched: not confirmed on the host"}' ]
   [ "$statusline" = personal ]
+}
+
+# A switch to personal from a session shown in an SSH terminal: the hook asks
+# warden, the terminal gets answer $1. Sets hooked, term and now; the runtime's
+# calls go to $WT/rt.
+_term_switch() {
+  local route key f
+  route=$(_live_route work); key="${route##*/}"
+  f="$CBOX_WARDEN_DIR/sessions/wbox.claude/$key"
+  echo 7-7 > "$f.sid"
+  mkdir -p "$WT/.cache/cbox"
+  printf 'import sys\nprint("detached" if sys.argv[1] == "alive" else 1)\n' > "$WT/.cache/cbox/cbox-session"
+  # The terminal: shows the session until the question comes, then serves it.
+  cat > "$WT/term.sh" <<SH
+source "$CBOX_SH"
+set -e
+CBOX_WARDEN_DIR="$CBOX_WARDEN_DIR"; _CBOX_CMD=_rt
+_rt() { echo "\$*" >> "$WT/rt"; }
+SSH_CONNECTION="a b c d"
+_cbox_account_term_on wbox 7-7
+for _ in \$(seq 100); do [[ ! -f "$f.ask" ]] || break; sleep 0.1; done
+# As a runtime's exec can leave the terminal: raw, returning at once, non-blocking.
+stty raw -echo min 0 time 0
+python3 -c 'import os; os.set_blocking(0, False)'
+_cbox_account_term_serve wbox 7-7
+SH
+  _in_pty "$WT/term.sh" "$1" "[y/N] " > "$WT/term-out" 3>&- &
+  local pid=$!
+  for _ in $(seq 50); do [ ! -s "$f.term" ] || break; sleep 0.1; done
+  hooked=$(env ANTHROPIC_BASE_URL="$route" CBOX_SESSION_ID=7-7 HOME="$WT" \
+    bash -c "$(declare -f _acct_hook _cbox_account_hook_py); _acct_hook '/cbox:account personal'")
+  wait "$pid"
+  term=$(cat "$WT/term-out") now=$(cat "$f")
+  left=$(cd "${f%/*}" && ls)
+}
+
+@test "account: over SSH, a switch asks in the terminal and attaches the session again" {
+  _live_setup
+  _term_switch $'y\n'
+  local yes="$hooked" yes_now="$now" yes_term="$term" yes_rt yes_left="$left"
+  yes_rt=$(cat "$WT/rt")
+  rm -rf "$CBOX_WARDEN_DIR/sessions/wbox.claude"
+  _term_switch $'\n'
+  asked=no; [ ! -e "$WT/asked" ] || asked=yes
+  _live_teardown
+  [ "$yes" = '{"decision": "block", "reason": "Switched to personal: Claude'"'"'s next call uses it."}' ]
+  [ "$yes_now" = personal ]
+  [[ "$yes_term" == *"Project:  wbox"*"From:     work"*"To:       personal"* ]]
+  [ "$yes_rt" = "exec -it wbox dtach -a /tmp/cbox-session-7-7.sock -E -z -r ctrl_l" ]
+  # Neither the question nor the terminal's marker stays.
+  [ "$(wc -l <<<"$yes_left")" -eq 2 ]
+  # Enter alone: no.
+  [ "$hooked" = '{"decision": "block", "reason": "Not switched: not confirmed in the terminal"}' ]
+  [ "$now" = work ]
+  [ "$asked" = no ]   # never the dialog
+}
+
+@test "warden claude: the terminal is asked only while it shows the session; one question at a time" {
+  _live_setup
+  route=$(_live_route work)
+  f="$CBOX_WARDEN_DIR/sessions/wbox.claude/${route##*/}"
+  post() { curl -s -o "$WT/body" -w '%{http_code} ' -X POST --data-binary "$1" "$route/.cbox/account"; }
+  got=$(post '{"account":"personal","terminal":true}')      # no terminal: the dialog (Cancel)
+  sleep 300 >/dev/null 2>&1 3>&- & local t=$!
+  echo "$t" > "$f.term"
+  got+=$(post '{"account":"personal"}')                     # a hook from before: the dialog
+  got+=$(post '{"account":"personal","terminal":true}')
+  got+=$(post '{"account":"personal","terminal":true}')
+  asking=$(curl -s "$route/.cbox/account")
+  account=$(cat "$f")
+  kill "$t"; wait "$t" 2>/dev/null || true
+  gone=$(curl -s "$route/.cbox/account")
+  asked=$(cat "$WT/asked")
+  _live_teardown
+  [ "$got" = "403 403 202 409 " ]
+  [ "$asking" = '{"account": "work", "accounts": ["personal", "work"], "asking": true}' ]
+  [ "$account" = work ]
+  # The terminal closed: the question goes with it.
+  [ "$gone" = '{"account": "work", "accounts": ["personal", "work"]}' ]
+  [ "$asked" = "proj|work|personal|proj|work|personal|" ]
+}
+
+@test "account: a terminal on the Mac itself takes the session back to the dialog" {
+  CBOX_WARDEN_DIR="$BATS_TMPDIR/wd-term"; rm -rf "$CBOX_WARDEN_DIR"
+  local d="$CBOX_WARDEN_DIR/sessions/box.claude"; mkdir -p "$d"
+  echo work > "$d/K1"; echo 7-7 > "$d/K1.sid"
+  [ "$(_cbox_account_key_file box 7-7)" = "$d/K1" ]
+  ! _cbox_account_key_file box 8-8
+  _cbox_account_term_wanted() { return 0; }
+  _cbox_account_term_on box 7-7
+  [ "$(cat "$d/K1.term")" = "$$" ]
+  _cbox_account_term_wanted() { return 1; }
+  _cbox_account_term_on box 7-7
+  [ ! -e "$d/K1.term" ]
+  # A session without a key (another agent): nothing to do.
+  _cbox_account_term_on box 8-8
+  _cbox_account_term_serve box 8-8
 }
 
 @test "cbox-account: a session that connects directly says why and how to switch" {

@@ -2,6 +2,14 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## 2026-12-23
+
+- **No more "Claude lost its connection through warden" after a single wifi hiccup:** one failed call was enough for the notification, the message at the session's end and a next start without live account switching, even when Claude went on working. Now it takes three failed calls in a row, and any call that gets through starts the count again.
+
+- **`/cbox:account <name>` works in an SSH login, and on Linux:** the question "switch the Claude account?" opened as a dialog on the Mac's own screen, where nobody saw it over SSH, so the switch never happened; Linux could not ask at all. Now cbox asks in the terminal you are in, then brings the session back. On the Mac itself, the dialog stays.
+
+- **`/cbox:account` shows your account names as you type:** after the command and a space, Claude Code now shows, for example, `[personal | work]` instead of `[name]`.
+
 ## 2026-12-22
 
 - **No more "hosts[*]: unbound variable" when a session ends:** on macOS, cbox printed this line when no agent needed internet hosts of its own, for example without Codex in the image. It was harmless; now it is gone.

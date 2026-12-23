@@ -1448,7 +1448,9 @@ _cbox_attach() {
   # 2026-12-20). The session's own start keeps -r winch: its terminal has
   # the screen already.
   _cbox_screen_keep
+  _cbox_account_term_on "$cname" "$csid"
   $_CBOX_CMD exec -it "$cname" dtach -a "$(_cbox_session_sock "$csid")" -E -z -r ctrl_l || true
+  _cbox_account_term_serve "$cname" "$csid"
   rm -f "$mark"
   if [[ "$(_cbox_session_state "$cname" "$csid")" == ended ]]; then
     # Which agent ran is not known here: dtach's line goes, the screen stays.
@@ -5681,7 +5683,11 @@ _cbox_plugin_run() {
   while IFS='|' read -r name text hint; do
     case "$name" in
       detach) ;;
-      account) [[ -n "${2:-}" ]] || continue ;;
+      account)
+        [[ -n "${2:-}" ]] || continue
+        # The saved names show while the command is typed (quoted: YAML).
+        hint=$(_cbox_account_names | paste -sd'|' - | sed 's/|/ | /g')
+        hint="\"[${hint:-name}]\"" ;;
       *) [[ -n "${1:-}" ]] || continue ;;
     esac
     body=$(printf -- '---\ndescription: %s (cbox)\n%b---\n%s\n' "$text" "${hint:+argument-hint: $hint\n}" \
@@ -5691,7 +5697,7 @@ _cbox_plugin_run() {
 quiet|Stop reading the current reply aloud|
 mute|Stop reading aloud for the rest of this session|
 unmute|Read replies aloud again in this session|
-account|Show the Claude account, or switch to another|[name]
+account|Show the Claude account, or switch to another|
 detach|Leave this session running and return to the terminal|
 CMDS
 }
@@ -7453,9 +7459,12 @@ def say_session(headers):
 # a dummy token; its key file (sessions/<box>.claude/<key>) names the account.
 # Warden adds that account's token to each call, so /account switches it
 # between two calls, without a restart, and the token never enters the
-# container. A switch asks on the Mac first: code in the container can call
-# the switch too. When the upstream cannot be reached, the Mac shows one
-# notification per session, and the container's next start connects directly.
+# container. A switch asks on the host first: code in the container can call
+# the switch too. It asks in a dialog on the Mac, or, when the session shows in
+# an SSH login or on Linux, in that terminal (<key>.term, <key>.ask; see
+# _cbox_account_term_ask). When several calls in a row cannot reach the upstream, the
+# Mac shows one notification per session, and the container's next start
+# connects directly.
 
 CLAUDE_ROUTE = "claude"
 CLAUDE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
@@ -7474,7 +7483,11 @@ NOTIFY_SCRIPT = """on run argv
 display notification (item 2 of argv) with title (item 1 of argv)
 end run"""
 _account_one_dialog = threading.Lock()
+ACCOUNT_ASK_EXPIRES = ACCOUNT_ASK_SECONDS + 30  # a question in the terminal nobody answered
+_account_ask_lock = threading.Lock()
+CLAUDE_LOST_AFTER = 3  # failed calls in a row; Claude Code retries a single one itself
 _claude_lost_lock = threading.Lock()
+_claude_failed = {}  # (box, key) -> (failed calls in a row, when the last one failed)
 
 
 def claude_upstream():
@@ -7544,18 +7557,60 @@ def notify(title, text):
         pass
 
 
-def claude_lost(d, box, key, project):
-    """The upstream failed on a session's route: the session's end says so,
-    the container's next start connects directly, and the host shows one
-    notification per session."""
+def claude_reached(box, key):
+    """The upstream answered on a session's route: earlier failures no longer count."""
+    with _claude_lost_lock:
+        _claude_failed.pop((box, key), None)
+
+
+def claude_lost(d, box, key, project, started):
+    """A call on a session's route failed. After CLAUDE_LOST_AFTER in a row the
+    session's end says so, the container's next start connects directly, and
+    the host shows one notification per session. Calls that ran at the same
+    time and broke off together count once: started is when this one began."""
     path = claude_key_path(d, box, key)
     with _claude_lost_lock:
         if not path or not os.path.exists(path) or os.path.exists(path + ".lost"):
             return
+        count, last = _claude_failed.get((box, key), (0, None))
+        if last is not None and started < last:
+            return
+        count += 1
+        if count < CLAUDE_LOST_AFTER:
+            _claude_failed[(box, key)] = (count, time.monotonic())
+            return
+        _claude_failed.pop((box, key), None)
         write_private(path + ".lost", datetime.datetime.now().isoformat(timespec="seconds") + "\n")
         write_private(claude_direct_path(d, box), "")
     log_line(d, f"{box} claude: upstream lost; the next start connects directly")
     notify("cbox", ACCOUNT_LOST_NOTE.format(project=os.path.basename(project.rstrip("/")) or box))
+
+
+def account_term(path):
+    """True while a terminal that can ask shows the session: <key>.term holds
+    the PID of its cbox process."""
+    try:
+        with open(path + ".term") as f:
+            pid = int(f.read().strip())
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return pid > 0
+
+
+def account_asking(path):
+    """True while a switch waits for its answer in the terminal. A question
+    whose terminal is gone, or that nobody answered, is dropped."""
+    ask = path + ".ask"
+    try:
+        if time.time() - os.stat(ask).st_mtime < ACCOUNT_ASK_EXPIRES and account_term(path):
+            return True
+        os.unlink(ask)
+    except OSError:
+        pass
+    return False
 
 
 def account_ask(project, old, new):
@@ -7676,10 +7731,11 @@ class Broker(http.server.BaseHTTPRequestHandler):
             return self.fail(502, str(e), who)
         return self.forward(who, name, r, rest, split, secret, key_id, body, filter_list)
 
-    def forward(self, who, name, r, rest, split, secret, key_id=None, body=None, filter_list=False, lost=None):
+    def forward(self, who, name, r, rest, split, secret, key_id=None, body=None, filter_list=False, lost=None,
+                reached=None):
         """Sends the request on to r's upstream with its auth applied, and
         streams the answer back. lost(): called when the upstream could not be
-        reached or the request broke off on the way."""
+        reached or the request broke off on the way; reached(): when it answered."""
         up = urlsplit(r["upstream"])
         scheme = r.get("auth", "")
         drop = {"authorization", "x-api-key", "api-key"}
@@ -7714,6 +7770,7 @@ class Broker(http.server.BaseHTTPRequestHandler):
             conn.close()
             lost and lost()
             return self.fail(502, f"upstream {up.netloc} unreachable: connected, then the request failed: {error_text(e)}", who)
+        reached and reached()
         log_line(self.d, f"{who} {self.command} {name}{rest[:120]} -> {resp.status}")
         if filter_list and resp.status == 200:
             data = resp.read(MCP_BODY_MAX + 1)
@@ -7765,27 +7822,44 @@ class Broker(http.server.BaseHTTPRequestHandler):
         except LookupError as e:
             return self.fail(502, str(e), who)
         r = {"upstream": claude_upstream(), "auth": "bearer"}
+        started = time.monotonic()
         return self.forward(who, f"{CLAUDE_ROUTE}:{alias}", r, tail, split, token,
-                            lost=lambda: claude_lost(self.d, box, key, sess.get("project", "")))
+                            lost=lambda: claude_lost(self.d, box, key, sess.get("project", ""), started),
+                            reached=lambda: claude_reached(box, key))
 
     def account(self, sess, who, key, alias):
-        """GET: the session's account and the saved ones. POST {"account": name}:
-        switch to it once the user confirms on this host."""
+        """GET: the session's account and the saved ones, and "asking" while a
+        switch waits for its answer in the terminal. POST {"account": name}:
+        switch to it once the user confirms on this host. With "terminal":
+        true (the caller can detach the session), the question may go to the
+        terminal that shows the session: 202, then GET until "asking" is gone."""
+        path = claude_key_path(self.d, who, key)
         if self.command == "GET":
-            return self.send_json(200, {"account": alias, "accounts": account_names()})
+            asking = {"asking": True} if account_asking(path) else {}
+            # Read after the check: the answer is written before the question goes.
+            return self.send_json(200, {"account": claude_account(self.d, who, key) or alias,
+                                        "accounts": account_names(), **asking})
         if self.command != "POST":
             return self.fail(405, "use GET (show) or POST {\"account\": name} (switch)", who)
         if int(self.headers.get("Content-Length") or 0) > 4096:
             return self.fail(413, "request too large", who)
         try:
-            want = json.loads(b"".join(self.body_iter()) or b"{}").get("account", "")
+            data = json.loads(b"".join(self.body_iter()) or b"{}")
+            want, terminal = data.get("account", ""), data.get("terminal") is True
         except (ValueError, AttributeError):
-            want = ""
+            want, terminal = "", False
         names = account_names()
         if not isinstance(want, str) or want not in names:
             return self.fail(404, f"no saved account '{want}'; saved: {', '.join(names) or 'none'}", who)
         if want == alias:
             return self.send_json(200, {"account": alias, "changed": False})
+        if terminal and account_term(path):
+            with _account_ask_lock:
+                if account_asking(path):
+                    return self.fail(409, "another switch is waiting for your answer", who)
+                write_private(path + ".ask", f"{alias}\n{want}\n")
+            log_line(self.d, f"{who} claude: switch {alias} -> {want}: asking in the terminal")
+            return self.send_json(202, {"account": alias, "asking": True})
         project = os.path.basename(sess.get("project", "").rstrip("/")) or who
         answer = account_ask(project, alias, want)
         if answer is None:
@@ -7793,7 +7867,6 @@ class Broker(http.server.BaseHTTPRequestHandler):
         if not answer:
             log_line(self.d, f"{who} claude: switch {alias} -> {want} not confirmed")
             return self.fail(403, "not confirmed on the host", who)
-        path = claude_key_path(self.d, who, key)
         if not os.path.exists(path):
             return self.fail(403, "this Claude session has ended", who)
         write_private(path, want + "\n")
@@ -10866,6 +10939,9 @@ _cbox_account_live_start() {
     key="${_warden_claude##*/}"
     if [[ -z "${_warden_base:-}" ]] && _cbox_account_live_check "$_warden_claude"; then
       _CBOX_ACCOUNT_TOKEN="warden-$key" _CBOX_ACCOUNT_KEY="$key"
+      # Which session the key belongs to, for the question in its terminal.
+      # Without it, the switch asks in the dialog.
+      { printf '%s\n' "${_sid:-}" > "$CBOX_WARDEN_DIR/sessions/$name.claude/$key.sid"; } 2>/dev/null || true
       _exec_args+=(-e "ANTHROPIC_BASE_URL=$_warden_claude")
       (( ${_mic:-0} )) && _cbox_voice_route "$name"
     else
@@ -10910,7 +10986,129 @@ _cbox_account_live_end() {
     echo "⚠  Claude lost its connection through warden in this session. The next start connects directly"
     echo "   (/cbox:account then needs a restart: cbox --account <name>); the start after that tries warden again."
   fi
-  rm -f "$f" "$f.lost"
+  rm -f "$f" "$f.lost" "$f.sid" "$f.term" "$f.ask"
+}
+
+# A switch's question in the terminal. The Mac's dialog opens on the Mac's own
+# screen, which nobody sees in an SSH login, and Linux has none. So the cbox
+# process that shows a session there says so (<key>.term, its PID). Warden then
+# leaves the question in <key>.ask, the container's hook detaches the session
+# from the terminal, and cbox asks and attaches it again. Nothing in the
+# container is connected to the terminal meanwhile, so only the user answers.
+_CBOX_ACCOUNT_ASK_SECONDS=60  # = ACCOUNT_ASK_SECONDS in the warden python
+
+# The key file of session $2 in container $1; fails when it has none.
+_cbox_account_key_file() {
+  local f
+  while IFS= read -r f; do
+    [[ "$(cat "$f" 2>/dev/null)" == "$2" && -f "${f%.sid}" ]] || continue
+    echo "${f%.sid}"
+    return 0
+  done < <(find "${CBOX_WARDEN_DIR:-/nonexistent}/sessions/$1.claude" -maxdepth 1 -name '*.sid' 2>/dev/null)
+  return 1
+}
+
+# True when this terminal, not the Mac's screen, is where the user is.
+_cbox_account_term_wanted() {
+  [[ -t 0 && -t 1 ]] || return 1
+  [[ "$OSTYPE" != darwin* || -n "${SSH_CONNECTION:-}${SSH_TTY:-}" ]]
+}
+
+# Before this process shows session $2 of container $1. A terminal on the Mac
+# itself takes the session over from an SSH login: back to the dialog.
+_cbox_account_term_on() {
+  local f
+  f=$(_cbox_account_key_file "$1" "$2") || return 0
+  if _cbox_account_term_wanted; then
+    echo "$$" > "$f.term"
+  else
+    rm -f "$f.term"
+  fi
+}
+
+# True while this process is the one that shows the session with key file $1.
+_cbox_account_term_mine() {
+  [[ "$(cat "$1.term" 2>/dev/null)" == "$$" ]]
+}
+
+# Asks $2 on the terminal and prints the line typed within $1 seconds, else
+# nothing. Right after the runtime's exec, bash's read cannot be trusted: the
+# terminal can still be non-blocking or in raw mode, and read then ends at once
+# without an answer. So this opens the terminal anew and sets its line mode.
+# Keys typed before the question, and the terminal's replies to queries the
+# container sent it, are no answer.
+_CBOX_TERM_ASK_PY='
+import os, select, sys, termios, time
+end = time.monotonic() + int(sys.argv[1])
+line = b""
+try:
+    fd = os.open(os.ttyname(0), os.O_RDWR | os.O_NOCTTY)
+    os.set_blocking(fd, True)
+    time.sleep(0.5)
+    t = termios.tcgetattr(fd)
+    t[0] = t[0] & ~(termios.INLCR | termios.IGNCR) | termios.ICRNL
+    t[1] |= termios.OPOST | termios.ONLCR
+    t[3] |= termios.ICANON | termios.ECHO | termios.ECHOE | termios.ISIG
+    t[6][termios.VEOF], t[6][termios.VEOL] = b"\x04", os.fpathconf(fd, "PC_VDISABLE").to_bytes(1, "little")
+    termios.tcsetattr(fd, termios.TCSAFLUSH, t)
+    os.write(fd, sys.argv[2].encode())
+    while not line.endswith(b"\n"):
+        left = end - time.monotonic()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            line = b""
+            break
+        got = os.read(fd, 1024)
+        if not got:
+            break
+        line += got
+except (OSError, termios.error, KeyboardInterrupt):
+    line = b""
+print(line.decode("utf-8", "replace").strip())
+'
+
+# Asks the question waiting for key file $2 (container $1); yes switches.
+_cbox_account_term_ask() {
+  local name="$1" f="$2" ask old="" new="" reply=""
+  ask=$(cat "$f.ask" 2>/dev/null) || return 0
+  { IFS= read -r old; IFS= read -r new; } <<<"$ask" || true
+  _cbox_terminal_reset
+  # Out of the agent's screen, colors and scroll region: nothing the container
+  # drew stays around the question.
+  printf '\033[?1049l\033[r\033(B\033[0m\033[H\033[2J'
+  # Ctrl+C is a no, not the end of cbox (the session still runs).
+  trap ':' INT
+  reply=$(python3 -c "$_CBOX_TERM_ASK_PY" "$_CBOX_ACCOUNT_ASK_SECONDS" "cbox: switch the Claude account?
+
+  Project:  $name
+  From:     $old
+  To:       $new
+
+Switch? No answer in $_CBOX_ACCOUNT_ASK_SECONDS seconds keeps $old. [y/N] ") || reply=""
+  trap - INT
+  case "$reply" in
+    y|Y|yes|Yes|YES)
+      # Still the same question, for a session and an account that still exist.
+      if [[ "$(cat "$f.ask" 2>/dev/null)" == "$ask" && -f "$f" ]] && _cbox_account_saved "$new"; then
+        ( umask 077 && printf '%s\n' "$new" > "$f.new" ) && mv "$f.new" "$f"
+      fi ;;
+  esac
+  rm -f "$f.ask"
+  return 0
+}
+
+# After the terminal left session $2 of container $1: while a switch waits for
+# an answer, asks and attaches the session again.
+_cbox_account_term_serve() {
+  local name="$1" sid="$2" f
+  f=$(_cbox_account_key_file "$name" "$sid") || return 0
+  while [[ -z "${_hup:-}" && -f "$f.ask" ]] && _cbox_account_term_mine "$f"; do
+    _cbox_account_term_ask "$name" "$f"
+    # Closed, or taken over by another terminal, during the question.
+    if [[ -n "${_hup:-}" ]] || ! _cbox_account_term_mine "$f"; then break; fi
+    $_CBOX_CMD exec -it "$name" dtach -a "$(_cbox_session_sock "$sid")" -E -z -r ctrl_l || true
+  done
+  ! _cbox_account_term_mine "$f" || rm -f "$f.term"
+  return 0
 }
 
 # The container's side of /account: a Claude Code hook (UserPromptSubmit).
@@ -10920,13 +11118,17 @@ _cbox_account_hook_py() {
 # cbox-account — installed by cbox at session start; local edits are overwritten.
 # Claude Code hook (UserPromptSubmit): /account shows this session's Claude
 # account, /account <name> switches to it (also as /cbox:account). Warden asks
-# on the host first. The prompt never reaches Claude.
-import json, os, re, sys, urllib.error, urllib.request
+# on the host first: in a dialog, or in this session's terminal, which this
+# hook detaches for the question (cbox attaches it again). The prompt never
+# reaches Claude.
+import json, os, re, subprocess, sys, time, urllib.error, urllib.request
 
 ROUTE_RE = re.compile(r"^https?://[^/]+/w/[^/]+/claude/[A-Za-z0-9_-]+$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 SESSION_FILE = os.path.expanduser("~/.cache/cbox/account.{}")  # for a statusline: the account after a switch
+SESSION_HELPER = os.path.expanduser("~/.cache/cbox/cbox-session")
+ASK_SECONDS = 100  # longer than warden keeps a question, shorter than this hook's timeout
 RESTART = "To switch: quit, then run cbox --account <name> and cbox resume."
 WHY = {
     "last": "Claude lost its connection through warden last time, so this session connects directly; "
@@ -10972,6 +11174,31 @@ def call(url, data=None):
         return None, f"warden did not answer ({e})"
 
 
+def helper(cmd, sid):
+    """cbox-session's answer about this session, or an empty string."""
+    try:
+        return subprocess.run([sys.executable, SESSION_HELPER, cmd, sid], capture_output=True, text=True,
+                              timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def terminal_answer(url, name, sid):
+    """Leaves the terminal to cbox's question and waits for the answer."""
+    helper("detach", sid)
+    end = time.monotonic() + ASK_SECONDS
+    while time.monotonic() < end:
+        got, problem = call(url)
+        if problem:
+            return None, problem
+        if not got.get("asking"):
+            if got.get("account") == name:
+                return {"account": name, "changed": True}, None
+            break
+        time.sleep(0.3)
+    return None, "not confirmed in the terminal"
+
+
 def answer(prompt, session):
     word, _, name = prompt.strip().partition(" ")
     name = name.strip()
@@ -10989,7 +11216,12 @@ def answer(prompt, session):
         return f"Claude account: {got.get('account')}.{tail}"
     if not NAME_RE.match(name):
         return f"'{name}' is not an account name."
-    got, problem = call(url, {"account": name})
+    sid = env("CBOX_SESSION_ID")
+    # Only a session that can detach can leave its terminal to the question.
+    terminal = {"terminal": True} if sid and helper("alive", sid) == "detached" else {}
+    got, problem = call(url, {"account": name, **terminal})
+    if not problem and got.get("asking"):
+        got, problem = terminal_answer(url, name, sid)
     if problem:
         return f"Not switched: {problem}"
     if not got.get("changed"):
@@ -13053,6 +13285,7 @@ _cbox_enter() {
   trap '_hup=1 _CBOX_UNSEEN=1; exec >/dev/null 2>&1 </dev/null' HUP TERM
 
   _cbox_screen_keep
+  _cbox_account_term_on "$name" "$_sid"
   local _began=$SECONDS
 
   # The agent's exit status is irrelevant here, but under the script's
@@ -13062,6 +13295,7 @@ _cbox_enter() {
   CLAUDE_CODE_OAUTH_TOKEN="${_CBOX_ACCOUNT_TOKEN:-}" $_CBOX_CMD exec "${_exec_args[@]}" "$name" zsh -c \
     'command -v dtach >/dev/null && exec dtach -c "$1" -E -z -r winch zsh -ic "$2"; exec zsh -ic "$2"' \
     zsh "$(_cbox_session_sock "$_sid")" "$_run" || true
+  _cbox_account_term_serve "$name" "$_sid"
 
   case "$(_cbox_session_state "$name" "$_sid")" in
     detached)

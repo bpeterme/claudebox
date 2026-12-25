@@ -6304,7 +6304,7 @@ EOF
   run _update
   [[ "$output" == *"Skipped the claude update: slow connection — tried again next start"* ]]
   run grep -c "| install" "$BATS_TMPDIR/update-egress"
-  [ "$output" = "1" ]                         # nothing new to install
+  [ "$output" = "2" ]                         # what is complete still installs
   [ ! -e "$CBOX_WARDEN_DIR/egress-update/ubox" ]
 }
 
@@ -6386,20 +6386,25 @@ _upd_setup() {
 t=${0%/bin/npm}
 echo "cache=${npm_config_cache:-none} $*" >> "$t/npm-log"
 [ "$1 $2" = "root -g" ] && { echo "$t/root"; exit 0; }
-[ "$1" = update ] && exit "${UP_RC:-0}"
+for a; do :; done; p=${a%@*}
+if [ "$1" = view ]; then
+  [ "${VIEW_RC:-0}" = 0 ] || { echo "npm error code ENOTFOUND" >&2; exit "$VIEW_RC"; }
+  echo "${NEWV:-2.0.0}"; exit 0
+fi
 prefix="" offline=""
 for a; do
   case $a in --prefix) prefix=next ;; --offline) offline=1 ;; -*|install) ;;
     *) [ "$prefix" = next ] && { prefix=$a; continue; }
        if [ -n "$offline" ]; then
          [ "${OFF_RC:-0}" = 0 ] || exit "$OFF_RC"
-         p=${a%@*}; mkdir -p "$t/root/$p"; echo "{\"version\": \"${a##*@}\"}" > "$t/root/$p/package.json"
+         mkdir -p "$t/root/$p"; echo "{\"version\": \"${a##*@}\"}" > "$t/root/$p/package.json"
        elif [ -n "$prefix" ]; then
-         mkdir -p "$prefix/lib/node_modules/$a"; echo "{\"version\": \"${NEWV:-2.0.0}\"}" > "$prefix/lib/node_modules/$a/package.json"
+         [ "${DL_RC:-0}" = 0 ] || [ "${DL_BAD:-$p}" != "$p" ] || { echo "npm error code ENOENT" >&2; exit "$DL_RC"; }
+         echo tarball > "$npm_config_cache/tarball"
        fi ;;
   esac
 done
-exit "${DL_RC:-0}"
+exit 0
 SH
   printf '#!/bin/sh\nsed -n '\''s/.*"version": "\\([^"]*\\)".*/\\1/p'\'' "$3"\n' > "$t/bin/node"
   printf '#!/bin/sh\necho "$1" > "%s/timeout"; shift; exec "$@"\n' "$t" > "$t/bin/timeout"
@@ -6410,11 +6415,15 @@ SH
 # Puts package $1 at version $2 into the stub's global root.
 _upd_installed() { mkdir -p "$t/root/$1"; echo "{\"version\": \"$2\"}" > "$t/root/$1/package.json"; }
 
-# Writes the ready list in $1 (shared|own) for day $2, with "pkg version" lines after.
+# Writes the ready list in $1 (shared|own) for day $2, with "pkg version" lines
+# after, and a cache folder for each.
 _upd_ready() {
   local where="$1" day="$2"; shift 2
   mkdir -p "$t/$where/.cbox"; { echo "$day"; printf '%s\n' "$@"; } > "$t/$where/.cbox/ready"
+  local l; for l; do mkdir -p "$t/$where/agents/$(_upd_key $l)"; done
 }
+# The cache folder of package $1 at version $2, as the script names it.
+_upd_key() { echo "${1//\//+}@$2"; }
 
 _upd_script() {
   local s="$_CBOX_UPDATE_SCRIPT"
@@ -6426,34 +6435,68 @@ _upd_script() {
 @test "update script: download fetches the installed agents only, into a scratch folder, and lists them" {
   _upd_setup
   _upd_installed @anthropic-ai/claude-code 1.0.0
+  mkdir "$t/shared/_cacache"                                  # the one cache of older cbox versions
   NEWV=1.1.0 run _upd_script download 20 @anthropic-ai/claude-code opencode-ai
   [ "$status" -eq 0 ]
-  [ "$(cat "$t/timeout")" = 20 ]
-  grep -q "^cache=$t/shared install -g --prefix $t/tmp/cbox-update\.[^ ]* --no-fund --no-audit --ignore-scripts @anthropic-ai/claude-code$" "$t/npm-log"
+  [[ "$(cat "$t/timeout")" == 20 || "$(cat "$t/timeout")" == 1[0-9] ]]
+  grep -q "^cache=$t/shared/agents/@anthropic-ai+claude-code@1.1.0 install -g --prefix $t/tmp/cbox-update\.[^ ]* --no-fund --no-audit --ignore-scripts @anthropic-ai/claude-code@1.1.0$" "$t/npm-log"
   [ "$(cat "$t/shared/.cbox/ready")" = "$(date -u +%F)"$'\n'"@anthropic-ai/claude-code 1.1.0" ]
   [ -z "$(ls "$t/tmp")" ]                                     # scratch removed
+  [ "$(ls "$t/shared")" = agents ]
   [ "$(cat "$t/root/@anthropic-ai/claude-code/package.json")" = '{"version": "1.0.0"}' ]   # agent untouched
 }
 
-@test "update script: a download cut off (time limit) keeps the last list" {
+@test "update script: an unchanged version is not downloaded again" {
   _upd_setup
   _upd_installed opencode-ai 1.0.0
-  _upd_ready shared 2000-01-01 "opencode-ai 1.0.0"
-  DL_RC=124 run _upd_script download 20 opencode-ai
-  [ "$status" -eq 124 ]
-  [ "$(head -n 1 "$t/shared/.cbox/ready")" = 2000-01-01 ]
-  [ -z "$(ls "$t/tmp")" ]
+  _upd_ready shared 2000-01-01 "opencode-ai 2.0.0"
+  run _upd_script download 20 opencode-ai
+  [ "$status" -eq 0 ]
+  ! grep -q " install " "$t/npm-log"
+  [ "$(cat "$t/shared/.cbox/ready")" = "$(date -u +%F)"$'\n'"opencode-ai 2.0.0" ]
 }
 
-@test "update script: download clears what is two days old, never its own list" {
+@test "update script: a failed or cut off download keeps the last version, and a new container installs it" {
+  # 2026-12-25: a failed download left new containers on the image's version.
+  local rc
+  for rc in 1 124; do
+    _upd_setup
+    _upd_installed opencode-ai 1.0.0
+    _upd_ready shared 2000-01-01 "opencode-ai 1.1.0"
+    touch -t 202001010000 "$t/shared/agents/opencode-ai@1.1.0"   # age does not matter
+    DL_RC=$rc run _upd_script download 20 opencode-ai
+    [ "$status" -eq "$rc" ]
+    [ "$(cat "$t/shared/.cbox/ready")" = $'2000-01-01\nopencode-ai 1.1.0' ]
+    [ -z "$(ls "$t/tmp")" ]
+    # Cut off: what is there stays for the next try; failed: starts clean.
+    if [ "$rc" = 124 ]; then [ -d "$t/shared/agents/opencode-ai@2.0.0" ]; else [ ! -e "$t/shared/agents/opencode-ai@2.0.0" ]; fi
+    run _upd_script install
+    [ "$status" -eq 3 ]                                          # and today's is still due
+    grep -qx "cache=$t/shared/agents/opencode-ai@1.1.0 install -g --offline --no-fund --no-audit opencode-ai@1.1.0" "$t/npm-log"
+    [ "$(cat "$t/root/opencode-ai/package.json")" = '{"version": "1.1.0"}' ]
+  done
+}
+
+@test "update script: one agent's failed download does not hold up the others" {
   _upd_setup
-  mkdir -p "$t/shared/_cacache/old" "$t/shared/_cacache/new"
-  touch -t 202001010000 "$t/shared/_cacache/old/pkg"; touch "$t/shared/_cacache/new/pkg"
-  _upd_ready shared 2000-01-01 "opencode-ai 1.0.0"; touch -t 202001010000 "$t/shared/.cbox/ready"
+  _upd_installed @openai/codex 1.0.0
+  _upd_installed opencode-ai 1.0.0
+  DL_RC=1 DL_BAD=@openai/codex run _upd_script download 20 @openai/codex opencode-ai
+  [ "$status" -eq 1 ]
+  [ "$(cat "$t/shared/.cbox/ready")" = $'-\nopencode-ai 2.0.0' ]
+  run _upd_script check
+  [ "$status" -eq 3 ]
+}
+
+@test "update script: download deletes versions replaced before, not the one just replaced" {
+  _upd_setup
+  _upd_installed opencode-ai 1.0.0
+  _upd_ready shared 2000-01-01 "@openai/codex 5.0.0" "opencode-ai 1.1.0"
+  mkdir "$t/shared/agents/opencode-ai@1.0.5"
   run _upd_script download 20 opencode-ai
-  [ ! -e "$t/shared/_cacache/old" ]
-  [ -f "$t/shared/_cacache/new/pkg" ]
-  [ -f "$t/shared/.cbox/ready" ]
+  [ "$(cd "$t/shared/agents" && echo *)" = "@openai+codex@5.0.0 opencode-ai@1.1.0 opencode-ai@2.0.0" ]
+  # An agent this container does not have stays on the list for the others.
+  grep -qx "@openai/codex 5.0.0" "$t/shared/.cbox/ready"
 }
 
 @test "update script: install takes newer versions only, offline, for installed agents" {
@@ -6464,8 +6507,8 @@ _upd_script() {
   run _upd_script install
   [ "$status" -eq 0 ]
   [ "$(grep -c " install " "$t/npm-log")" = 1 ]
-  grep -qx "cache=$t/shared install -g --offline --no-fund --no-audit @anthropic-ai/claude-code@1.0.10" "$t/npm-log"
-  [ ! -e "$t/mark" ]
+  grep -qx "cache=$t/shared/agents/@anthropic-ai+claude-code@1.0.10 install -g --offline --no-fund --no-audit @anthropic-ai/claude-code@1.0.10" "$t/npm-log"
+  [ -z "$(ls "$t" | grep mark)" ]
   [ ! -e "$t/root/@openai/codex" ]
   # Up to date: no npm install at all.
   : > "$t/npm-log"; run _upd_script install
@@ -6478,38 +6521,49 @@ _upd_script() {
   _upd_ready shared 2000-01-01; run _upd_script install; [ "$status" -eq 3 ]
   run _upd_script check; [ "$status" -eq 3 ]
   _upd_ready shared "$(date -u +%F)"; run _upd_script check; [ "$status" -eq 0 ]
+  # A listed version whose files are gone (or from an older cbox) is due again.
+  _upd_installed opencode-ai 1.0.0
+  _upd_ready shared "$(date -u +%F)" "opencode-ai 1.1.0"; rm -r "$t/shared/agents/opencode-ai@1.1.0"
+  run _upd_script install; [ "$status" -eq 3 ]
 }
 
-@test "update script: an install cut off is repeated at the next start; a failed one keeps its marker" {
+@test "update script: a failed install deletes its download and is repeated from the next one" {
   _upd_setup
   _upd_installed opencode-ai 1.0.0
-  _upd_ready shared "$(date -u +%F)" "opencode-ai 1.1.0"
+  _upd_ready shared "$(date -u +%F)" "opencode-ai 2.0.0"
   OFF_RC=1 run _upd_script install
   [ "$status" -eq 4 ]
-  [ -e "$t/mark" ]
-  _upd_installed opencode-ai 1.1.0                              # its files were already in place
+  [ -e "$t/mark.opencode-ai" ]
+  run _upd_script check; [ "$status" -eq 3 ]                    # downloaded again
+  run _upd_script download 20 opencode-ai; [ "$status" -eq 0 ]
+  _upd_installed opencode-ai 2.0.0                              # its files were already in place
   : > "$t/npm-log"; run _upd_script install
   [ "$status" -eq 0 ]
-  grep -q "install -g --offline --no-fund --no-audit opencode-ai@1.1.0" "$t/npm-log"
-  [ ! -e "$t/mark" ]
+  grep -q "install -g --offline --no-fund --no-audit opencode-ai@2.0.0" "$t/npm-log"
+  [ ! -e "$t/mark.opencode-ai" ]
 }
 
 @test "update script: safe mode copies a newer shared download into its own cache, never writes the shared one" {
   _upd_setup
   _upd_installed opencode-ai 1.0.0
   _upd_ready shared "$(date -u +%F)" "opencode-ai 1.1.0"
-  echo pkg > "$t/shared/pkg"
+  echo pkg > "$t/shared/agents/opencode-ai@1.1.0/pkg"
   chmod -R a-w "$t/shared"
   run _upd_script install
   [ "$status" -eq 0 ]
-  grep -qx "cache=$t/own install -g --offline --no-fund --no-audit opencode-ai@1.1.0" "$t/npm-log"
-  [ "$(cat "$t/own/pkg")" = pkg ]
+  grep -qx "cache=$t/own/agents/opencode-ai@1.1.0 install -g --offline --no-fund --no-audit opencode-ai@1.1.0" "$t/npm-log"
+  [ "$(cat "$t/own/agents/opencode-ai@1.1.0/pkg")" = pkg ]
   # Its own download, newer than the shared list: kept, not overwritten.
-  echo own > "$t/own/pkg"; _upd_ready own 2999-01-01 "opencode-ai 1.2.0"
+  _upd_ready own 2999-01-01 "opencode-ai 1.2.0"
   run _upd_script check
-  [ "$(cat "$t/own/pkg")" = own ]
+  [ -d "$t/own/agents/opencode-ai@1.2.0" ]
   chmod -R u+w "$t/shared"
-  [ "$(ls "$t/shared")" = pkg ]
+  [ "$(ls "$t/shared")" = agents ]
+}
+
+# Waits until the background download has let go of its lock.
+_upd_wait() {
+  local i; for ((i = 0; i < 30; i++)); do [ ! -e "$t/shared/.cbox/download.lock" ] && return 0; sleep 0.2; done; return 1
 }
 
 @test "update script: background downloads once, behind a lock, and not when today's is there" {
@@ -6518,29 +6572,58 @@ _upd_script() {
   mkdir -p "$t/shared/.cbox/download.lock"                       # another container downloads
   run _upd_script background opencode-ai; sleep 0.3
   [ ! -e "$t/shared/.cbox/ready" ]
-  touch -t 202001010000 "$t/shared/.cbox/download.lock"         # ...or did, and stopped
+  touch -d '-3 minutes' "$t/shared/.cbox/download.lock" 2>/dev/null ||
+    touch -t "$(date -v-3M +%Y%m%d%H%M)" "$t/shared/.cbox/download.lock"   # ...or did, until its container stopped
   run _upd_script background opencode-ai
-  local i; for i in 1 2 3 4 5 6 7 8 9 10; do [ -f "$t/shared/.cbox/ready" ] && [ ! -e "$t/shared/.cbox/download.lock" ] && break; sleep 0.3; done
+  _upd_wait
   [ "$(tail -n 1 "$t/shared/.cbox/ready")" = "opencode-ai 2.0.0" ]
-  [ "$(cat "$t/timeout")" = 3600 ]
-  [ ! -e "$t/shared/.cbox/download.lock" ]
+  [ ! -e "$t/shared/.cbox/failed" ]
   : > "$t/npm-log"; run _upd_script background opencode-ai; sleep 0.3
   ! grep -q " install " "$t/npm-log"
   [ ! -e "$t/shared/.cbox/download.lock" ]
 }
 
-@test "update script: cbox update runs npm update in the shared cache, with npm's exit code" {
+@test "update script: a failed background download leaves its reason, told once" {
   _upd_setup
-  UP_RC=3 run _upd_script update @anthropic-ai/claude-code
-  [ "$status" -eq 3 ]
-  grep -qx "cache=$t/shared update -g --no-fund @anthropic-ai/claude-code" "$t/npm-log"
+  _upd_installed opencode-ai 1.0.0
+  VIEW_RC=1 run _upd_script background opencode-ai
+  _upd_wait
+  run _upd_script failed; [ "$output" = ENOTFOUND ]
+  run _upd_script failed; [ -z "$output" ]
+}
+
+@test "_cbox_update_note: a failed background download of this session is told at its end, plain characters only" {
+  _cbox_update_exec() { printf 'ENOENT\033[31m$(x)\nmore\n'; }
+  run _cbox_update_note ubox
+  [ -z "$output" ]                                              # this session started none
+  _CBOX_UPDATE_STARTED=1
+  run _cbox_update_note ubox
+  [ "$output" = "⚠  Today's agent update did not download (ENOENT31mx). The next start tries again, or run: cbox update" ]
+  _cbox_update_exec() { :; }
+  run _cbox_update_note ubox
+  [ "$status" -eq 0 ] && [ -z "$output" ]
+}
+
+@test "update script: cbox update installs now, and lists the version for the other containers" {
+  _upd_setup
+  _upd_installed opencode-ai 1.0.0
+  run _upd_script update opencode-ai @openai/codex
+  [ "$status" -eq 0 ]
+  [ "$output" = "opencode-ai 2.0.0" ]
+  [ "$(cat "$t/timeout")" = 0 ]
+  grep -qx "opencode-ai 2.0.0" "$t/shared/.cbox/ready"
+  # npm fails: its exit code, its message, and the agent as it was.
+  NEWV=2.1.0 DL_RC=7 run _upd_script update opencode-ai
+  [ "$status" -eq 7 ]
+  [[ "$output" == *"npm error code ENOENT"*"opencode-ai 2.0.0" ]]
 }
 
 @test "update script: a container from before the shared cache keeps its own" {
   _upd_setup
+  _upd_installed opencode-ai 1.0.0
   rmdir "$t/shared"
-  run _upd_script update x
-  grep -qx "cache=$t/own update -g --no-fund x" "$t/npm-log"
+  run _upd_script update opencode-ai
+  [ -d "$t/own/agents/opencode-ai@2.0.0" ]
   [ ! -e "$t/shared" ]
 }
 

@@ -720,84 +720,158 @@ _cbox_proxy_args() {
 # $0 too (the background download starts it again), then an action and its
 # arguments. Downloading and installing are apart, so a slow connection never
 # holds up a session start, and nothing stops an install halfway:
-# - download [SECONDS] PKG...: fetches the newest version of each installed
-#   PKG into the npm cache, through a scratch install the agents never see
-#   (stopped after SECONDS, 0 = no limit), and lists them in .cbox/ready.
+# - download SECONDS PKG...: fetches the newest version of each installed PKG
+#   through a scratch install the agents never see (all of them within
+#   SECONDS, 0 = no limit).
 # - background PKG...: the same in the background, one per computer, for
 #   normal containers: their session starts at once.
-# - install: replaces the agents from the cache, offline, by what .cbox/ready
-#   lists, never with an older version. A marker repeats an install that was
-#   cut off. Exit 4: it failed. Then, like check: exit 3 when today's
-#   download is still due.
-# - update PKG...: cbox update, a plain npm update.
+# - install: replaces the agents from the downloads, offline, never with an
+#   older version. A marker repeats an install that was cut off. Exit 4: one
+#   failed; its download is deleted, so the next one starts clean. Then, like
+#   check: exit 3 when today's download is still due.
+# - update PKG...: cbox update, download and install in one go.
+# - failed: prints why the last background download failed, once.
+# Each version has an npm cache of its own, agents/<pkg>@<version>, and
+# .cbox/ready lists the complete ones ("<pkg> <version>") below the day all
+# agents were last looked up. A version stays until a newer one is complete
+# (then until the download after that: another container may be installing
+# it), so a failed download never takes the last good one away, and a new
+# container gets that instead of the image's.
 # Normal containers write the shared cache (/opt/npm-cache) directly. Safe
 # ones have it read-only, and npm refuses a cache it cannot write: they copy
 # it into their own when it has a newer download. npm checks every package
 # against the registry's checksum, so a tampered cache costs a download, not
-# a bad install. Older than two days is deleted: by then a newer version
-# replaced it. Older containers have no /opt/npm-cache and keep their own
+# a bad install. Older containers have no /opt/npm-cache and keep their own
 # cache.
+# The background download touches its lock every 10 seconds. A container's
+# stop ends the download without a trace, so a lock not touched for two
+# minutes is nobody's.
 # shellcheck disable=SC2016  # expanded by the container's sh
 _CBOX_UPDATE_SCRIPT='S=/opt/npm-cache O=/root/.npm M=/root/.cbox-update-installing T=/var/tmp
 a=$1; shift
+if [ "$a" = failed ]; then
+  cat "$S/.cbox/failed" 2>/dev/null && rm -f "$S/.cbox/failed"
+  exit 0
+fi
 if [ -d "$S" ] && [ -w "$S" ]; then
   C=$S
 else
   C=$O; mkdir -p "$C"
   s=$(head -n 1 "$S/.cbox/ready" 2>/dev/null) o=$(head -n 1 "$C/.cbox/ready" 2>/dev/null)
-  if [ -d "$S" ] && { [ "$a" = update ] || { [ -n "$s" ] && [ "$s" != "$o" ] &&
-      [ "$(printf "%s\n%s\n" "$s" "$o" | sort | tail -n 1)" = "$s" ]; }; }; then
-    rm -rf "$C/.cbox"; cp -R "$S/." "$C/" 2>/dev/null; chmod -R u+w "$C" 2>/dev/null
-    rm -rf "$C/.cbox/download.lock"
+  if [ -n "$s" ] && [ -d "$S/agents" ] && [ "$s" != "$o" ] &&
+      [ "$(printf "%s\n%s\n" "$s" "$o" | sort | tail -n 1)" = "$s" ]; then
+    rm -rf "$C/.cbox" "$C/agents"; mkdir -p "$C/.cbox"
+    cp -R "$S/agents" "$C/" 2>/dev/null; chmod -R u+w "$C/agents" 2>/dev/null
+    cp "$S/.cbox/ready" "$C/.cbox/ready" 2>/dev/null; chmod u+w "$C/.cbox/ready" 2>/dev/null
   fi
 fi
-mkdir -p "$C/.cbox"
+A=$C/agents Y=$C/.cbox/ready
+mkdir -p "$C/.cbox" "$A"
 export npm_config_cache="$C"
 R=$(npm root -g 2>/dev/null)
 ver() { node -p "require(process.argv[1]).version" "$1/$2/package.json" 2>/dev/null; }
 newer() { [ "$1" != "$2" ] && [ "$(printf "%s\n%s\n" "$1" "$2" | sort -V | tail -n 1)" = "$2" ]; }
-today() { [ "$(head -n 1 "$C/.cbox/ready" 2>/dev/null)" = "$(date -u +%F)" ]; }
+key() { printf %s "$1" | tr / +; }
+listed() { sed -n "s|^$1 ||p" "$Y" 2>/dev/null; }
 owner() { [ "$C" = "$O" ] || chown -R claude:claude "$C" 2>/dev/null; }
-clean() {
-  find "$C" -path "$C/.cbox" -prune -o -type f -mtime +1 -exec rm -f {} + 2>/dev/null
-  find "$C" -mindepth 1 -type d -empty ! -path "$C/.cbox" ! -path "$C/.cbox/*" -delete 2>/dev/null
+today() {
+  [ "$(head -n 1 "$Y" 2>/dev/null)" = "$(date -u +%F)" ] || return 1
+  while read -r p v; do
+    [ -z "$v" ] || [ ! -f "$R/$p/package.json" ] || [ -d "$A/$(key "$p")@$v" ] || return 1
+  done < "$Y"
+}
+# The list with day $1 (empty: as it is) and, if given, package $2 at $3.
+list() {
+  { echo "${1:-$(head -n 1 "$Y" 2>/dev/null | grep . || echo -)}"
+    sed 1d "$Y" 2>/dev/null | { if [ -n "${2:-}" ]; then grep -v "^$2 "; else cat; fi; }
+    [ -z "${2:-}" ] || echo "$2 $3"; } > "$d/ready"
+  cp "$d/ready" "$Y.${d##*.}" && mv "$Y.${d##*.}" "$Y"
+}
+# Runs npm within what is left of the time limit; its errors also go to $d/err.
+limited() {
+  n=0
+  if [ "$t" != 0 ]; then n=$((end - $(date +%s))); [ "$n" -gt 0 ] || return 124; fi
+  timeout "$n" npm "$@" 2> "$d/err"; r=$?
+  cat "$d/err" >&2; return "$r"
+}
+download() {
+  t=$1 rc=0; shift
+  end=$(($(date +%s) + t))
+  d=$(mktemp -d "$T/cbox-update.XXXXXX") || return 1
+  for p; do
+    [ -f "$R/$p/package.json" ] || continue
+    k=$(key "$p")
+    rm -rf "$d/view" "$d/try"
+    npm_config_cache="$d/view" limited view "$p" version > "$d/version"; r=$?
+    v=$(cat "$d/version")
+    [ "$r" != 0 ] || [ -n "$v" ] || r=1
+    if [ "$r" = 0 ]; then
+      l=$(listed "$p")
+      for x in "$A/$k@"*; do
+        [ "$x" = "$A/$k@$l" ] || [ "$x" = "$A/$k@$v" ] || rm -rf "$x"
+      done
+      if [ "$l" != "$v" ] || [ ! -d "$A/$k@$v" ]; then
+        # The lookup is part of the download: npm does not fetch it twice.
+        [ -d "$A/$k@$v" ] || { mkdir -p "$A/$k@$v"; cp -R "$d/view/." "$A/$k@$v/" 2>/dev/null; }
+        npm_config_cache="$A/$k@$v" limited install -g --prefix "$d/try" --no-fund --no-audit --ignore-scripts "$p@$v"; r=$?
+        # Cut off by the limit: what is there spares the next try that much.
+        case $r in 0) list "" "$p" "$v" ;; 124) ;; *) rm -rf "$A/$k@$v" ;; esac
+      fi
+    fi
+    [ "$r" = 0 ] && continue
+    [ "$rc" != 0 ] || { rc=$r; why=$(sed -n "s/^npm error code //p" "$d/err" | head -n 1); }
+    [ "$r" != 124 ] || break
+  done
+  if [ "$rc" = 0 ]; then
+    list "$(date -u +%F)"
+    rm -rf "$C/_cacache"   # the one cache for all versions, before 2026-12-25
+  fi
+  rm -rf "$d"; owner; return "$rc"
+}
+install() {
+  rc=0
+  [ -f "$Y" ] || return 0
+  while read -r p v; do
+    k=$(key "$p")
+    [ -n "$v" ] && [ -f "$R/$p/package.json" ] && [ -d "$A/$k@$v" ] || continue
+    if [ -e "$M.$k" ] || newer "$(ver "$R" "$p")" "$v"; then
+      touch "$M.$k"
+      if npm_config_cache="$A/$k@$v" npm install -g --offline --no-fund --no-audit "$p@$v" < /dev/null; then
+        rm -f "$M.$k"
+      else
+        rc=4; rm -rf "$A/$k@$v"
+      fi
+    fi
+  done < "$Y"
+  owner; return "$rc"
 }
 case $a in
   update)
-    clean; npm update -g --no-fund "$@"; rc=$?; owner; exit $rc ;;
+    download 0 "$@" > /dev/null; e=$?
+    install > /dev/null || e=$?
+    for p; do [ ! -f "$R/$p/package.json" ] || echo "$p $(ver "$R" "$p")"; done
+    exit "$e" ;;
   install)
-    l=""
-    if [ -f "$C/.cbox/ready" ]; then
-      while read -r p v; do
-        [ -n "$v" ] && [ -f "$R/$p/package.json" ] || continue
-        if [ -e "$M" ] || newer "$(ver "$R" "$p")" "$v"; then l="$l $p@$v"; fi
-      done < "$C/.cbox/ready"
-    fi
-    if [ -n "$l" ]; then
-      touch "$M"
-      npm install -g --offline --no-fund --no-audit $l || exit 4
-      rm -f "$M"
-    fi
+    install || exit 4
     today || exit 3 ;;
   check)
     today || exit 3 ;;
   download)
-    t=$1; shift
-    [ -n "${L:-}" ] && trap "rm -rf \"$L\"" EXIT
-    clean
-    l=""; for p; do [ -f "$R/$p/package.json" ] && l="$l $p"; done
-    [ -n "$l" ] || exit 0
-    d=$(mktemp -d "$T/cbox-update.XXXXXX") || exit 1
-    timeout "$t" npm install -g --prefix "$d" --no-fund --no-audit --ignore-scripts $l; rc=$?
-    if [ "$rc" = 0 ]; then
-      { date -u +%F; for p in $l; do echo "$p $(ver "$d/lib/node_modules" "$p")"; done; } > "$C/.cbox/ready.new" &&
-        mv "$C/.cbox/ready.new" "$C/.cbox/ready"
+    if [ -n "${L:-}" ]; then
+      trap "rm -rf \"$L\"" EXIT
+      ( while [ -d "$L" ] && kill -0 $$ 2>/dev/null; do touch -c "$L"; sleep 10; done ) 3>&- &
+      rm -f "$C/.cbox/failed"
     fi
-    rm -rf "$d"; owner; exit "$rc" ;;
+    download "$@"; e=$?
+    if [ -n "${L:-}" ] && [ "$e" != 0 ]; then
+      [ "$e" != 124 ] || why="too slow"
+      echo "${why:-npm exit $e}" > "$C/.cbox/failed"
+    fi
+    exit "$e" ;;
   background)
     k="$C/.cbox/download.lock"
     if ! mkdir "$k" 2>/dev/null; then
-      [ -n "$(find "$k" -maxdepth 0 -mmin +70 2>/dev/null)" ] || exit 0
+      [ -n "$(find "$k" -maxdepth 0 -mmin +1 2>/dev/null)" ] || exit 0
       rm -rf "$k"; mkdir "$k" 2>/dev/null || exit 0
     fi
     today && { rm -rf "$k"; exit 0; }
@@ -915,9 +989,21 @@ _cbox_maybe_update() {
       _cbox_update_now "$name" "$others" "${pkgs[@]}"
     else
       _cbox_update_run "$name" background "${pkgs[@]}" || true
+      _CBOX_UPDATE_STARTED=1
     fi
   fi
   _cbox_update_unlock
+}
+
+# At the session's end: says so when the background download this session
+# started has failed; the agent would otherwise stay on its version without a
+# word. The reason comes from the container: plain characters only.
+_cbox_update_note() {
+  local name="$1" why
+  [[ "${_CBOX_UPDATE_STARTED:-0}" == 1 ]] || return 0
+  _CBOX_UPDATE_ARGS=()
+  why=$(_cbox_update_exec "$name" failed 2>/dev/null </dev/null | head -n 1 | LC_ALL=C tr -cd 'A-Za-z0-9 _.-' | cut -c1-40) || why=""
+  [[ -z "$why" ]] || echo "⚠  Today's agent update did not download ($why). The next start tries again, or run: cbox update"
 }
 
 # Safe mode's download at the start, within the time limit, then its install.
@@ -939,12 +1025,10 @@ _cbox_update_now() {
   _cbox_busy_begin "downloading the ${agent_bin} update..."
   _cbox_update_run "$name" download "$(_cbox_update_timeout)" "$@" || rc=$?
   _cbox_update_npm_window "$name" close
-  if (( rc == 124 )); then
-    echo "⚠  Skipped the ${agent_bin} update: slow connection — tried again next start"
-  elif (( rc == 0 )); then
-    rc=0; _cbox_update_run "$name" install || rc=$?
-    (( rc == 4 )) && echo "⚠  The ${agent_bin} update did not install. Try again: cbox update"
-  fi
+  (( rc == 124 )) && echo "⚠  Skipped the ${agent_bin} update: slow connection — tried again next start"
+  # Also after a failure: of several agents, some may be complete.
+  rc=0; _cbox_update_run "$name" install || rc=$?
+  (( rc == 4 )) && echo "⚠  The ${agent_bin} update did not install. Try again: cbox update"
   return 0
 }
 
@@ -10105,7 +10189,7 @@ _cbox_agent_start_word() { _cbox_agent_conf "$1" alias || echo "$1"; }
 # The npm package of agent $1.
 _cbox_agent_pkg_of() { _cbox_agent_conf "$1" package; }
 
-# Every agent package cbox updates: npm update skips those not installed.
+# Every agent package cbox updates: the update script skips those not installed.
 _cbox_agent_pkgs() {
   local IFS=$' \t\n' a p list=""
   for a in $(_cbox_agent_names 2>/dev/null); do
@@ -13331,6 +13415,7 @@ _cbox_session_close() {
   _cbox_account_live_end "$name"
   # After the session: what each agent in the image would tell you.
   for _a in $(_cbox_agent_names); do _cbox_agent_hook "$_a" after "$name" "$mode"; done
+  _cbox_update_note "$name"
   _cbox_readonly_note "$name"
   _cbox_old_path_note
   trap - HUP TERM

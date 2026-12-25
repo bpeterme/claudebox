@@ -2,6 +2,13 @@
 
 What changed for you in each release. Newest first; releases are named by date.
 
+## 2026-12-25
+
+- **A failed update download no longer puts you back on an old Claude Code:** when the day's download failed or its session ended too early, a new or reset container could start with the version from your last `cbox rebuild`, days old. Now the last complete download stays until a newer one is complete, and every container installs at least that.
+- **`cbox update` counts for all your containers:** the version it downloads is now also installed in the others at their next start, instead of only in the project where you ran it. In a safe container it still updates only that one.
+- **A cut-off download starts again after about two minutes, not 70:** a session that ended during the download blocked new downloads on this computer for over an hour. And one agent's failed download no longer holds up the others.
+- **cbox tells you when an update did not download:** one line at the session's end, with npm's reason. Until now it was only in a log in the container.
+
 ## 2026-12-23
 
 - **No more "Claude lost its connection through warden" after a single wifi hiccup:** one failed call was enough for the notification, the message at the session's end and a next start without live account switching, even when Claude went on working. Now it takes three failed calls in a row, and any call that gets through starts the count again.

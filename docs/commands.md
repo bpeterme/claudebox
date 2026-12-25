@@ -64,7 +64,7 @@ opencode has no list to pick from at its start: start it with `cbox oc` and pick
 
 | Command | Description |
 |---------|-------------|
-| `cbox update` | Update the coding agents now (download and install, no time limit), instead of the next session start |
+| `cbox update` | Update the coding agents now (download and install, no time limit), instead of the next session start; your other containers install the same version at their next start (not from a safe container) |
 | `cbox doctor` | Run environment diagnostics: where your settings, data and logs are, companion tool status and, on macOS, whether Apple container is up to date |
 | `cbox mcp` | Show host MCP servers and relay status |
 | `cbox mcp import` | Import MCP servers from Claude Desktop / Claude Code on the host |
